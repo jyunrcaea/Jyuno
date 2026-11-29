@@ -29,6 +29,7 @@ Install it from NuGet.
 ```
 dotnet add package Jyuno
 ```
+Requires .NET 11 or later since 1.8.0. (Up to 1.7.1, .NET 6 or later.)
 
 ## Usage
 Reference this library and use it.
