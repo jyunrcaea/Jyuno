@@ -286,7 +286,7 @@ public static class JyunoCommands
             return result;
         //문자열을 나누면 구분자로 자른 문자열 배열 (C#의 a.Split(b))
         if (args[0] is string text)
-            return text.Split(Values.Text(args[1] ?? throw null_exception));
+            return Values.Split(text , Values.Text(args[1] ?? throw null_exception));
         object divisor = args[1] ?? throw null_exception;
         if (Values.TryGetInteger(divisor , out long zero) && zero is 0)
             throw new JyunoException("0으로 나눌수 없습니다.");
