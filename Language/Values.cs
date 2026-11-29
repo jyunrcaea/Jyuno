@@ -185,6 +185,10 @@ internal static class Values
             return Interpreter.Concat(Text(a) , Text(b));
         return arithmetic(a , b , '+');
     }
+    //문자열을 구분자로 나눔 (C#의 text.Split(separator)와 같은 결과)
+    //구분자가 한 글자라면 Split(char)를 씀: .NET 11에서 한 글자 문자열의 Split(string)이 .NET 6보다 약 1.8배 느려짐
+    internal static string[] Split(string text , string separator)
+        => separator.Length == 1 ? text.Split(separator[0]) : text.Split(separator);
     public static object? Multiply(object a , object b)
     {
         if (a is long la)

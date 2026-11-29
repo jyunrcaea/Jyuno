@@ -103,6 +103,12 @@ public class StringFunctionTests
     {
         Assert.Equal(new[] { "a", "b", "", "c" }, Script.Eval("string.split 'a,b,,c' ','"));
         Assert.Equal(new[] { "a", "b", "", "c" }, Script.Eval("string.split 'a b\n\tc'"));
+        //한 글자 구분자는 Split(char)로 나눔 (Split(string)과 같은 결과인지)
+        foreach (var (text, sep) in new[] { ("a,b,,c", ","), (",a,", ","), (",", ","), ("", ","), ("abc", ","), ("a::b:", ":"), ("a::b:", "::"), ("abc", "") })
+        {
+            Assert.Equal(text.Split(sep), Script.Eval($"string.split '{text}' '{sep}'"));
+            Assert.Equal(text.Split(sep), Script.Eval($"div '{text}' '{sep}'"));
+        }
         Assert.Equal(new[] { "j", "y" }, Script.Eval("string.tochararray 'jy'"));
         Assert.Equal(Array.Empty<string>(), Script.Eval("string.tochararray ''"));
         Assert.Equal(65L, Script.Eval("string.charcode 'ABC'"));

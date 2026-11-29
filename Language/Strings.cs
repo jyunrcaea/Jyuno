@@ -138,7 +138,7 @@ internal static class Strings
             string? separator = args.Length is 1 ? null : text(args , 1 , name);
             //조각마다 문자열 하나와 배열의 칸 하나 (조각의 최대 개수로 어림)
             Interpreter.Reserve(s.Length * 2L + (s.Length / Math.Max(separator?.Length ?? 1 , 1) + 1) * 32L);
-            return separator is null ? s.Split() : s.Split(separator);
+            return separator is null ? s.Split() : Values.Split(s , separator);
         });
         add("tochararray" , (args , name) => {
             need(args , 1 , name);
