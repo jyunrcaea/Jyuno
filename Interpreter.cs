@@ -9,6 +9,7 @@ public partial class Interpreter : IDisposable
     public Interpreter(Runtime runtime , IEnumerable<string> script)
     {
         this.runtime = runtime;
+        Id = runtime.NextId();
         foreach(var text in script)
         {
             scripts.Add(new(text));
@@ -23,6 +24,11 @@ public partial class Interpreter : IDisposable
     /// <summary>[실험, 1.5.2부터] 인라이닝: param 줄들과 return 한 줄로만 된 함수는 함수 영역과 호출 정보를 만들지 않고 바로 계산합니다. 실행 결과는 끈 것과 같습니다.</summary>
     public bool Inlining { get; set; } = false;
     public Runtime runtime { get; init; }
+    /// <summary>
+    /// 이 인터프리터가 실행하는 스크립트 파일의 경로 (1.8.0부터, 모른다면 null).
+    /// 스크립트의 <c>runtime.load</c>와 <c>interpret</c>는 상대 경로를 이 파일이 있는 디렉토리를 기준으로 찾습니다. (null이라면 현재 작업 디렉토리, <see cref="Runtime.ResolveScriptPath"/>)
+    /// </summary>
+    public string? ScriptPath { get; set; }
     public int CurrentExecuteLine { get; private set; } = -1;
     /// <summary>
     /// 실행을 멈추게 하는 토큰 (1.6.2부터). 취소되면 다음 줄을 실행하기 전에 <see cref="OperationCanceledException"/>이 발생합니다.
@@ -284,9 +290,10 @@ public partial class Interpreter : IDisposable
     /// </summary>
     public object? ExecuteLine(int line)
     {
+        //다른 스레드에서 실행중이라면 아무것도 바꾸기 전에 오류 (1.8.0부터)
+        Interpreter? outer = enter();
         int current = CurrentExecuteLine;
         CurrentExecuteLine = line;
-        Interpreter? outer = enter();
         int mark = hold_roots(out int floor);
         statement_floor = mark;
         try
@@ -299,6 +306,12 @@ public partial class Interpreter : IDisposable
         catch (GrammarErrorException e)
         {
             return e.Error;
+        }
+        //runtime.exit: 실행중인 Run()이 없다면 이 줄의 실행이 끝남 (Run() 도중에 C# 함수가 호출한 ExecuteLine()이라면 Run()까지 그대로 보내서 인터프리터를 끝냄)
+        catch (JyunoExitException exit) when (exit.Interpreter == this && !running)
+        {
+            escape(exit.Value);
+            return exit.Value;
         }
         catch (Exception e) when (mark_error(e))
         {
@@ -314,8 +327,8 @@ public partial class Interpreter : IDisposable
     //예외가 Run()/ExecuteLine() 밖으로 나가기 전에 오류가 난 줄을 기록함 (예외 필터는 finally보다 먼저 실행되므로 가장 안쪽의 줄을 알수 있음, 예외를 잡지는 않음)
     bool mark_error(Exception e)
     {
-        //ttl의 제한 시간이 지난 것은 오류가 아님 (C# 함수가 ttl 안에서 Run()을 다시 호출했다면 그 밖으로 지나갈수 있음)
-        if (e is GrammarErrorException or TtlExpiredException)
+        //ttl의 제한 시간이 지난 것은 오류가 아님 (C# 함수가 ttl 안에서 Run()을 다시 호출했다면 그 밖으로 지나갈수 있음), runtime.exit도 오류가 아님
+        if (e is GrammarErrorException or TtlExpiredException or JyunoExitException)
             return false;
         //던진 구조체 값은 반환값처럼 인터프리터 밖으로 나간 값
         if (e is JyunoThrownException thrown)
@@ -330,9 +343,26 @@ public partial class Interpreter : IDisposable
     bool running = false;
     public object? Run(int start = 0)
     {
-        if (running)
-            throw new JyunoException("이미 실행중입니다.");
-        running = true;
+        //다른 스레드에서 실행중이라면 아무것도 바꾸기 전에 오류 (1.8.0부터)
+        Interpreter? outer = enter();
+        bool began = false;
+        try
+        {
+            //이미 실행중인지 확인하고 실행중으로 표시 (runtime 명령어가 있다면 다른 스레드의 await가 볼수 있도록 잠금, RuntimeCommands.cs)
+            begin_running();
+            began = true;
+            return run_script(start);
+        }
+        finally
+        {
+            leave(outer);
+            //끝나기를 기다리던 다른 인터프리터는 이 스레드가 인터프리터에서 나온 뒤에 깨움
+            if (began)
+                end_running();
+        }
+    }
+    object? run_script(int start)
+    {
         //C# 함수가 ExecuteLine()으로 실행중인 줄(함수 호출 도중 등)에서 Run()을 호출했다면, 끝난 뒤 그 줄과 영역으로 되돌림
         int caller_line = CurrentExecuteLine;
         //실행 도중에 ExecuteLine(string)으로 추가된 줄은 그 자리에서 이미 실행되었으므로 다시 실행하지 않음
@@ -347,12 +377,12 @@ public partial class Interpreter : IDisposable
             inline_depth--;
             frames.Push(new CallFrame(inline_args , inline_depth));
         }
-        //스크립트가 바뀌었을수 있으므로 블록 정보를 새로 계산
+        //스크립트가 바뀌었을수 있으므로 블록 정보를 새로 계산 (프로그램이 scripts를 바꿨다면 runtime.load로 불러온 줄의 기록도 확인)
+        prune_loaded();
         blocks = null;
         top_repeat_counts.Clear();
         top_for_states.Clear();
         current = top;
-        Interpreter? outer = enter();
         int mark = hold_roots(out int floor);
         //C# 함수에서 Run()을 호출했다면 그 함수를 호출한 줄의 영역
         roots.Add(caller_scope);
@@ -364,6 +394,9 @@ public partial class Interpreter : IDisposable
                 return run_top_watched(start , end);
             for (CurrentExecuteLine = start ; CurrentExecuteLine < end ; CurrentExecuteLine++)
             {
+                //runtime.load로 불러온 파일의 줄은 건너뜀 (불러온 곳에서 실행함, RuntimeCommands.cs)
+                if (CurrentExecuteLine >= loaded_from && skip_loaded())
+                    continue;
                 next_statement();
                 var ret = execute_line(CurrentExecuteLine , true);
                 if (ret is ReturnInfo ri)
@@ -382,6 +415,12 @@ public partial class Interpreter : IDisposable
             //함수 안에서 발생한 문법 오류
             return e.Error;
         }
+        //runtime.exit: 함수 안이나 불러온 파일 안에서 실행해도 바로 끝나며, 최상위의 return처럼 그 값을 반환 (1.8.0부터)
+        catch (JyunoExitException exit) when (exit.Interpreter == this)
+        {
+            escape(exit.Value);
+            return exit.Value;
+        }
         catch (Exception e) when (mark_error(e))
         {
             throw;
@@ -389,7 +428,6 @@ public partial class Interpreter : IDisposable
         finally
         {
             //반환되거나 예외가 발생해도 다시 실행할수 있도록 (for 문 안에서 끝났다면 최상위 영역으로 되돌림)
-            running = false;
             current = caller_line >= 0 ? caller_scope : top;
             top_for_states.Clear();
             CurrentExecuteLine = caller_line;
@@ -399,7 +437,6 @@ public partial class Interpreter : IDisposable
                 inline_depth++;
             }
             release_roots(mark , floor);
-            leave(outer);
         }
     }
     object? execute_line(int line , bool flow)
@@ -422,7 +459,8 @@ public partial class Interpreter : IDisposable
         //ExecuteLine(string) 등으로 줄이 추가되었다면 다시 계산
         if (blocks is null || blocks.Count != scripts.Count)
         {
-            blocks = new BlockMap(scripts);
+            //runtime.load로 불러온 파일의 블록은 그 파일 안에서만 짝을 찾음 (RuntimeCommands.cs)
+            blocks = new BlockMap(scripts , loaded_boundaries());
             inline_shapes.Clear();
         }
         return blocks;
@@ -508,20 +546,20 @@ public partial class Interpreter : IDisposable
                     throw new JyunoException("실행 위치는 음이 아닌 정수여야 합니다.");
                 if (goto_line < 0)
                     throw new JyunoException("실행 위치를 음수로 이동할수 없습니다.");
-                if (goto_line > scripts.Count)
-                    throw new JyunoException("실행 위치가 스크립트의 범위를 벗어났습니다.");
+                //runtime.load로 불러온 파일 안에서는 그 파일 안의 줄 번호 (1.8.0부터, RuntimeCommands.cs)
+                int destination = goto_destination(line , goto_line);
                 //함수 안팎으로는 이동할수 없음
-                if ((goto_line < scripts.Count ? map.Owner[goto_line] : -1) != map.Owner[line])
+                if ((destination < scripts.Count ? map.Owner[destination] : -1) != map.Owner[line])
                     throw new JyunoException("goto로 함수 안팎을 넘나들수 없습니다.");
                 //try/catch 본문 안쪽으로는 이동할수 없음 (같은 본문이나 바깥 블록으로는 가능, 1.7.0부터)
-                if (!map.CanEnter(line , (int)goto_line))
+                if (!map.CanEnter(line , destination))
                     throw new JyunoException("goto로 try/catch 블록 안쪽으로 들어갈수 없습니다.");
                 //goto로 빠져나가는 for 문은 안쪽부터 정리 (마지막에 가장 바깥 for 문의 바깥 영역으로 되돌아감)
-                foreach (int for_line in for_states.Keys.Where(o => !(o < goto_line && goto_line <= map.Pair[o])).OrderByDescending(o => o).ToList())
+                foreach (int for_line in for_states.Keys.Where(o => !(o < destination && destination <= map.Pair[o])).OrderByDescending(o => o).ToList())
                     exit_for(for_line);
                 //goto로 만든 반복문도 반복문의 끝(end)처럼 메모리 사용량을 확인
                 poll_memory();
-                jump((int)goto_line);
+                jump(destination);
                 break;
             //만약
             case KeywordType.If:
@@ -758,6 +796,8 @@ public partial class Interpreter : IDisposable
         }
         readonly Interpreter interpreter;
         readonly int line, end;
+        //함수를 만든 인터프리터 (다른 인터프리터에서 호출하면 이 인터프리터에 들어가서 실행, invoke_function)
+        public Interpreter Owner => interpreter;
         //함수를 만든 영역 (함수 본문에서 읽을수 있는 바깥 변수, 구조체 함수라면 구조체 값의 영역)
         public readonly Scope Scope;
         //같은 함수를 다른 영역에 만듦 (구조체 값을 복사할때 사용)
@@ -794,7 +834,7 @@ public partial class Interpreter : IDisposable
             }
             finally
             {
-                leave(outer);
+                interpreter.leave(outer);
             }
         }
     }
@@ -803,10 +843,14 @@ public partial class Interpreter : IDisposable
     {
         switch (function)
         {
+            //다른 인터프리터가 만든 함수/구조체 (interpret로 만든 인터프리터가 돌려준 구조체 값 등)는 그 인터프리터에서 실행 (RuntimeCommands.cs)
             case JyunoFunction jyuno:
-                return jyuno.Call(args);
+                return jyuno.Owner == this ? jyuno.Call(args) : call_foreign(jyuno , jyuno.Owner , args);
             case JyunoStructType type:
-                return type.Call(args);
+                return type.Interpreter == this ? type.Call(args) : call_foreign(type , type.Interpreter , args);
+            //인터프리터의 상태가 필요한 내장 명령어 (runtime.load 등, RuntimeCommands.cs)
+            case InterpreterFunction command:
+                return command.Invoke(this , args);
             default:
                 escape(args);
                 object? result = function.Execute(args);
@@ -1200,9 +1244,10 @@ public partial class Interpreter : IDisposable
             return false;
         }
 
-        public BlockMap(List<CommandLine> scripts) : this(scripts.Select(o => o.tokens).ToArray()) { }
+        public BlockMap(List<CommandLine> scripts , ISet<int>? boundaries = null) : this(scripts.Select(o => o.tokens).ToArray() , boundaries) { }
 
-        public BlockMap(IReadOnlyList<Token[]> lines)
+        //boundaries: 블록이 넘어갈수 없는 줄 (runtime.load로 불러온 파일의 시작과 끝, 그 앞에서 닫히지 않은 블록은 오류, 1.8.0부터)
+        public BlockMap(IReadOnlyList<Token[]> lines , ISet<int>? boundaries = null)
         {
             Pair = new int[lines.Count];
             Errors = new string?[lines.Count];
@@ -1277,6 +1322,12 @@ public partial class Interpreter : IDisposable
 
             for (int line = 0 ; line < lines.Count ; line++)
             {
+                if (boundaries is not null && opened.Count > 0 && boundaries.Contains(line))
+                {
+                    foreach (int o in opened)
+                        unclosed(o);
+                    opened.Clear();
+                }
                 Owner[line] = opened.FirstOrDefault(is_body , -1);
                 Region[line] = innermost_try();
                 //catch를 지난 try라면 catch 본문

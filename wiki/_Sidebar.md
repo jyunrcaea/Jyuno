@@ -7,6 +7,7 @@
 - [실험적 최적화](실험적-최적화)
 - [코드 분석](코드-분석)
 - [구조체 값](구조체-값)
+- [런타임 명령어](런타임-명령어)
 
 **English**
 - [Stopping Execution and Errors](Stopping-Execution-and-Errors)
@@ -15,6 +16,7 @@
 - [Experimental Optimizations](Experimental-Optimizations)
 - [Code Analysis](Code-Analysis)
 - [Struct Values](Struct-Values)
+- [Runtime Commands](Runtime-Commands)
 
 **링크 · Links**
 - [README](https://github.com/jyunrcaea/Jyuno#readme)

@@ -217,7 +217,8 @@ public partial class Interpreter
             if (is_prefix(tokens , start + 1 , ':'))
             {
                 return new Expr(() => {
-                    substitute_variable(name , new JyunoVariable(CurrentExecuteLine));
+                    //runtime.load로 불러온 파일에서는 그 파일 안의 줄 번호 (goto와 같음, 1.8.0부터)
+                    substitute_variable(name , new JyunoVariable(CurrentExecuteLine - line_base(CurrentExecuteLine)));
                     return null;
                 });
             }

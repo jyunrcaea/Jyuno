@@ -65,6 +65,7 @@ Jyuno의 코드를 직접 실행하는 실행기입니다. 인터프리터 내�
 | [실험적 최적화](https://github.com/jyunrcaea/Jyuno/wiki/실험적-최적화) | ``EscapeAnalysis``, ``Inlining`` (1.5.2부터, 기본값은 꺼짐) |
 | [코드 분석](https://github.com/jyunrcaea/Jyuno/wiki/코드-분석) | 실행하지 않고 스크립트 분석하기 (``Jyuno.Analysis``, 1.4.0부터)와 Native JS 제약 |
 | [구조체 값](https://github.com/jyunrcaea/Jyuno/wiki/구조체-값) | C#에서 받은 구조체 값 다루기 (``StructValue``, 1.5.0부터) |
+| [런타임 명령어](https://github.com/jyunrcaea/Jyuno/wiki/런타임-명령어) | 스크립트 파일 불러오기(``runtime.load``)와 새 인터프리터(``interpret``)를 쓸 때 프로그램 쪽 설정 (``ScriptPath``, ``ReadScript``, ``Locate``, 1.8.0부터) |
 
 ## 테스트
 ```

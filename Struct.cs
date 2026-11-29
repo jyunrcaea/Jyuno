@@ -35,8 +35,8 @@ public partial class Interpreter
         //[실험] 탈출 분석: 지난번에 배열/리스트를 담고 있던 필드 (생성자의 결과를 그대로 쓸수 없는 가장 흔한 이유이므로 먼저 확인)
         public string? ListField;
         public JyunoStructType Rebind(Scope scope) => new(interpreter , Name , Line , End , scope , HasInnerStruct);
-        //같은 struct 줄에서 만든 구조체인지
-        public bool SameDefinition(JyunoStructType other) => Line == other.Line && interpreter == other.interpreter;
+        //같은 struct 줄에서 만든 구조체인지 (줄 번호가 음수라면 내장 구조체, interpret 값 등은 어느 인터프리터에서 만들었든 같은 구조체)
+        public bool SameDefinition(JyunoStructType other) => Line == other.Line && (Line < 0 || interpreter == other.interpreter);
         public object? Call(object?[] args) => interpreter.construct(this , args);
         public object? Execute(params object?[] args)
         {
@@ -50,7 +50,7 @@ public partial class Interpreter
             }
             finally
             {
-                leave(outer);
+                interpreter.leave(outer);
             }
         }
     }
@@ -290,7 +290,32 @@ public partial class Interpreter
         }
 
         //연산자를 다시 정의한 구조체 함수 (add 등 내장 함수에서 호출, 인자와 반환값은 C# 함수를 호출할 때처럼 인터프리터 밖의 값)
-        internal override bool TryOperator(string symbol , object?[] args , out object? result) => Type.Interpreter.try_overload(this , symbol , args , out result);
+        //다른 인터프리터(interpret로 만든 인터프리터 등)의 구조체 값이라면 그 인터프리터에 들어가서 실행 (1.8.0부터, 다른 스레드에서 실행중이라면 오류)
+        internal override bool TryOperator(string symbol , object?[] args , out object? result)
+        {
+            Interpreter owner = Type.Interpreter;
+            if (overload(this , symbol) is null)
+            {
+                result = null;
+                return false;
+            }
+            if (active == owner)
+                return owner.try_overload(this , symbol , args , out result);
+            Interpreter? outer = owner.enter();
+            try
+            {
+                return owner.try_overload(this , symbol , args , out result);
+            }
+            catch (JyunoExitException exit) when (exit.Interpreter == owner)
+            {
+                result = exit.Value;
+                return true;
+            }
+            finally
+            {
+                owner.leave(outer);
+            }
+        }
     }
 
     //구조체를 호출: 새 영역에서 생성자(struct와 endstruct 사이)를 실행하고 구조체 값을 만듦

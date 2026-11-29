@@ -41,9 +41,18 @@ public partial class Interpreter
     //재는 도구는 재사용함 (따라간 값을 기록하는 집합이 커지면 큰 객체 힙에 할당되어 GC를 자주 일으키므로)
     MemoryMeter? meter;
 
+    //이 인터프리터를 실행하고 있는 스레드(관리 스레드 번호, 실행중이 아니라면 0)와 그 스레드에서 들어온 횟수 (1.8.0부터)
+    //인터프리터의 상태는 한 스레드에서만 다룰수 있으므로, 다른 스레드에서 동시에 들어오면 아무것도 바꾸기 전에 오류
+    //(interpret로 만든 인터프리터는 다른 스레드에서 실행되므로, 그 인터프리터가 돌려준 구조체 값의 함수를 호출할 때 등)
+    int owner_thread, owner_depth;
+
     //Run/ExecuteLine/C#에서의 함수 호출이 시작될 때: 이 스레드의 실행중인 인터프리터로 등록 (끝나면 leave로 되돌림)
     Interpreter? enter()
     {
+        int thread = Environment.CurrentManagedThreadId;
+        if (Volatile.Read(ref owner_thread) != thread && Interlocked.CompareExchange(ref owner_thread , thread , 0) != 0)
+            throw new JyunoException("이 인터프리터는 다른 스레드에서 실행중입니다.");
+        owner_depth++;
         Interpreter? outer = active;
         if (outer != this)
         {
@@ -54,7 +63,12 @@ public partial class Interpreter
         }
         return outer;
     }
-    static void leave(Interpreter? outer) => active = outer;
+    void leave(Interpreter? outer)
+    {
+        active = outer;
+        if (--owner_depth == 0)
+            Volatile.Write(ref owner_thread , 0);
+    }
     bool memory_limited => memory_limit is long limit ? limit != 0 : runtime.DefaultMemoryLimit != 0;
 
     //C# 스택에만 있어서 영역/호출 정보로는 닿을수 없는 값: 호출한 쪽의 영역과 인자, 지금 줄을 계산하는 도중에 만든 큰 값
