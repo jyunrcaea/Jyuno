@@ -29,7 +29,10 @@ Install it from NuGet.
 ```
 dotnet add package Jyuno
 ```
-Requires .NET 11 or later since 1.8.0. (Up to 1.7.1, .NET 6 or later.)
+Since 1.8.1 it targets .NET Standard 2.1, so it runs on .NET Core 3.0 or later (including .NET 5 to 10), Mono 6.4 or later, Unity 2021.2 or later, and more. On .NET 11 or later the .NET 11 build is used. (1.8.0 required .NET 11 or later; up to 1.7.1, .NET 6 or later.)
+.NET Framework does not support .NET Standard 2.1, so it cannot be used there.
+
+On Mono (including Unity), numbers converted to text are shortened to 15 digits (`0.1 + 0.2` gives `0.3`), and `directory.copy` follows symbolic links to directories instead of copying them as links. Unity has not been tested yet.
 
 ## Usage
 Reference this library and use it.
