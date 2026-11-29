@@ -127,7 +127,10 @@ public static class JyunoCommands
         });
         if (OperatingSystem.IsWindows())
         {
+            //OperatingSystem.IsWindows() 안쪽이지만 람다 안이라서 분석기(CA1416)가 확인하지 못함 (.NET 11 SDK부터 경고)
+#pragma warning disable CA1416
             dict.AddVariable("console.title" , () => Console.Title , v => Console.Title = Values.Text(v ?? throw null_exception));
+#pragma warning restore CA1416
         }
         dict.AddFunction("console.clear" ,args => {
             Console.Clear();
@@ -271,7 +274,7 @@ public static class JyunoCommands
         }
         object? mul = 1L;
         for(int i=0 ;i<args.Length;i++)
-            mul = Values.Multiply(mul , args[i] ?? throw null_exception);
+            mul = Values.Multiply(mul! , args[i] ?? throw null_exception);
         return mul;
     }
 

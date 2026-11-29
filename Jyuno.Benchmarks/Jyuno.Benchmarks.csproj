@@ -2,8 +2,8 @@
 
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <!-- 다른 .NET 버전에서 재려면 -p:BenchFramework=net10.0 처럼 지정 -->
-    <BenchFramework Condition="'$(BenchFramework)' == ''">net8.0</BenchFramework>
+    <!-- 더 새로운 .NET 버전에서 재려면 -p:BenchFramework=net12.0 처럼 지정 (라이브러리가 net11.0이므로 net11.0 이상) -->
+    <BenchFramework Condition="'$(BenchFramework)' == ''">net11.0</BenchFramework>
     <TargetFramework>$(BenchFramework)</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
