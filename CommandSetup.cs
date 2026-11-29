@@ -101,10 +101,15 @@ public readonly struct JyunoCommandSetup
     /// 주의, 이 묶음을 추가하면 스크립트가 스크립트 파일(<see cref="Jyuno.Runtime.ReadScript"/>로 바꿀수 있음)을 읽고 스레드를 만들수 있습니다.
     /// </summary>
     public static JyunoCommandSetup Runtime { get; } = JyunoCommands.Build(Interpreter.AddRuntimeCommands , CommandOrigin.Runtime);
-    /// <summary>사용자의 보안에 해를 끼치지 않는 기본적인 기능 (<see cref="Console"/>, <see cref="Math"/>)</summary>
+    /// <summary>
+    /// 시간 (1.9.0부터): C#의 DateTime, TimeSpan을 옮긴 <c>datetime</c>, <c>timespan</c> 구조체 값과 <c>datetime.now</c>, <c>datetime.parse</c>, <c>timespan.fromseconds</c> 등.
+    /// 값은 바꿀수 없으며(필드는 상수, <c>d.adddays 1</c> 같은 함수는 새 값을 돌려줌), 연산자(+, -, *, /, 비교)를 쓸수 있습니다.
+    /// </summary>
+    public static JyunoCommandSetup DateTime { get; } = JyunoCommands.Build(Interpreter.AddDateTimeCommands , CommandOrigin.Library);
+    /// <summary>사용자의 보안에 해를 끼치지 않는 기본적인 기능 (<see cref="Console"/>, <see cref="Math"/>, 1.8.x까지 <c>new Runtime()</c>에 들어있던 명령어)</summary>
     public static JyunoCommandSetup Default { get; } = new(setups: new[] { Console , Math });
-    /// <summary>Jyuno에서 제공할수 있는 모든 명령어 (<see cref="Console"/>, <see cref="Math"/>, <see cref="File"/>, <see cref="Runtime"/>). 사용자의 보안에 악영향을 끼칠수 있으므로 주의하세요.</summary>
-    public static JyunoCommandSetup All { get; } = new(setups: new[] { Console , Math , File , Runtime });
+    /// <summary>Jyuno에서 제공할수 있는 모든 명령어 (<see cref="Console"/>, <see cref="Math"/>, <see cref="File"/>, <see cref="Runtime"/>, <see cref="DateTime"/>). 사용자의 보안에 악영향을 끼칠수 있으므로 주의하세요.</summary>
+    public static JyunoCommandSetup All { get; } = new(setups: new[] { Console , Math , File , Runtime , DateTime });
 }
 
 /// <summary>
@@ -213,6 +218,12 @@ internal sealed class CommandList
         => functions.Add(new(name , runtime => create(runtime ?? throw new InvalidOperationException($"'{name}'은/는 런타임에만 추가할수 있습니다.")) , origin));
     public void AddVariable(string name , Func<object?> get , Action<object?> set)
         => properties.Add(new(name , _ => new NativeVariable(get , set) , origin));
+    //읽기만 할수 있는 프로퍼티 (읽을 때마다 get을 호출)
+    public void AddReadOnlyVariable(string name , Func<object?> get)
+        => properties.Add(new(name , _ => new Interpreter.ReadOnlyVariable(name , get) , origin));
+    //호출한 인터프리터가 필요한 함수 (구조체 값을 만드는 함수 등)
+    public void AddInterpreterFunction(string name , Func<Interpreter , object?[] , object?> body)
+        => functions.Add(new(name , _ => new Interpreter.InterpreterFunction(body) , origin));
     public void AddConstantVariable(string name , Func<object?> get)
         => properties.Add(new(name , _ => new NativeConstantVariable(get) , origin));
     //런타임마다 따로 만드는 프로퍼티 (런타임 명령어)

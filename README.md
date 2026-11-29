@@ -52,7 +52,8 @@ interpreter.Run();
 
 ### 명령어 묶음(JyunoCommandSetup)
 1.9.0부터 ``new Runtime()``에는 필수 명령어(``add``, ``length``, ``string.*`` 등)만 있고, 다른 명령어는 ``AddCommands``로 묶음 단위로 추가합니다.<br>
-``JyunoCommandSetup``은 함수, 프로퍼티, 다른 묶음을 각각 목록으로 담은 구조체이며, Jyuno의 명령어는 ``JyunoCommandSetup.Console``, ``Math``, ``File``, ``Runtime``(묶음을 묶은 ``Default``, ``All``)으로 꺼내 씁니다.
+``JyunoCommandSetup``은 함수, 프로퍼티, 다른 묶음을 각각 목록으로 담은 구조체이며, Jyuno의 명령어는 ``JyunoCommandSetup.Console``, ``Math``, ``File``, ``Runtime``, ``DateTime``(묶음을 묶은 ``Default``, ``All``)으로 꺼내 씁니다.<br>
+``JyunoCommandSetup.DateTime``은 날짜와 시각(``datetime``), 시간 간격(``timespan``)을 다루는 명령어입니다. (``All``에는 있고 ``Default``에는 없음, [언어 문서](/Language/README.md#시간datetime) 참고)
 
 ```cs
 Runtime runtime = new();

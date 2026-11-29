@@ -864,7 +864,7 @@ public partial class Interpreter : IDisposable
             case JyunoStructType type:
                 return type.Interpreter == this ? type.Call(args) : call_foreign(type , type.Interpreter , args);
             //인터프리터의 상태가 필요한 내장 명령어 (runtime.load 등, RuntimeCommands.cs)
-            case InterpreterFunction command:
+            case InterpreterCommand command:
                 return command.Invoke(this , args);
             default:
                 escape(args);

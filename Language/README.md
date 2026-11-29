@@ -881,3 +881,103 @@ end
 - ``r.id``, ``r.file``, ``r.running``, ``r.error``, ``r.return``은 읽기 전용입니다. 구조체 값을 복사해도 같은 인터프리터를 가리킵니다. (``==``는 같은 인터프리터이고 상태가 같을 때 ``true``)
 - ``r.await``로 자기 자신이나, 자신이 끝나기를 기다리는 인터프리터를 기다릴수 없습니다. (오류) 기다리는 동안에도 취소와 ``ttl``의 제한 시간을 따르므로, ``ttl 1`` ~ ``endttl`` 안에서 기다리면 최대 1초만 기다립니다.
 - ``runtime.interpreters``의 원소도 ``interpret`` 값입니다. 프로그램이 만든 인터프리터(지금 실행중인 인터프리터 포함)는 ``run``할수 없고 상태를 읽거나 기다리기만 할수 있습니다.
+### 시간(DateTime)
+1.9.0부터 날짜와 시각(``datetime``), 시간 간격(``timespan``)을 다룰수 있습니다. ``JyunoCommandSetup.DateTime``(또는 ``All``) 묶음을 추가한 런타임에서만 사용할수 있습니다. (``Default``에는 들어있지 않음)  
+C#의 ``DateTime``, ``TimeSpan``과 같은 값이며, 이름은 다른 Jyuno 명령어처럼 모두 소문자입니다.
+```
+now = datetime.now
+christmas = datetime now.year 12 25
+left = christmas - datetime.today
+console.writeline "크리스마스까지 {1}일" left.days
+
+start = datetime 2026 11 29 14 30 0
+meeting = start.addminutes 90
+console.writeline (meeting.tostring 'yyyy년 M월 d일 HH:mm')
+if datetime.now > meeting
+    console.writeline "회의가 끝났습니다"
+end
+```
+``datetime``과 ``timespan``은 ``interpret``처럼 Jyuno가 만든 구조체입니다. 필드는 모두 읽기 전용이고, 값을 바꾸는 함수는 원래 값을 그대로 두고 새 값을 돌려줍니다. (C#처럼 바뀌지 않는 값)  
+``string``으로 바꾸거나 출력하면 ``2026-11-29 14:30:05.25``(``datetime``), ``1.02:03:04``(``timespan``) 모양이며, 숫자와 형식은 문화권과 관계없습니다.
+
+#### datetime 만들기
+| 이름 | 설명 |
+|---|---|
+| ``datetime`` | ``0001-01-01 00:00:00`` (C#의 ``default(DateTime)``) |
+| ``datetime (틱)`` | 틱(100나노초) 수로 만듭니다. |
+| ``datetime (연) (월) (일)`` | 그 날의 자정 |
+| ``datetime (연) (월) (일) (시) (분) (초)`` / ``... (밀리초)`` | 그 시각 |
+| 위의 모든 형태 + ``(종류)`` | 마지막 인자로 종류(``'local'``, ``'utc'``, ``'unspecified'``, 대소문자 무관)를 정합니다. 생략하면 ``'unspecified'`` |
+| ``datetime.now`` / ``datetime.utcnow`` / ``datetime.today`` | 지금 시각 (``local``) / 지금 UTC 시각 (``utc``) / 오늘 자정 (``local``) |
+| ``datetime.min`` / ``datetime.max`` / ``datetime.unixepoch`` | 가장 이른 값 / 가장 늦은 값 / ``1970-01-01 00:00:00`` (``utc``) |
+| ``datetime.parse (문자열)`` / ``... (형식)`` | 문자열을 읽습니다. 형식을 넣으면 그 형식(C#의 ``ParseExact``)으로만 읽습니다. 읽을수 없으면 오류입니다. |
+| ``datetime.tryparse (문자열)`` / ``... (형식)`` | ``parse``와 같지만 읽을수 없으면 ``null`` |
+| ``datetime.fromunixtimeseconds (초)`` / ``datetime.fromunixtimemilliseconds (밀리초)`` | Unix 시간으로 만듭니다. (``utc``) |
+| ``datetime.isleapyear (연)`` | 윤년인지 |
+| ``datetime.daysinmonth (연) (월)`` | 그 달의 날 수 |
+
+``parse``는 문화권과 관계없이 읽으며, ``2026-11-29T10:00:00Z``처럼 시간대가 붙어있다면 종류를 그대로 살립니다. (``Z``는 ``utc``, 시간대가 없다면 ``unspecified``)  
+범위를 벗어난 값(``datetime 2026 13 1``, ``datetime.max``에 하루 더하기 등)과 잘못된 인자는 ``catch``로 잡을수 있는 오류가 납니다.
+
+#### datetime 값
+| 필드 | 설명 |
+|---|---|
+| ``d.year``, ``d.month``, ``d.day`` | 연, 월(1~12), 일(1~31) |
+| ``d.hour``, ``d.minute``, ``d.second``, ``d.millisecond`` | 시(0~23), 분, 초, 밀리초 |
+| ``d.ticks`` | ``0001-01-01 00:00:00``부터의 틱 수 |
+| ``d.kind`` | 종류 (``'local'``, ``'utc'``, ``'unspecified'``) |
+| ``d.dayofweek`` | 요일 (C#처럼 ``0``이 일요일, ``6``이 토요일) |
+| ``d.dayofyear`` | 1월 1일부터 몇번째 날인지 (1~366) |
+
+| 함수 | 설명 |
+|---|---|
+| ``d.add (timespan)`` / ``d.subtract (datetime\|timespan)`` | 시간 간격을 더한 값 / ``datetime``을 빼면 그 사이의 ``timespan``, ``timespan``을 빼면 ``datetime`` |
+| ``d.addyears (정수)``, ``d.addmonths (정수)`` | 연/월을 더한 값 (없는 날이라면 그 달의 마지막 날, ``2024-02-29``에 1년을 더하면 ``2025-02-28``) |
+| ``d.adddays``, ``d.addhours``, ``d.addminutes``, ``d.addseconds``, ``d.addmilliseconds`` (숫자) | 일/시/분/초/밀리초를 더한 값. 실수도 되며 가장 가까운 틱으로 반올림합니다. 빼려면 음수를 넣으세요. |
+| ``d.addticks (정수)`` | 틱을 더한 값 |
+| ``d.date`` / ``d.timeofday`` | 시각을 자정으로 바꾼 값 / 자정부터 지난 시간 (``timespan``) |
+| ``d.tolocal`` / ``d.touniversal`` | 로컬 시간 / UTC로 바꾼 값 (C#의 ``ToLocalTime``, ``ToUniversalTime``) |
+| ``d.specifykind (종류)`` | 시각은 그대로 두고 종류만 바꾼 값 |
+| ``d.tounixtimeseconds`` / ``d.tounixtimemilliseconds`` | Unix 시간 (정수, ``unspecified``는 C#처럼 로컬 시간으로 봄) |
+| ``d.tostring`` / ``d.tostring (형식)`` | 문자열. 형식은 C#의 날짜 형식 문자열(``'yyyy-MM-dd'``, ``'o'``, ``'dddd'`` 등)이고 문화권과 관계없습니다. (영어 요일/월 이름) |
+
+#### timespan 만들기
+| 이름 | 설명 |
+|---|---|
+| ``timespan`` | ``00:00:00`` |
+| ``timespan (틱)`` | 틱 수로 만듭니다. |
+| ``timespan (시) (분) (초)`` / ``timespan (일) (시) (분) (초)`` / ``... (밀리초)`` | C#의 ``new TimeSpan(...)``과 같음 (``timespan 0 90 0``은 1시간 30분) |
+| ``timespan.fromdays``, ``fromhours``, ``fromminutes``, ``fromseconds``, ``frommilliseconds`` (숫자) | 그만큼의 간격 (실수는 가장 가까운 틱으로 반올림) |
+| ``timespan.fromticks (정수)`` | 틱 수로 만듭니다. |
+| ``timespan.zero`` / ``timespan.min`` / ``timespan.max`` | ``00:00:00`` / 가장 작은 값 / 가장 큰 값 |
+| ``timespan.parse (문자열)`` / ``... (형식)`` / ``timespan.tryparse`` | ``datetime.parse``/``tryparse``와 같은 규칙으로 ``1.02:03:04.5`` 같은 문자열을 읽습니다. |
+
+#### timespan 값
+| 필드 | 설명 |
+|---|---|
+| ``t.days``, ``t.hours``, ``t.minutes``, ``t.seconds``, ``t.milliseconds`` | 각 부분 (``1.02:03:04``의 ``hours``는 ``2``, 음수 간격이면 음수) |
+| ``t.ticks`` | 틱 수 |
+| ``t.totaldays``, ``t.totalhours``, ``t.totalminutes``, ``t.totalseconds``, ``t.totalmilliseconds`` | 전체를 그 단위로 나타낸 실수 (``1.12:00:00``의 ``totaldays``는 ``1.5``) |
+
+| 함수 | 설명 |
+|---|---|
+| ``t.add (timespan)`` / ``t.subtract (timespan)`` | 더한 값 / 뺀 값 |
+| ``t.negate`` / ``t.duration`` | 부호를 바꾼 값 / 절댓값 |
+| ``t.multiply (숫자)`` | 곱한 값 (정수는 정확하게, 실수는 가장 가까운 틱으로) |
+| ``t.divide (숫자)`` / ``t.divide (timespan)`` | 숫자로 나누면 ``timespan``, ``timespan``으로 나누면 몇 배인지 (실수). 0으로 나누면 오류 |
+| ``t.tostring`` / ``t.tostring (형식)`` | 문자열 (형식은 C#의 ``TimeSpan`` 형식 문자열, ``'c'``, ``'g'``, ``'hh\\:mm'`` 등. 형식의 ``\``는 문자열 안에서 ``\\``로 씁니다) |
+
+#### 연산자
+[구조체의 연산자](#구조체의-연산자-다시-정의-오버로딩)처럼 연산자로 계산하고 비교할수 있습니다. (``add``, ``sub``, ``less``, ``equal``, ``list.sort`` 등 내장 함수도 같은 기준)
+
+| 식 | 결과 |
+|---|---|
+| ``datetime + timespan``, ``datetime - timespan`` | ``datetime`` |
+| ``datetime - datetime`` | 그 사이의 ``timespan`` |
+| ``timespan + timespan``, ``timespan - timespan``, ``-timespan`` | ``timespan`` |
+| ``timespan * 숫자``, ``timespan / 숫자`` | ``timespan`` (``timespan``이 왼쪽에 있어야 합니다. ``2 * t``는 쓸수 없음) |
+| ``timespan / timespan`` | 몇 배인지 (실수) |
+| ``==``, ``!=``, ``<``, ``>``, ``<=``, ``>=`` | 같은 종류의 값끼리 비교합니다. (``datetime``은 C#처럼 ``kind``는 보지 않고 시각만 비교) ``==``와 ``!=``는 다른 값(``null`` 등)과도 쓸수 있지만, 크기 비교는 오류입니다. |
+
+- ``datetime``, ``timespan`` 값을 다른 구조체의 필드나 리스트에 넣어도, 다른 인터프리터에서 만든 값과도 그대로 계산하고 비교할수 있습니다.
+- 지금은 인터프리터에서만 쓸수 있고, Native JS로는 변환할수 없습니다.

@@ -42,16 +42,20 @@ public partial class Interpreter
     }
 
     //인터프리터의 상태가 필요한 내장 명령어 (invoke_function이 호출한 인터프리터를 넘김)
-    internal sealed class InterpreterFunction : FunctionInterface
+    internal abstract class InterpreterCommand : FunctionInterface
+    {
+        public abstract object? Invoke(Interpreter interpreter , object?[] args);
+        //C# 프로그램에서 직접 호출: 지금 이 스레드에서 실행중인 인터프리터
+        public object? Execute(params object?[] args) => Invoke(active ?? throw new JyunoException("이 명령어는 스크립트를 실행하는 중에만 쓸수 있습니다.") , args);
+    }
+    internal sealed class InterpreterFunction : InterpreterCommand
     {
         public InterpreterFunction(Func<Interpreter , object?[] , object?> body)
         {
             this.body = body;
         }
         readonly Func<Interpreter , object?[] , object?> body;
-        public object? Invoke(Interpreter interpreter , object?[] args) => body(interpreter , args);
-        //C# 프로그램에서 직접 호출: 지금 이 스레드에서 실행중인 인터프리터
-        public object? Execute(params object?[] args) => body(active ?? throw new JyunoException("이 명령어는 스크립트를 실행하는 중에만 쓸수 있습니다.") , args);
+        public override object? Invoke(Interpreter interpreter , object?[] args) => body(interpreter , args);
     }
 
     //읽기만 할수 있는 내장 변수 (runtime.memorylimit, interpret 값의 running 등)

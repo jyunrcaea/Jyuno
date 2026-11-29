@@ -378,7 +378,8 @@ public partial class Interpreter
     {
         if (receiver is StructInstance instance && overload(instance , symbol) is not null)
         {
-            StructInstance own = take(instance);
+            //내장 구조체 값(datetime 등)은 바꿀수 없으므로 복사하지 않음
+            StructInstance own = instance.Native is null ? take(instance) : instance;
             result = invoke_function(overload(own , symbol)! , args);
             return true;
         }

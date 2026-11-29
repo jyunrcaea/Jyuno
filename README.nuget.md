@@ -52,7 +52,8 @@ so you don't have to add the same functions/variables to every interpreter. Func
 
 ### Command setups (JyunoCommandSetup)
 Since 1.9.0, ``new Runtime()`` has only the essential commands (``add``, ``length``, ``string.*``, ...), and other commands are added in setups with ``AddCommands``.<br>
-``JyunoCommandSetup`` is a struct holding a list of functions, a list of properties and a list of other setups. Jyuno's commands come from ``JyunoCommandSetup.Console``, ``Math``, ``File`` and ``Runtime`` (and ``Default``, ``All``, which group them).
+``JyunoCommandSetup`` is a struct holding a list of functions, a list of properties and a list of other setups. Jyuno's commands come from ``JyunoCommandSetup.Console``, ``Math``, ``File``, ``Runtime`` and ``DateTime`` (and ``Default``, ``All``, which group them).<br>
+``JyunoCommandSetup.DateTime`` has dates and times (``datetime``) and time intervals (``timespan``). (In ``All``, not in ``Default``. See the [language document](https://github.com/jyunrcaea/Jyuno/blob/main/Language/README.md#시간datetime).)
 
 ```cs
 Runtime runtime = new();

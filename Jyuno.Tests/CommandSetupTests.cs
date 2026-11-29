@@ -56,7 +56,8 @@ public class CommandSetupTests
             Assert.Equal(legacy , Show(NewRuntime(setups.ToArray()).GetGlobals()));
         }
         Assert.Equal(Show(new Runtime(Runtime.AddJyunoCommandType.Default).GetGlobals()) , Show(NewRuntime(JyunoCommandSetup.Default).GetGlobals()));
-        Assert.Equal(Show(new Runtime(Runtime.AddJyunoCommandType.All).GetGlobals()) , Show(NewRuntime(JyunoCommandSetup.All).GetGlobals()));
+        //1.9.0의 All에는 플래그에 없는 시간 명령어도 들어있음
+        Assert.Equal(Show(new Runtime(Runtime.AddJyunoCommandType.All).GetGlobals()) , Show(NewRuntime(JyunoCommandSetup.Console , JyunoCommandSetup.Math , JyunoCommandSetup.File , JyunoCommandSetup.Runtime).GetGlobals()));
     }
 
     [Fact]
@@ -79,12 +80,12 @@ public class CommandSetupTests
     public void Presets_AreNestedAndDisjoint()
     {
         Assert.Equal(new[] { JyunoCommandSetup.Console , JyunoCommandSetup.Math } , JyunoCommandSetup.Default.Setups);
-        Assert.Equal(new[] { JyunoCommandSetup.Console , JyunoCommandSetup.Math , JyunoCommandSetup.File , JyunoCommandSetup.Runtime } , JyunoCommandSetup.All.Setups);
+        Assert.Equal(new[] { JyunoCommandSetup.Console , JyunoCommandSetup.Math , JyunoCommandSetup.File , JyunoCommandSetup.Runtime , JyunoCommandSetup.DateTime } , JyunoCommandSetup.All.Setups);
         Assert.Empty(JyunoCommandSetup.Default.Functions);
         Assert.Empty(JyunoCommandSetup.All.Properties);
         Assert.Contains(JyunoCommandSetup.Math.Functions , f => f.Name == "math.sin");
         Assert.Contains(JyunoCommandSetup.Math.Properties , p => p.Name == "math.pi");
-        var groups = new[] { JyunoCommandSetup.Essential , JyunoCommandSetup.Console , JyunoCommandSetup.Math , JyunoCommandSetup.File , JyunoCommandSetup.Runtime };
+        var groups = new[] { JyunoCommandSetup.Essential , JyunoCommandSetup.Console , JyunoCommandSetup.Math , JyunoCommandSetup.File , JyunoCommandSetup.Runtime , JyunoCommandSetup.DateTime };
         Assert.Equal(groups.Sum(g => Names(g).Count) , groups.SelectMany(Names).Distinct().Count());
     }
 

@@ -19,8 +19,9 @@ The commands Jyuno provides come from static properties.
 | ``JyunoCommandSetup.Math`` | Math (``math.*``) |
 | ``JyunoCommandSetup.File`` | Files, directories and paths (``file.*``, ``directory.*``, ``path.*``). **Scripts can change the user's files.** |
 | ``JyunoCommandSetup.Runtime`` | Runtime commands (``runtime.*``, ``interpret``). **Scripts can read script files and create threads.** ([Runtime Commands](Runtime-Commands)) |
+| ``JyunoCommandSetup.DateTime`` | Dates, times and time intervals (``datetime``, ``timespan``, ``datetime.*``, ``timespan.*``) ([language document](https://github.com/jyunrcaea/Jyuno/blob/main/Language/README.md#시간datetime)) |
 | ``JyunoCommandSetup.Default`` | A setup containing ``Console`` and ``Math`` (the basic features that don't harm the user's security) |
-| ``JyunoCommandSetup.All`` | A setup containing ``Console``, ``Math``, ``File`` and ``Runtime`` |
+| ``JyunoCommandSetup.All`` | A setup containing ``Console``, ``Math``, ``File``, ``Runtime`` and ``DateTime`` |
 
 ## Grouping the program's commands
 Functions and properties made by the program are grouped and added the same way.
@@ -82,5 +83,5 @@ The 1.8.x ``Runtime.AddJyunoCommandType`` flags, the constructor that takes them
 | ``new Runtime(AddJyunoCommandType.Essential)`` | ``new Runtime()`` |
 | ``new Runtime(AddJyunoCommandType.Math)`` | ``new Runtime()`` + ``AddCommands(JyunoCommandSetup.Math)`` |
 | ``new Runtime(AddJyunoCommandType.Default \| AddJyunoCommandType.Runtime)`` | ``new Runtime()`` + ``AddCommands(JyunoCommandSetup.Default , JyunoCommandSetup.Runtime)`` |
-| ``new Runtime(AddJyunoCommandType.All)`` | ``new Runtime()`` + ``AddCommands(JyunoCommandSetup.All)`` |
+| ``new Runtime(AddJyunoCommandType.All)`` | ``new Runtime()`` + ``AddCommands(JyunoCommandSetup.All)`` (also includes ``DateTime``, new in 1.9.0) |
 | ``JyunoCommands.AddMath(dict)`` (to get the names) | ``Name`` of ``JyunoCommandSetup.Math.Functions`` and ``Properties`` (or ``GetGlobals()`` of a runtime with only that setup) |
