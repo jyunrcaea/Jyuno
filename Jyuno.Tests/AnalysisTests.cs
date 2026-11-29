@@ -6,7 +6,7 @@ namespace Jyuno.Tests;
 public class AnalysisTests
 {
     static ScriptAnalysis Analyze(params string[] lines) => ScriptAnalysis.Analyze(lines);
-    static readonly IReadOnlyDictionary<string , GlobalName> Globals = new Runtime().GetGlobals();
+    static readonly IReadOnlyDictionary<string , GlobalName> Globals = Script.NewRuntime().GetGlobals();
     static IReadOnlyList<Language.GrammarError> Check(params string[] lines) => Analyze(lines).CheckNativeJs(Globals);
 
     [Fact]
@@ -236,7 +236,7 @@ public class AnalysisTests
     [Fact]
     public void RuntimeGlobals()
     {
-        Runtime runtime = new(Runtime.AddJyunoCommandType.Essential);
+        Runtime runtime = new();
         runtime.AddFunction("host.f" , _ => null);
         runtime.AddVariable("host.v" , () => 1L , _ => { });
         var globals = runtime.GetGlobals();
@@ -248,6 +248,6 @@ public class AnalysisTests
         Assert.False(globals["host.f"].Builtin);
         Assert.Equal(GlobalKind.Variable , globals["host.v"].Kind);
         Assert.False(globals.ContainsKey("console.writeline"));
-        Assert.Equal(Math.PI , new Runtime().GetGlobals()["math.pi"].Value);
+        Assert.Equal(Math.PI , Script.NewRuntime().GetGlobals()["math.pi"].Value);
     }
 }

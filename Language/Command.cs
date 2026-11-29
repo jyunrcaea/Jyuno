@@ -6,7 +6,29 @@ namespace Jyuno.Language;
 
 public static class JyunoCommands
 {
-    public static void AddDefault(VariableDictionary dict)
+    //1.9.0부터 명령어는 JyunoCommandSetup의 묶음으로 추가함 (Runtime.AddCommands), 아래 Add 함수들은 1.9.x까지만 남겨둠
+    internal const string LegacyMessage = "1.9.x까지만 유지되며 2.0.0에서 제거됩니다. new Runtime()으로 만든 뒤 Runtime.AddCommands에 JyunoCommandSetup(Default, Math, File, Runtime 등)을 넘기세요.";
+    const string LegacySetupMessage = "1.9.x까지만 유지되며 2.0.0에서 제거됩니다. JyunoCommandSetup의 묶음(Essential, Console, Math, File)을 쓰세요.";
+
+    [Obsolete(LegacySetupMessage)]
+    public static void AddDefault(VariableDictionary dict) => JyunoCommandSetup.Essential.AddTo(dict);
+    [Obsolete(LegacySetupMessage)]
+    public static void AddConsole(VariableDictionary dict) => JyunoCommandSetup.Console.AddTo(dict);
+    [Obsolete(LegacySetupMessage)]
+    public static void AddMath(VariableDictionary dict) => JyunoCommandSetup.Math.AddTo(dict);
+    [Obsolete(LegacySetupMessage)]
+    public static void AddFile(VariableDictionary dict) => JyunoCommandSetup.File.AddTo(dict);
+
+    //명령어 묶음 하나를 만듦 (JyunoCommandSetup의 정적 프로퍼티)
+    internal static JyunoCommandSetup Build(Action<CommandList> fill , CommandOrigin origin)
+    {
+        CommandList list = new(origin);
+        fill(list);
+        return list.ToSetup();
+    }
+
+    //필수 명령어 (JyunoCommandSetup.Essential, 모든 런타임에 처음부터 있음)
+    internal static void AddEssential(CommandList dict)
     {
         dict.AddConstantVariable("null" , () => null);
         dict.AddConstantVariable("true", () => true);
@@ -60,7 +82,7 @@ public static class JyunoCommands
     //sort, reverse, shuffle은 원래 컬렉션을 바꾸고 그대로 반환하며, 배열과 리스트 모두 받을수 있음
     //list.push, list.pop 등 길이를 바꾸는 명령어는 리스트에서만 쓸수 있음
     //컬렉션은 상수가 될수 없으므로 미리 계산(상수 계산)하지 않는 일반 함수로 추가
-    static void AddCollection(VariableDictionary dict)
+    static void AddCollection(CommandList dict)
     {
         foreach (string kind in new[] { "array" , "list" })
         {
@@ -96,7 +118,8 @@ public static class JyunoCommands
         dict.AddFunction("list.remove" , args => Collections.Remove(args , "list.remove"));
         dict.AddFunction("list.clear" , args => Collections.Clear(args , "list.clear"));
     }
-    public static void AddConsole(VariableDictionary dict)
+    //콘솔 입출력 (JyunoCommandSetup.Console)
+    internal static void AddConsole(CommandList dict)
     {
         //1.6.2부터 값은 문화권과 관계없이 문자열로 바꿈 (string 함수와 같음, 소수점이 쉼표인 문화권에서도 1.5)
         dict.AddFunction("console.write" ,args => {
@@ -137,7 +160,8 @@ public static class JyunoCommands
             return null;
         });
     }
-    public static void AddMath(VariableDictionary dict)
+    //수학 (JyunoCommandSetup.Math)
+    internal static void AddMath(CommandList dict)
     {
         dict.AddConstantVariable("math.pi" , () => Math.PI);
         dict.AddConstantVariable("math.nan" , () => double.NaN);
@@ -184,7 +208,6 @@ public static class JyunoCommands
             return Values.Abs(args[0] ?? throw null_exception);
         });
     }
-    public static void AddFile(VariableDictionary dict) => Files.Add(dict);
 
     //─── 사칙연산/비교/논리 (연산자 +, -, *, /, %, ==, <, >, &, |, ! 와 같은 계산) ───
     //첫 인자가 그 연산자를 다시 정의한 구조체 값이라면 구조체 함수를 호출함 (1.6.0부터)

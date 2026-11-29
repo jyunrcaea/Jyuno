@@ -731,7 +731,7 @@ Jyuno를 사용하는 C# 프로그램이 일부 Jyuno 명령어를 비활성화 
 ``min``이 ``max``보다 작지 않다면 오류가 발생합니다.  
 ``math.random``은 빠르지만 다음 값을 예측할수 있으므로, 비밀번호나 토큰처럼 보안이 필요한 값은 운영체제의 암호학적으로 안전한 난수 생성기(C#의 ``RandomNumberGenerator``)를 쓰는 ``math.csprng``로 뽑으세요.  
 ### 파일(File)
-파일, 디렉토리, 경로와 관련된 명령어입니다. 보안상 ``Runtime.AddJyunoCommandType.File``(또는 ``All``) 플래그를 켠 런타임에서만 사용할수 있습니다.  
+파일, 디렉토리, 경로와 관련된 명령어입니다. 보안상 ``JyunoCommandSetup.File``(또는 ``All``) 묶음을 추가한 런타임에서만 사용할수 있습니다. (1.8.x까지는 ``Runtime.AddJyunoCommandType.File`` 플래그)  
 ``file.exist``, ``file.read``, ``file.write``, ``file.remove``, ``directory.now``, ``directory.exist``, ``directory.files``, ``directory.list``, ``directory.move`` 외의 명령어(``path.*`` 전체 포함)와 ``directory.files``/``directory.list``의 패턴, 재귀 인자는 1.7.1부터 쓸수 있습니다.  
 경로 인자가 문자열이 아니거나 파일 작업이 실패하면(파일 없음, 권한 없음, 잘못된 경로 등) ``catch``로 잡을수 있는 오류가 납니다. 큰 파일을 읽는 명령어(``file.read``, ``file.readlines``, ``file.readbytes``)와 디렉토리 목록은 메모리 한도와 실행 취소를 따릅니다.
 
@@ -800,7 +800,7 @@ Jyuno를 사용하는 C# 프로그램이 일부 Jyuno 명령어를 비활성화 
 | ``directory.createdtime (경로)`` / ``directory.modifiedtime (경로)`` / ``directory.accessedtime (경로)`` | 디렉토리의 생성/수정/접근 시각을 Unix 밀리초 정수로 반환합니다. |
 ### 런타임(Runtime)
 1.8.0부터 다른 스크립트 파일을 불러오거나, 같은 런타임에 새 인터프리터를 만들어서 따로 실행할수 있습니다.  
-보안상 ``Runtime.AddJyunoCommandType.Runtime``(또는 ``All``) 플래그를 켠 런타임에서만 사용할수 있습니다. (스크립트 파일을 읽고 스레드를 만들기 때문)
+보안상 ``JyunoCommandSetup.Runtime``(또는 ``All``) 묶음을 추가한 런타임에서만 사용할수 있습니다. (스크립트 파일을 읽고 스레드를 만들기 때문, 1.8.x까지는 ``Runtime.AddJyunoCommandType.Runtime`` 플래그)
 
 | 이름 | 설명 |
 |---|---|

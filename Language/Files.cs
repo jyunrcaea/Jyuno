@@ -4,17 +4,17 @@ using Jyuno.Compiler;
 namespace Jyuno.Language;
 
 //file.*, directory.*, path.* 명령어: C#의 System.IO(File, Directory, Path) 기능을 Jyuno에서 쓸수 있게 옮긴 것
-//Runtime.AddJyunoCommandType.File이 켜진 런타임에서만 추가됨
+//JyunoCommandSetup.File을 추가한 런타임에만 있음
 internal static class Files
 {
-    public static void Add(VariableDictionary dict)
+    public static void Add(CommandList dict)
     {
         add_path(dict);
         add_file(dict);
         add_directory(dict);
     }
 
-    static void add_path(VariableDictionary dict)
+    static void add_path(CommandList dict)
     {
         void add(string name , Func<object?[] , string , object?> function)
         {
@@ -119,7 +119,7 @@ internal static class Files
         add("randomname" , (_ , _) => Path.GetRandomFileName());
     }
 
-    static void add_file(VariableDictionary dict)
+    static void add_file(CommandList dict)
     {
         void add(string name , Func<object?[] , string , object?> function)
         {
@@ -303,7 +303,7 @@ internal static class Files
         });
     }
 
-    static void add_directory(VariableDictionary dict)
+    static void add_directory(CommandList dict)
     {
         void add(string name , Func<object?[] , string , object?> function)
         {

@@ -39,15 +39,31 @@ Reference this library and use it.
 
 ```cs
 Runtime runtime = new();
+runtime.AddCommands(JyunoCommandSetup.Default);
 Interpreter interpreter = runtime.Create(File.ReadAllLines("code.txt"));
 interpreter.Run();
 ```
-Create a Runtime, then create an Interpreter from it and run it.
+Create a Runtime, add the commands the script may use, then create an Interpreter from it and run it.
 
 ### Runtime
 The core execution manager of Jyuno. You add global functions/variables to it, and you create interpreters from it.<br>
 If you only run one piece of code this may not seem necessary, but when you run several, the runtime groups them together<br>
 so you don't have to add the same functions/variables to every interpreter. Functions/variables added here are available to every interpreter created from this runtime.
+
+### Command setups (JyunoCommandSetup)
+Since 1.9.0, ``new Runtime()`` has only the essential commands (``add``, ``length``, ``string.*``, ...), and other commands are added in setups with ``AddCommands``.<br>
+``JyunoCommandSetup`` is a struct holding a list of functions, a list of properties and a list of other setups. Jyuno's commands come from ``JyunoCommandSetup.Console``, ``Math``, ``File`` and ``Runtime`` (and ``Default``, ``All``, which group them).
+
+```cs
+Runtime runtime = new();
+runtime.AddCommands(JyunoCommandSetup.Math , JyunoCommandSetup.Console);
+runtime.AddCommands(new JyunoCommandSetup(
+    functions: new[] { new JyunoCommandFunction("hello" , args => "hi") } ,
+    properties: new[] { JyunoCommandProperty.Constant("version" , 3L) }));
+```
+If the same name comes in more than once, the last one added stays, without an error. (Setups inside a setup are added first.)<br>
+The 1.8.x ``Runtime.AddJyunoCommandType`` flags and constructor are kept only through 1.9.x and will be removed in 2.0.0. The console and math commands that ``new Runtime()`` had up to 1.8.x are ``JyunoCommandSetup.Default``.<br>
+See [Command Setups](https://github.com/jyunrcaea/Jyuno/wiki/Command-Setups) in the wiki for details.
 
 ### Interpreter
 The executor that actually runs Jyuno code. You can also add functions/variables to an interpreter, but they are local, not global.<br>
@@ -62,6 +78,7 @@ Detailed documentation is in the [wiki](https://github.com/jyunrcaea/Jyuno/wiki)
 
 | Page | Contents |
 |---|---|
+| [Command Setups](https://github.com/jyunrcaea/Jyuno/wiki/Command-Setups) | Adding the commands a script may use (``JyunoCommandSetup``, ``AddCommands``, since 1.9.0) and moving from 1.8.x |
 | [Stopping Execution and Errors](https://github.com/jyunrcaea/Jyuno/wiki/Stopping-Execution-and-Errors) | Time limits (``CancellationToken``), call depth limit (``CallDepthLimit``), exception types (``JyunoException``, ``JyunoLimitException``, ``JyunoThrownException``) and the script's ``ttl``/``try`` (since 1.6.2) |
 | [Memory Limit](https://github.com/jyunrcaea/Jyuno/wiki/Memory-Limit) | Limiting the memory a script holds (``DefaultMemoryLimit``, ``MemoryLimit``, since 1.7.0) |
 | [Execution Model and Performance](https://github.com/jyunrcaea/Jyuno/wiki/Execution-Model-and-Performance) | Per-line compilation, constant folding, name caching |

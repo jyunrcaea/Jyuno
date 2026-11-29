@@ -38,7 +38,7 @@ public class TtlTests
     static Result Run(bool optimize , params string[] lines)
     {
         Result result = new();
-        Interpreter interpreter = Create(new Runtime() , result.Output , lines , optimize);
+        Interpreter interpreter = Create(Script.NewRuntime() , result.Output , lines , optimize);
         Stopwatch watch = Stopwatch.StartNew();
         Task<object?> task = Task.Run(() => interpreter.Run());
         if (Task.WhenAny(task , Task.Delay(TimeSpan.FromSeconds(10))).GetAwaiter().GetResult() != task)

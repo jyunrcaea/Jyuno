@@ -81,8 +81,8 @@ public class RandomTests
     [Fact]
     public void InMathGroup()
     {
-        Assert.False(new Runtime(Runtime.AddJyunoCommandType.Essential).GetGlobals().ContainsKey("math.random"));
-        var globals = new Runtime().GetGlobals();
+        Assert.False(new Runtime().GetGlobals().ContainsKey("math.random"));
+        var globals = Script.NewRuntime().GetGlobals();
         Assert.Equal(Analysis.GlobalKind.Function, globals["math.csprng"].Kind);
         Assert.False(globals["math.random"].Builtin);
     }

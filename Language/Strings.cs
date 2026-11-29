@@ -8,7 +8,7 @@ namespace Jyuno.Language;
 //문자열을 받는 자리에 다른 타입의 값을 넣으면 오류 (concat, join, format은 모든 값을 문자열로 바꿈)
 internal static class Strings
 {
-    public static void Add(VariableDictionary dict)
+    public static void Add(CommandList dict)
     {
         void add(string name , Func<object?[] , string , object?> function)
         {

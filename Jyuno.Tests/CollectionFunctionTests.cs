@@ -229,7 +229,7 @@ public class CollectionFunctionTests
     [Fact]
     public void IsEssential()
     {
-        var globals = new Runtime(Runtime.AddJyunoCommandType.Essential).GetGlobals();
+        var globals = new Runtime().GetGlobals();
         foreach (string name in new[] { "array.sort", "list.sort", "array.shuffle", "list.push", "list.pop", "array.new" })
         {
             Assert.True(globals.ContainsKey(name), name);

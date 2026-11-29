@@ -196,7 +196,7 @@ public class ReviewFixTests
     [Fact]
     public void Arithmetic_KeepsWorkingForOtherNumberTypes()
     {
-        Runtime runtime = new();
+        Runtime runtime = Script.NewRuntime();
         runtime.AddVariable("i32" , () => 7 , _ => { });
         runtime.AddVariable("dec" , () => 1.5m , _ => { });
         Interpreter interpreter = runtime.Create(new[] { "return (list (add i32 1) (mul dec 2) (math.abs (sub 0 i32)) (mod -9223372036854775808 -1) (sub 'abc' ''))" });
@@ -374,7 +374,7 @@ public class ReviewFixConsoleTests
         Console.SetIn(new StringReader(input));
         try
         {
-            object? result = new Runtime().Create(lines).Run();
+            object? result = Script.NewRuntime().Create(lines).Run();
             return writer.ToString().Replace("\r\n" , "\n") + "=> " + Show(result);
         }
         finally

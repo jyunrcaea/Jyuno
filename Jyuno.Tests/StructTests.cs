@@ -32,7 +32,7 @@ public class StructTests
         Console.SetOut(writer);
         try
         {
-            Interpreter interpreter = new Runtime().Create(new[] {
+            Interpreter interpreter = Script.NewRuntime().Create(new[] {
                 "struct person",
                 "  //이 공간이 사실상 생성자",
                 "  param name",

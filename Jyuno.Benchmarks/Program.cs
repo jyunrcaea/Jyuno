@@ -46,6 +46,7 @@ foreach (var bench in selected)
     {
         var sw = Stopwatch.StartNew();
         Runtime runtime = new();
+        runtime.AddCommands(JyunoCommandSetup.Default);
         using Interpreter interpreter = runtime.Create(bench.Lines);
         interpreter.EscapeAnalysis = escape;
         interpreter.Inlining = inline;

@@ -28,7 +28,7 @@ Native JS (translating Jyuno code to JavaScript and running it) requires the fol
 3. ``goto`` cannot jump into a block (``if``, ``while``, ``repeat``, ``for``, ``ttl``). (It can jump to lines in the same block or an outer block; computed targets are checked at run time.)
 4. Block structure errors (a missing ``end``, etc.) are reported before running, before that line is reached.
 5. Structs (``struct``, supported by Native JS since 1.5.1) can't be defined inside another struct.
-6. (Since 1.8.0, in a runtime with the runtime commands (``AddJyunoCommandType.Runtime``)) ``runtime.load`` can only be used at the top of the script (lines from the first line with only blank lines and comments between them) with a single string constant, like ``runtime.load "path"``. Such lines are listed in ``HeaderLoads``, and the translator translates those files along with the script. ``interpret`` and ``runtime.interpreters``, which create or handle other interpreters, can't be used. (``runtime.exit`` and ``runtime.memorylimit`` can.)
+6. (Since 1.8.0, in a runtime with the runtime commands (``JyunoCommandSetup.Runtime``)) ``runtime.load`` can only be used at the top of the script (lines from the first line with only blank lines and comments between them) with a single string constant, like ``runtime.load "path"``. Such lines are listed in ``HeaderLoads``, and the translator translates those files along with the script. ``interpret`` and ``runtime.interpreters``, which create or handle other interpreters, can't be used. (``runtime.exit`` and ``runtime.memorylimit`` can.)
 
 The operators added in 1.6.0 (``+``, ``==``, ``&&``, etc.) and struct operator functions (``func +``) are supported by Native JS since JyunoSdk 0.5.0 (requires Jyuno 1.6.1).
 

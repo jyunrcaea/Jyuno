@@ -2,7 +2,8 @@ Lets a script load other script files (``runtime.load``), create new interpreter
 For how scripts use them, see [Runtime in Jyuno Language](https://github.com/jyunrcaea/Jyuno/blob/master/Language/README.md#런타임runtime). This page covers what the C# program needs to know.
 
 ```cs
-Runtime runtime = new(Runtime.AddJyunoCommandType.Default | Runtime.AddJyunoCommandType.Runtime);
+Runtime runtime = new();
+runtime.AddCommands(JyunoCommandSetup.Default , JyunoCommandSetup.Runtime);
 string path = Path.GetFullPath("scripts/main.uno");
 Interpreter interpreter = runtime.Create(File.ReadAllLines(path));
 interpreter.ScriptPath = path;   // relative paths in the script are resolved from this file's directory
@@ -10,9 +11,9 @@ object? result = interpreter.Run();   // the value of runtime.exit also comes ba
 ```
 
 ## Enabling
-- ``runtime.load``, ``runtime.exit``, ``runtime.memorylimit``, ``runtime.interpreters`` and ``interpret`` exist only in a runtime created with the ``Runtime.AddJyunoCommandType.Runtime`` flag. Without the flag they are errors, like any other missing command.
-- ``Default`` doesn't include it; ``All`` does.
-- **Security**: with this flag, a script can read and run any script file the process can read (unless ``ReadScript`` restricts it) and can create new threads. When running untrusted scripts, limit the readable files with ``ReadScript``.
+- ``runtime.load``, ``runtime.exit``, ``runtime.memorylimit``, ``runtime.interpreters`` and ``interpret`` exist only in a runtime that added ``JyunoCommandSetup.Runtime`` with ``AddCommands`` (see [Command Setups](Command-Setups)). Without it they are errors, like any other missing command. (Up to 1.8.x, the ``Runtime.AddJyunoCommandType.Runtime`` flag.)
+- ``JyunoCommandSetup.Default`` doesn't include it; ``JyunoCommandSetup.All`` does.
+- **Security**: with these commands, a script can read and run any script file the process can read (unless ``ReadScript`` restricts it) and can create new threads. When running untrusted scripts, limit the readable files with ``ReadScript``.
 
 ## Paths (ScriptPath)
 - ``Interpreter.ScriptPath`` is the path of the script file the interpreter runs. Relative paths in the script are resolved from the directory of this file, or from the current working directory when it is ``null`` (the default).
@@ -63,7 +64,7 @@ if (result is GrammarError grammar)
 - **No overall limit**: the memory limit is measured per interpreter, so a script that creates several interpreters can use that much more. The number of interpreters and threads it can create isn't limited either. For untrusted scripts, limit the time with a ``CancellationToken`` and use a process memory limit (``GCHeapHardLimit`` etc.) as well.
 
 ## One thread at a time per interpreter
-Since 1.8.0, entering an interpreter that is running on one thread from another thread (``Run()``, ``ExecuteLine()``, calling one of its script functions) throws a ``JyunoException`` ("이 인터프리터는 다른 스레드에서 실행중입니다."). This check applies to every interpreter, with or without the runtime flag. (Before, this was undefined behavior.)
+Since 1.8.0, entering an interpreter that is running on one thread from another thread (``Run()``, ``ExecuteLine()``, calling one of its script functions) throws a ``JyunoException`` ("이 인터프리터는 다른 스레드에서 실행중입니다."). This check applies to every interpreter, with or without the runtime commands. (Before, this was undefined behavior.)
 - Re-entering from the same thread (``ExecuteLine()`` of the same interpreter inside a C# function, etc.) works as before.
 - An interpreter that has finished can be run again from another thread.
 - Struct functions of a struct value received from ``r.return`` run in the interpreter that created the value. If that interpreter is running again on another thread, this error is thrown.

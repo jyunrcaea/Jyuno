@@ -39,15 +39,31 @@ Mono(Unity 포함)에서는 실수를 문자열로 바꾼 결과가 15자리로 
 
 ```cs
 Runtime runtime = new();
+runtime.AddCommands(JyunoCommandSetup.Default);
 Interpreter interpreter = runtime.Create(File.ReadAllLines("code.txt"));
 interpreter.Run();
 ```
-그리고 Runtime 변수를 만든뒤, 다시 Interpreter 변수를 만들어서 실행하면 됩니다.
+그리고 Runtime 변수를 만들고 스크립트가 쓸 명령어를 추가한뒤, 다시 Interpreter 변수를 만들어서 실행하면 됩니다.
 
 ### 런타임(Runtime)
 핵심이 되는 Jyuno의 실행 관리자입니다. 이 변수에서 전역 함수/변수를 추가할수 있고, 여기서 인터프리터를 생성합니다.<br>
 코드를 하나만 실행한다면 별 필요성이 없어보일수 있지만, 만약 여러 코드를 실행할 경우 각 인터프리터마다 필요한 함수/변수를 추가하는 과정을 생략하기 위해<br>
 런타임을 따로 만들어서 묶는겁니다. 이 안에서 함수/변수를 추가하면, 이 런타임에서 생성된 모든 인터프리터가 사용할수 있습니다.
+
+### 명령어 묶음(JyunoCommandSetup)
+1.9.0부터 ``new Runtime()``에는 필수 명령어(``add``, ``length``, ``string.*`` 등)만 있고, 다른 명령어는 ``AddCommands``로 묶음 단위로 추가합니다.<br>
+``JyunoCommandSetup``은 함수, 프로퍼티, 다른 묶음을 각각 목록으로 담은 구조체이며, Jyuno의 명령어는 ``JyunoCommandSetup.Console``, ``Math``, ``File``, ``Runtime``(묶음을 묶은 ``Default``, ``All``)으로 꺼내 씁니다.
+
+```cs
+Runtime runtime = new();
+runtime.AddCommands(JyunoCommandSetup.Math , JyunoCommandSetup.Console);
+runtime.AddCommands(new JyunoCommandSetup(
+    functions: new[] { new JyunoCommandFunction("hello" , args => "hi") } ,
+    properties: new[] { JyunoCommandProperty.Constant("version" , 3L) }));
+```
+같은 이름이 여러번 들어오면 오류 없이 마지막에 추가한 것이 남습니다. (묶음 안의 묶음이 먼저 추가됨)<br>
+1.8.x의 ``Runtime.AddJyunoCommandType`` 플래그와 생성자는 1.9.x까지만 유지되고 2.0.0에서 제거됩니다. 1.8.x까지 ``new Runtime()``에 들어있던 콘솔, 수학 명령어는 ``JyunoCommandSetup.Default``입니다.<br>
+자세한 내용은 위키의 [명령어 묶음](https://github.com/jyunrcaea/Jyuno/wiki/명령어-묶음)을 참고하세요.
 
 ### 인터프리터(Interpreter)
 Jyuno의 코드를 직접 실행하는 실행기입니다. 인터프리터 내에서도 함수/변수를 추가할수 있으나, 전역이 아닌 지역(로컬) 함수/변수 입니다.<br>
@@ -63,6 +79,7 @@ Jyuno의 코드를 직접 실행하는 실행기입니다. 인터프리터 내�
 
 | 문서 | 내용 |
 |---|---|
+| [명령어 묶음](https://github.com/jyunrcaea/Jyuno/wiki/명령어-묶음) | 스크립트가 쓸 명령어 추가하기 (``JyunoCommandSetup``, ``AddCommands``, 1.9.0부터)와 1.8.x에서 옮기기 |
 | [실행 중단과 오류](https://github.com/jyunrcaea/Jyuno/wiki/실행-중단과-오류) | 시간 제한(``CancellationToken``), 호출 깊이 제한(``CallDepthLimit``), 예외 종류(``JyunoException``, ``JyunoLimitException``, ``JyunoThrownException``)와 스크립트의 ``ttl``/``try`` (1.6.2부터) |
 | [메모리 한도](https://github.com/jyunrcaea/Jyuno/wiki/메모리-한도) | 스크립트가 붙잡는 메모리 제한 (``DefaultMemoryLimit``, ``MemoryLimit``, 1.7.0부터) |
 | [실행 방식과 성능](https://github.com/jyunrcaea/Jyuno/wiki/실행-방식과-성능) | 줄 단위 컴파일, 상수 미리 계산, 이름 캐싱 |
