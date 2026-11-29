@@ -28,6 +28,11 @@ public sealed class ScriptAnalysis
     public IReadOnlyList<GotoStatement> TopGotos => top_gotos;
     /// <summary>스크립트 어딘가에서 삭제(이름 =)하는 이름</summary>
     public IReadOnlySet<string> RemovedNames => removed;
+    /// <summary>
+    /// 스크립트 맨 위의 <c>runtime.load "경로"</c> 줄들 (1.8.0부터): 첫 줄부터 빈 줄(주석만 있는 줄 포함)만 사이에 두고 이어진, 문자열 상수 하나로 파일을 불러오는 줄 (경로는 적힌 그대로).
+    /// 실행하기 전에 어떤 파일을 불러올지 정해져 있으므로, Native JS처럼 변환할 때 불러온 파일을 함께 변환할수 있습니다. (경로는 <see cref="Runtime.ResolveScriptPath"/>로 찾음)
+    /// </summary>
+    public IReadOnlyList<ScriptLoad> HeaderLoads { get; }
 
     readonly List<Scope> scopes = new();
     readonly List<FunctionStatement> functions = new();
@@ -38,6 +43,7 @@ public sealed class ScriptAnalysis
     ScriptAnalysis(IReadOnlyList<Token[]> tokens)
     {
         Tokens = tokens;
+        HeaderLoads = header_loads(tokens);
         map = new Interpreter.BlockMap(tokens);
         Owners = map.Owner;
         var errors = new List<GrammarError>();
@@ -55,6 +61,24 @@ public sealed class ScriptAnalysis
         resolve_gotos(root , null , top_gotos);
         foreach (FunctionStatement function in functions)
             resolve_gotos(function.Body , function , function.gotos);
+    }
+
+    static IReadOnlyList<ScriptLoad> header_loads(IReadOnlyList<Token[]> tokens)
+    {
+        List<ScriptLoad> loads = new();
+        for (int line = 0 ; line < tokens.Count ; line++)
+        {
+            Token[] t = tokens[line];
+            if (t.Length is 0)
+                continue;
+            if (t.Length is 2 && t[0].type is TokenType.Name && (string)t[0].value == "runtime.load" && t[1].type is TokenType.Constant && t[1].value is string path)
+            {
+                loads.Add(new ScriptLoad(line , path));
+                continue;
+            }
+            break;
+        }
+        return loads;
     }
 
     /// <summary>스크립트를 분석합니다. (줄은 '\n'으로 나눈 그대로)</summary>
@@ -864,6 +888,8 @@ public sealed class ScriptAnalysis
     /// 2. 내장 함수와 전역 함수/상수(add, mul, console.writeline, null 등)를 다시 정의하거나 대입할수 없음
     /// 3. goto로 블록(if/while/repeat/for/ttl) 안쪽으로 들어갈수 없음 (계산한 대상은 실행할때 검사)
     /// 4. 구조체(struct) 생성자 안에서 구조체를 정의할수 없음
+    /// 5. (1.8.0부터, 전역 이름에 런타임 명령어가 있을 때) <c>runtime.load</c>는 스크립트 맨 위에서 문자열 상수 하나로만 쓸수 있음 (<see cref="HeaderLoads"/>, 변환할 때 불러옴),
+    ///    다른 인터프리터를 만들거나 다루는 <c>interpret</c>와 <c>runtime.interpreters</c>는 쓸수 없음 (<c>runtime.exit</c>와 <c>runtime.memorylimit</c>은 쓸수 있음)
     /// (1.7.1부터 시간 제한 블록 ttl과 try/catch, throw도 변환할수 있음. goto로 try/catch 본문 안쪽에 들어가는 것은 인터프리터처럼 실행할때 오류)
     /// </summary>
     /// <param name="globals">전역 이름 (Runtime.GetGlobals())</param>
@@ -878,10 +904,23 @@ public sealed class ScriptAnalysis
             if (name is not null && reserved(name))
                 errors.Add(new GrammarError(line , $"Native JS 제약: 내장 함수/상수 '{name}'을/를 {what}할수 없습니다."));
         }
+        //런타임 명령어 (1.8.0부터): 맨 위의 runtime.load만 변환할 때 처리할수 있고, 다른 인터프리터는 JS에서 만들수 없음
+        bool runtime_commands = globals.ContainsKey("runtime.load");
+        HashSet<int> header = HeaderLoads.Select(o => o.Line).ToHashSet();
+        void use(int line , string name)
+        {
+            if (!runtime_commands || !globals.ContainsKey(name))
+                return;
+            if (name is "runtime.load" && !header.Contains(line))
+                errors.Add(new GrammarError(line , "Native JS 제약: runtime.load는 스크립트 맨 위(첫 줄부터 빈 줄과 주석만 사이에 둔 줄)에서 'runtime.load \"경로\"'처럼 문자열 상수 하나로만 쓸수 있습니다. (변환할 때 불러옴)"));
+            else if (name is "interpret" or "runtime.interpreters")
+                errors.Add(new GrammarError(line , $"Native JS 제약: '{name}'(다른 인터프리터를 만들거나 다루는 명령어)은/는 쓸수 없습니다."));
+        }
         void expression(int line , Expression e)
         {
             switch (e)
             {
+                case VariableExpression variable: use(line , variable.Name); break;
                 case RemoveExpression remove:
                     errors.Add(new GrammarError(line , $"Native JS 제약: 변수/함수 삭제('{remove.Name} =')를 쓸수 없습니다."));
                     break;
@@ -891,7 +930,11 @@ public sealed class ScriptAnalysis
                     break;
                 case ConstantDefinitionExpression constant: define(line , constant.Name , "상수로 정의"); break;
                 case LabelExpression label: define(line , label.Name , "레이블로 정의"); break;
-                case CallExpression call: foreach (var a in call.Arguments) expression(line , a); break;
+                case CallExpression call:
+                    use(line , call.Name);
+                    foreach (var a in call.Arguments)
+                        expression(line , a);
+                    break;
                 case ParenthesisExpression paren: expression(line , paren.Inner); break;
                 case UnclosedParenthesisExpression unclosed: expression(line , unclosed.Inner); break;
                 case BinaryExpression binary: expression(line , binary.Left); expression(line , binary.Right); break;
@@ -962,6 +1005,11 @@ public enum GlobalKind
     /// <summary>상수 (null, true, false, math.pi 등)</summary>
     Constant
 }
+
+/// <summary>스크립트 맨 위에서 <c>runtime.load</c>로 불러오는 파일 (1.8.0부터, <see cref="ScriptAnalysis.HeaderLoads"/>)</summary>
+/// <param name="Line">runtime.load 줄 (0부터)</param>
+/// <param name="Path">적힌 그대로의 경로 (상대 경로라면 스크립트 파일이 있는 디렉토리 기준, <see cref="Runtime.ResolveScriptPath"/>)</param>
+public sealed record ScriptLoad(int Line , string Path);
 
 /// <summary>런타임의 전역 이름 하나</summary>
 /// <param name="Builtin">Jyuno의 필수 명령어(add, length 등)인지</param>

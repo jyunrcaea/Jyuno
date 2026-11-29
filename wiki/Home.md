@@ -9,6 +9,7 @@ Jyuno 라이브러리를 C# 프로그램에서 쓸 때 필요한 자세한 설�
 | [실험적 최적화](실험적-최적화) | ``EscapeAnalysis``, ``Inlining`` (1.5.2부터, 기본값은 꺼짐) |
 | [코드 분석](코드-분석) | 실행하지 않고 스크립트 분석하기 (``Jyuno.Analysis``, 1.4.0부터)와 Native JS 제약 |
 | [구조체 값](구조체-값) | C#에서 받은 구조체 값 다루기 (``StructValue``, 1.5.0부터) |
+| [런타임 명령어](런타임-명령어) | 스크립트 파일 불러오기(``runtime.load``)와 새 인터프리터(``interpret``)를 쓸 때 프로그램 쪽 설정 (``ScriptPath``, ``ReadScript``, ``Locate``, 1.8.0부터) |
 
 ## English
 | Page | Contents |
@@ -19,3 +20,4 @@ Jyuno 라이브러리를 C# 프로그램에서 쓸 때 필요한 자세한 설�
 | [Experimental Optimizations](Experimental-Optimizations) | ``EscapeAnalysis``, ``Inlining`` (since 1.5.2, off by default) |
 | [Code Analysis](Code-Analysis) | Analyzing scripts without running them (``Jyuno.Analysis``, since 1.4.0) and Native JS restrictions |
 | [Struct Values](Struct-Values) | Struct values received in C# (``StructValue``, since 1.5.0) |
+| [Runtime Commands](Runtime-Commands) | Program-side setup for loading script files (``runtime.load``) and new interpreters (``interpret``) (``ScriptPath``, ``ReadScript``, ``Locate``, since 1.8.0) |

@@ -64,6 +64,7 @@ Detailed documentation is in the [wiki](https://github.com/jyunrcaea/Jyuno/wiki)
 | [Experimental Optimizations](https://github.com/jyunrcaea/Jyuno/wiki/Experimental-Optimizations) | ``EscapeAnalysis``, ``Inlining`` (since 1.5.2, off by default) |
 | [Code Analysis](https://github.com/jyunrcaea/Jyuno/wiki/Code-Analysis) | Analyzing scripts without running them (``Jyuno.Analysis``, since 1.4.0) and Native JS restrictions |
 | [Struct Values](https://github.com/jyunrcaea/Jyuno/wiki/Struct-Values) | Struct values received in C# (``StructValue``, since 1.5.0) |
+| [Runtime Commands](https://github.com/jyunrcaea/Jyuno/wiki/Runtime-Commands) | Program-side setup for loading script files (``runtime.load``) and new interpreters (``interpret``) (``ScriptPath``, ``ReadScript``, ``Locate``, since 1.8.0) |
 
 ## License
 MIT

@@ -189,6 +189,8 @@ public partial class Interpreter
     {
         for (CurrentExecuteLine = start ; CurrentExecuteLine < end ; CurrentExecuteLine++)
         {
+            if (CurrentExecuteLine >= loaded_from && skip_loaded())
+                continue;
             check_ttl();
             next_statement();
             var ret = execute_line(CurrentExecuteLine , true);

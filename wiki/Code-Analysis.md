@@ -17,6 +17,8 @@ foreach (Statement statement in analysis.Root!.Statements)  // syntax tree
 | ``Scope`` | For each scope (top level, one function call, one for iteration, one struct value), the names that can be created there and their kinds (variable/function/constant/struct) |
 | ``GotoStatement.Targets`` | Execution positions when a goto jumps within the same block or to an outer block |
 | ``ScriptAnalysis.CheckNativeJs(globals)`` | Checks the restrictions required for translating to JavaScript (Native JS) |
+| ``ScriptAnalysis.HeaderLoads`` | Lines and paths (``ScriptLoad``, since 1.8.0) of ``runtime.load`` written with a single string constant at the top of the script: the files to translate along with it |
+| ``Runtime.ResolveScriptPath(path, scriptPath)`` | The rule ``runtime.load``/``interpret`` use to resolve relative paths (since 1.8.0, see [Runtime Commands](Runtime-Commands)) |
 | ``Runtime.GetGlobals()`` | Global names of the runtime (essential commands, console/math commands, functions/variables added by the program) and their kinds |
 
 ## Native JS restrictions
@@ -26,6 +28,7 @@ Native JS (translating Jyuno code to JavaScript and running it) requires the fol
 3. ``goto`` cannot jump into a block (``if``, ``while``, ``repeat``, ``for``, ``ttl``). (It can jump to lines in the same block or an outer block; computed targets are checked at run time.)
 4. Block structure errors (a missing ``end``, etc.) are reported before running, before that line is reached.
 5. Structs (``struct``, supported by Native JS since 1.5.1) can't be defined inside another struct.
+6. (Since 1.8.0, in a runtime with the runtime commands (``AddJyunoCommandType.Runtime``)) ``runtime.load`` can only be used at the top of the script (lines from the first line with only blank lines and comments between them) with a single string constant, like ``runtime.load "path"``. Such lines are listed in ``HeaderLoads``, and the translator translates those files along with the script. ``interpret`` and ``runtime.interpreters``, which create or handle other interpreters, can't be used. (``runtime.exit`` and ``runtime.memorylimit`` can.)
 
 The operators added in 1.6.0 (``+``, ``==``, ``&&``, etc.) and struct operator functions (``func +``) are supported by Native JS since JyunoSdk 0.5.0 (requires Jyuno 1.6.1).
 
