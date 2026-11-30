@@ -2,7 +2,7 @@
 
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <!-- 더 새로운 .NET 버전에서 재려면 -p:BenchFramework=net12.0 처럼 지정 (라이브러리가 net11.0이므로 net11.0 이상) -->
+    <!-- 더 새로운 .NET 버전에서 재려면 -p:BenchFramework=net12.0 처럼 지정 (net11.0보다 낮으면 라이브러리의 netstandard2.1 빌드를 잼) -->
     <BenchFramework Condition="'$(BenchFramework)' == ''">net11.0</BenchFramework>
     <TargetFramework>$(BenchFramework)</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>

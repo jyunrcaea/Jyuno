@@ -1,7 +1,10 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <TargetFramework>net11.0</TargetFramework>
+    <!-- netstandard2.1: .NET Core 3.0~.NET 10, Mono, Unity 2021.2+에서 씀 / net11.0: .NET 11 이상에서 씀 -->
+    <TargetFrameworks>netstandard2.1;net11.0</TargetFrameworks>
+    <!-- netstandard2.1의 기본 언어 버전은 C# 8이므로 SDK의 최신 C#을 씀 (record, 확장 멤버 등) -->
+    <LangVersion>latest</LangVersion>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <!-- 테스트/벤치마크 프로젝트가 하위 폴더에 있으므로 라이브러리 빌드에서 제외 -->
@@ -11,7 +14,7 @@
   <!-- NuGet 패키지 정보 (버전은 릴리즈 워크플로우에서 태그로 지정) -->
   <PropertyGroup>
     <PackageId>Jyuno</PackageId>
-    <Version>1.8.0</Version>
+    <Version>1.8.1</Version>
     <Authors>jyunrcaea</Authors>
     <Description>Interpreter for Jyuno, a small and lightweight language for easily adding safe plugin (scripting) support to C# programs.</Description>
     <PackageTags>jyuno;script;scripting;interpreter;plugin;language</PackageTags>
@@ -26,7 +29,9 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <None Update="README.nuget.md" Pack="true" PackagePath="\" />
+    <!-- 멀티 타겟팅의 바깥 빌드(pack이 도는 곳)에는 기본 None 항목이 없어서 Update로는 찾지 못함 -->
+    <None Remove="README.nuget.md" />
+    <None Include="README.nuget.md" Pack="true" PackagePath="\" />
   </ItemGroup>
 
 </Project>

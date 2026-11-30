@@ -28,7 +28,10 @@ jobs:
 
       - uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: 11.0.x
+          # 테스트는 net11.0(라이브러리의 net11.0 빌드)과 net10.0(netstandard2.1 빌드)에서 실행
+          dotnet-version: |
+            10.0.x
+            11.0.x
 
       - name: 버전 읽기 (태그 또는 입력)
         id: version

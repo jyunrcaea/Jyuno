@@ -267,7 +267,7 @@ public partial class Interpreter
         const long ObjectHeader = 24, ScopeSize = 200, EntrySize = 56, BoxSize = 24;
 
         //가끔만 실행되므로 단계별 컴파일(처음에는 최적화하지 않음)을 거치지 않고 바로 최적화
-        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)]
+        [System.Runtime.CompilerServices.MethodImpl(Compat.AggressiveOptimization)]
         public long Measure()
         {
             total = 0;
@@ -286,7 +286,7 @@ public partial class Interpreter
                 pending.Clear();
             }
         }
-        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)]
+        [System.Runtime.CompilerServices.MethodImpl(Compat.AggressiveOptimization)]
         void walk()
         {
             Interpreter it = interpreter;
@@ -323,14 +323,14 @@ public partial class Interpreter
             }
         }
 
-        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)]
+        [System.Runtime.CompilerServices.MethodImpl(Compat.AggressiveOptimization)]
         void visit_for(ForState state)
         {
             visit(state.Outer);
             total += ObjectHeader + 8L * state.Items.Length;
             visit_values(state.Items);
         }
-        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)]
+        [System.Runtime.CompilerServices.MethodImpl(Compat.AggressiveOptimization)]
         void visit_values(object?[] values)
         {
             foreach (object? value in values)
@@ -338,7 +338,7 @@ public partial class Interpreter
         }
 
         //값 하나를 셈 (안에 다른 값이 있다면 나중에 따라가도록 쌓아둠)
-        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)]
+        [System.Runtime.CompilerServices.MethodImpl(Compat.AggressiveOptimization)]
         void visit(object? value)
         {
             switch (value)
@@ -369,7 +369,7 @@ public partial class Interpreter
             }
         }
 
-        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)]
+        [System.Runtime.CompilerServices.MethodImpl(Compat.AggressiveOptimization)]
         void expand(object item)
         {
             switch (item)

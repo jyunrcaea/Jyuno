@@ -26,8 +26,12 @@ public sealed class ScriptAnalysis
     public IReadOnlyList<FunctionStatement> Functions => functions;
     /// <summary>최상위(함수 밖)의 goto</summary>
     public IReadOnlyList<GotoStatement> TopGotos => top_gotos;
-    /// <summary>스크립트 어딘가에서 삭제(이름 =)하는 이름</summary>
+    /// <summary>스크립트 어딘가에서 삭제(이름 =)하는 이름 (netstandard2.1 빌드에는 IReadOnlySet이 없어서 IReadOnlyCollection)</summary>
+#if NETSTANDARD2_1
+    public IReadOnlyCollection<string> RemovedNames => removed;
+#else
     public IReadOnlySet<string> RemovedNames => removed;
+#endif
     /// <summary>
     /// 스크립트 맨 위의 <c>runtime.load "경로"</c> 줄들 (1.8.0부터): 첫 줄부터 빈 줄(주석만 있는 줄 포함)만 사이에 두고 이어진, 문자열 상수 하나로 파일을 불러오는 줄 (경로는 적힌 그대로).
     /// 실행하기 전에 어떤 파일을 불러올지 정해져 있으므로, Native JS처럼 변환할 때 불러온 파일을 함께 변환할수 있습니다. (경로는 <see cref="Runtime.ResolveScriptPath"/>로 찾음)
