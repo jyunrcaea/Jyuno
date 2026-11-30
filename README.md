@@ -74,6 +74,20 @@ Jyuno의 코드를 직접 실행하는 실행기입니다. 인터프리터 내�
 ``ExecuteLine()``으로 한 줄씩 실행할수도 있지만, 실행 위치를 옮기는 키워드(``if``, ``while``, ``repeat``, ``goto`` 등)는 ``Run()``으로 실행할 때만 사용할수 있습니다.<br>
 스크립트가 런타임의 전역 함수/변수를 삭제하더라도 해당 인터프리터에서만 삭제되며, 같은 런타임의 다른 인터프리터에는 영향을 주지 않습니다.
 
+### 함수 값 (1.10.0부터)
+스크립트는 ``apply twice 3``처럼 인자 자리에 함수 이름을 써서 함수를 호출하지 않고 값으로 넘길수 있습니다. ([언어 문서](/Language/README.md#함수-값-1100부터) 참고)<br>
+C# 프로그램이 추가한 함수는 이 값을 ``FunctionInterface``로 받아서 ``Execute``로 호출할수 있습니다. 스크립트의 함수라면 그 함수를 만든 인터프리터에서 실행합니다.
+
+```cs
+runtime.AddFunction("repeat.call" , args => {
+    FunctionInterface callback = (FunctionInterface)args[0]!;
+    for (long i = 0 ; i < (long)args[1]! ; i++)
+        callback.Execute(i);
+    return null;
+});
+```
+스크립트에서는 ``repeat.call hello 3``처럼 씁니다. 1.9.x까지는 인자 자리의 함수 이름이 오류였으므로, 이전에 동작하던 스크립트의 결과는 바뀌지 않습니다.
+
 ## 더 알아보기
 자세한 설명은 [위키](https://github.com/jyunrcaea/Jyuno/wiki)에 있습니다.  
 위키 문서는 이 저장소의 [``wiki``](wiki) 폴더에서 고치며, master에 들어가면 ``Wiki`` 워크플로우가 자동으로 위키에 올립니다.

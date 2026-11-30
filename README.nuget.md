@@ -74,6 +74,20 @@ The executor that actually runs Jyuno code. You can also add functions/variables
 You can also run code one line at a time with ``ExecuteLine()``, but keywords that move the execution position (``if``, ``while``, ``repeat``, ``goto``, etc.) can only be used when running with ``Run()``.<br>
 Even if a script removes a global function/variable of the runtime, it is removed only in that interpreter and does not affect other interpreters of the same runtime.
 
+### Function values (since 1.10.0)
+A script can pass a function without calling it by writing its name in an argument position, as in ``apply twice 3``. (See the [language document](https://github.com/jyunrcaea/Jyuno/blob/main/Language/README.md#함수-값-1100부터).)<br>
+A function your program adds receives such a value as a ``FunctionInterface`` and can call it with ``Execute``. A script function runs in the interpreter that created it.
+
+```cs
+runtime.AddFunction("repeat.call" , args => {
+    FunctionInterface callback = (FunctionInterface)args[0]!;
+    for (long i = 0 ; i < (long)args[1]! ; i++)
+        callback.Execute(i);
+    return null;
+});
+```
+A script calls it as ``repeat.call hello 3``. Up to 1.9.x a function name in an argument position was an error, so scripts that worked before behave the same.
+
 ## More
 Detailed documentation is in the [wiki](https://github.com/jyunrcaea/Jyuno/wiki).
 

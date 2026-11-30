@@ -47,6 +47,9 @@ public partial class Interpreter
         public abstract object? Invoke(Interpreter interpreter , object?[] args);
         //C# 프로그램에서 직접 호출: 지금 이 스레드에서 실행중인 인터프리터
         public object? Execute(params object?[] args) => Invoke(active ?? throw new JyunoException("이 명령어는 스크립트를 실행하는 중에만 쓸수 있습니다.") , args);
+        //처음 추가된 이름 (함수 값을 문자열로 바꿀 때 사용, 1.10.0부터)
+        public string? Name { get; set; }
+        public override string ToString() => FunctionText.Of(Name);
     }
     internal sealed class InterpreterFunction : InterpreterCommand
     {
@@ -309,8 +312,8 @@ public partial class Interpreter
                 return target.last_error;
         }) , out _);
         scope.Set("return" , new ReadOnlyVariable("return" , target.read_result) , out _);
-        scope.Set("run" , new InterpreterFunction((caller , _) => target.start(caller)) , out _);
-        scope.Set("await" , new InterpreterFunction((caller , _) => target.wait(caller)) , out _);
+        scope.Set("run" , new InterpreterFunction((caller , _) => target.start(caller)) { Name = "run" } , out _);
+        scope.Set("await" , new InterpreterFunction((caller , _) => target.wait(caller)) { Name = "await" } , out _);
         handle.Members = new[] { "id" , "file" , "running" , "error" , "return" , "run" , "await" };
         return handle;
     }

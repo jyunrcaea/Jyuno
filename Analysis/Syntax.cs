@@ -22,14 +22,22 @@ public sealed class ConstantExpression : Expression
     public object? Value { get; }
 }
 
-/// <summary>인자 자리의 이름: 변수의 값을 읽음 (함수라면 오류)</summary>
+/// <summary>
+/// 인자 자리의 이름, 또는 '@이름': 이름이 가리키는 것의 값을 읽음 (호출하지 않음).
+/// 변수라면 그 값(구조체 값은 복사본), 함수/구조체/명령어라면 함수 값입니다. (1.10.0부터, 1.9.x까지는 함수라면 오류)
+/// </summary>
 public sealed class VariableExpression : Expression
 {
-    internal VariableExpression(string name) { Name = name; }
+    internal VariableExpression(string name , bool reference = false) { Name = name; IsReference = reference; }
     public string Name { get; }
+    /// <summary>'@이름'으로 쓴 이름인지 (1.10.0부터, 인자 자리에서는 '@'가 없어도 같은 값)</summary>
+    public bool IsReference { get; }
 }
 
-/// <summary>식 맨 앞의 이름: 함수라면 호출, 변수라면 값 (인자가 있고 배열/리스트라면 원소 읽기/쓰기)</summary>
+/// <summary>
+/// 식 맨 앞의 이름: 함수라면 호출, 변수라면 값 (인자가 있고 배열/리스트라면 원소 읽기/쓰기).
+/// 1.10.0부터 변수의 값이 함수 값이라면 함수처럼 호출합니다. (인자가 없어도 호출)
+/// </summary>
 public sealed class CallExpression : Expression
 {
     internal CallExpression(string name , IReadOnlyList<Expression> arguments , bool has_arguments , bool closed , bool keyword_argument = false)

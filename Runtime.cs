@@ -69,6 +69,8 @@ public class Runtime
         bool replaced = false;
         setup.ForEach((name , create , origin) => {
             object holder = create(this);
+            //함수 값을 문자열로 바꿀 때 보일 이름 (1.10.0부터)
+            Interpreter.Name(holder , name);
             if (Global.TryGetValue(name , out object? previous))
             {
                 replaced = true;
@@ -107,7 +109,7 @@ public class Runtime
     {
         lock (Global)
         {
-            return Global.TryAdd(name , new NativeFunction(func) { Host = true });
+            return Global.TryAdd(name , new NativeFunction(func) { Host = true , Name = name });
         }
     }
     public bool AddVariable(string name,Func<object?> get, Action<object?> set)
