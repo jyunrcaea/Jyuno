@@ -497,20 +497,20 @@ public class FunctionValueTests
     }
 
     [Fact]
-    public void NativeJs_ReportsFunctionValues()
+    public void NativeJs_AllowsFunctionValues()
     {
+        //1.10.1부터 함수 값은 Native JS 제약이 아님 (JyunoSdk 0.10.0부터 Native JS가 지원)
         var globals = Script.NewRuntime().GetGlobals();
-        var errors = ScriptAnalysis.Analyze(Common.Concat(new[] {
+        var analysis = ScriptAnalysis.Analyze(Common.Concat(new[] {
             "x = 5" ,
             "apply twice 3" ,        //함수 이름을 인자로
             "f = @twice" ,           //@함수
-            "y = @x" ,               //@변수는 괜찮음
-            "out x" ,                //변수는 괜찮음
+            "y = @x" ,               //@변수
             "l = array.map (list 1) string" , //내장 함수
-            "func g" , "  param twice" , "  out twice" , "endfunc" , //파라미터가 가린 이름은 변수
-        }).ToArray()).CheckNativeJs(globals);
-        int line(string code) => Common.Length + Array.IndexOf(new[] { "x = 5" , "apply twice 3" , "f = @twice" , "y = @x" , "out x" , "l = array.map (list 1) string" } , code);
-        Assert.Equal(new[] { line("apply twice 3") , line("f = @twice") , line("l = array.map (list 1) string") } , errors.Select(e => e.Line).ToArray());
-        Assert.All(errors , e => Assert.Contains("값으로 쓸수 없습니다" , e.Message));
+        }).ToArray());
+        Assert.Empty(analysis.CheckNativeJs(globals));
+        //'@'로 쓴 이름은 표시됨 (변환기가 함수 값을 다루는 코드를 만들지 정할때 사용)
+        var line = (ExpressionStatement)analysis.Root!.Statements.Single(s => s.Line == Common.Length + 2);
+        Assert.True(((VariableExpression)((AssignExpression)line.Expression!).Value).IsReference);
     }
 }

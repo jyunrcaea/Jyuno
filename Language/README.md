@@ -517,7 +517,7 @@ console.writeline (array.filter words is_long)
 
 C# 프로그램이 추가한 함수도 인자로 함수 값을 받을수 있습니다. 함수 값은 ``FunctionInterface``이며, ``Execute``로 호출합니다.
 
-**Native JS**: Native JS는 아직 함수 값을 지원하지 않습니다. ``ScriptAnalysis.CheckNativeJs``는 인자 자리나 ``@``로 쓴 함수 이름을 오류로 알려줍니다.
+**Native JS**: 함수 값은 JyunoSdk 0.10.0부터 Native JS에서도 쓸수 있습니다. (Jyuno 1.10.1 필요, 1.10.0의 ``ScriptAnalysis.CheckNativeJs``는 함수 값을 오류로 알려줌)
 ## 배열/리스트
 ### 만들기
 ``array``는 배열(C#의 ``T[]``)을, ``list``는 리스트(C#의 ``List<T>``)를 만듭니다. 인자로 넣은 값들이 차례대로 원소가 됩니다.
