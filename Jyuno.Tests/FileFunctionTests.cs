@@ -2,7 +2,7 @@ using Jyuno.Analysis;
 
 namespace Jyuno.Tests;
 
-//file.*, directory.*, path.* 명령어 (Runtime.AddJyunoCommandType.File)
+//file.*, directory.*, path.* 명령어 (JyunoCommandSetup.File)
 public sealed class FileFunctionTests : IDisposable
 {
     readonly string root;
@@ -19,22 +19,29 @@ public sealed class FileFunctionTests : IDisposable
             Directory.Delete(root , true);
     }
 
-    static object? Eval(string expression) => new Runtime(Runtime.AddJyunoCommandType.File).Create().ExecuteLine(expression);
+    static Runtime NewRuntime(JyunoCommandSetup setup)
+    {
+        Runtime runtime = new();
+        runtime.AddCommands(setup);
+        return runtime;
+    }
 
-    static object? Run(params string[] lines) => new Runtime(Runtime.AddJyunoCommandType.All).Create(lines).Run();
+    static object? Eval(string expression) => NewRuntime(JyunoCommandSetup.File).Create().ExecuteLine(expression);
+
+    static object? Run(params string[] lines) => NewRuntime(JyunoCommandSetup.All).Create(lines).Run();
 
     static string Lit(string value) => "'" + value.Replace("\\" , "\\\\").Replace("'" , "\\'") + "'";
 
     [Fact]
-    public void FileCommands_AreOnlyAddedWithFileFlag()
+    public void FileCommands_AreOnlyAddedWithFileSetup()
     {
-        var defaultGlobals = new Runtime().GetGlobals();
+        var defaultGlobals = NewRuntime(JyunoCommandSetup.Default).GetGlobals();
         Assert.False(defaultGlobals.ContainsKey("file.exist"));
         Assert.False(defaultGlobals.ContainsKey("directory.create"));
         Assert.False(defaultGlobals.ContainsKey("path.combine"));
         Assert.False(defaultGlobals.ContainsKey("path.sep"));
 
-        var fileGlobals = new Runtime(Runtime.AddJyunoCommandType.File).GetGlobals();
+        var fileGlobals = NewRuntime(JyunoCommandSetup.File).GetGlobals();
         Assert.Equal(GlobalKind.Function , fileGlobals["file.exist"].Kind);
         Assert.Equal(GlobalKind.Function , fileGlobals["directory.create"].Kind);
         Assert.Equal(GlobalKind.Function , fileGlobals["path.combine"].Kind);
@@ -263,7 +270,7 @@ public sealed class FileFunctionTests : IDisposable
 
         string bigPath = Path.Combine(root , "big.txt");
         File.WriteAllText(bigPath , new string('a' , 2_000_000));
-        Interpreter limited = new Runtime(Runtime.AddJyunoCommandType.File).Create(new[] { $"x = file.read {Lit(bigPath)}" });
+        Interpreter limited = NewRuntime(JyunoCommandSetup.File).Create(new[] { $"x = file.read {Lit(bigPath)}" });
         limited.MemoryLimit = 1024 * 1024;
         Assert.Throws<JyunoLimitException>(() => limited.Run());
 

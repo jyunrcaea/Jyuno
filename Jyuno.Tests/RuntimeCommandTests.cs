@@ -3,7 +3,7 @@ using Jyuno.Language;
 
 namespace Jyuno.Tests;
 
-//런타임 명령어 (1.8.0부터, Runtime.AddJyunoCommandType.Runtime): runtime.load, runtime.exit, runtime.memorylimit, runtime.interpreters, interpret
+//런타임 명령어 (1.8.0부터, JyunoCommandSetup.Runtime): runtime.load, runtime.exit, runtime.memorylimit, runtime.interpreters, interpret
 public sealed class RuntimeCommandTests : IDisposable
 {
     readonly string root;
@@ -37,9 +37,10 @@ public sealed class RuntimeCommandTests : IDisposable
     //스크립트 파일(main.uno)을 만들고 그 파일을 실행하는 인터프리터 (out 함수로 출력한 값을 모음, 다른 스레드의 인터프리터도 씀)
     sealed class Host
     {
-        public Host(string path , string[] lines , Runtime.AddJyunoCommandType commands)
+        public Host(string path , string[] lines , params JyunoCommandSetup[] commands)
         {
-            Runtime = new Runtime(commands);
+            Runtime = new Runtime();
+            Runtime.AddCommands(commands);
             Runtime.AddFunction("out" , args => {
                 lock (Output)
                 {
@@ -69,18 +70,25 @@ public sealed class RuntimeCommandTests : IDisposable
         }
     }
 
-    Host Main(params string[] lines) => new(Write("main.uno" , lines) , lines , Runtime.AddJyunoCommandType.Default | Runtime.AddJyunoCommandType.Runtime);
+    Host Main(params string[] lines) => new(Write("main.uno" , lines) , lines , JyunoCommandSetup.Default , JyunoCommandSetup.Runtime);
 
-    //─────────── 플래그 ───────────
+    static Runtime NewRuntime(params JyunoCommandSetup[] setups)
+    {
+        Runtime runtime = new();
+        runtime.AddCommands(setups);
+        return runtime;
+    }
+
+    //─────────── 명령어 묶음 ───────────
 
     [Fact]
-    public void RuntimeCommands_AreOnlyAddedWithRuntimeFlag()
+    public void RuntimeCommands_AreOnlyAddedWithRuntimeSetup()
     {
-        var plain = new Runtime(Runtime.AddJyunoCommandType.All & ~Runtime.AddJyunoCommandType.Runtime).GetGlobals();
+        var plain = NewRuntime(JyunoCommandSetup.Console , JyunoCommandSetup.Math , JyunoCommandSetup.File).GetGlobals();
         foreach (string name in new[] { "runtime.load" , "runtime.exit" , "runtime.memorylimit" , "runtime.interpreters" , "interpret" })
             Assert.False(plain.ContainsKey(name) , name);
 
-        var globals = new Runtime(Runtime.AddJyunoCommandType.Runtime).GetGlobals();
+        var globals = NewRuntime(JyunoCommandSetup.Runtime).GetGlobals();
         Assert.Equal(GlobalKind.Function , globals["runtime.load"].Kind);
         Assert.Equal(GlobalKind.Function , globals["runtime.exit"].Kind);
         Assert.Equal(GlobalKind.Function , globals["interpret"].Kind);
@@ -89,10 +97,33 @@ public sealed class RuntimeCommandTests : IDisposable
         Assert.Equal(GlobalKind.Variable , globals["runtime.interpreters"].Kind);
         Assert.False(globals["runtime.load"].Builtin);
 
+        Assert.Contains(JyunoCommandSetup.Runtime , JyunoCommandSetup.All.Setups);
+        Assert.DoesNotContain(JyunoCommandSetup.Runtime , JyunoCommandSetup.Default.Setups);
+    }
+
+    [Fact]
+    public void RuntimeSetup_AddedAfterInterpreterWasCreated()
+    {
+        Runtime runtime = new();
+        runtime.DefaultMemoryLimit = 1234;
+        string path = Write("late.uno" , "return 5");
+        Interpreter interpreter = runtime.Create(new[] { $"r = interpret {Lit(path)}" , "r.run" , "r.await" , "return (list r.return runtime.memorylimit (length runtime.interpreters))" });
+        using (Interpreter before = runtime.Create())
+            Assert.ThrowsAny<JyunoException>(() => before.ExecuteLine("runtime.memorylimit"));
+        runtime.AddCommands(JyunoCommandSetup.Runtime);
+        Assert.Equal(new List<object?> { 5L , 1234L , 2L } , interpreter.Run());
+    }
+
+#pragma warning disable CS0618 //1.9.x까지 남겨둔 플래그
+    [Fact]
+    public void LegacyFlag_StillAddsRuntimeCommands()
+    {
         Assert.True(Runtime.AddJyunoCommandType.All.HasFlag(Runtime.AddJyunoCommandType.Runtime));
         Assert.False(Runtime.AddJyunoCommandType.Default.HasFlag(Runtime.AddJyunoCommandType.Runtime));
         Assert.Equal(8 , (int)Runtime.AddJyunoCommandType.Runtime);
+        Assert.True(new Runtime(Runtime.AddJyunoCommandType.Runtime).GetGlobals().ContainsKey("interpret"));
     }
+#pragma warning restore CS0618
 
     //─────────── runtime.load ───────────
 
@@ -741,7 +772,7 @@ public sealed class RuntimeCommandTests : IDisposable
     //─────────── Native JS 제약 ───────────
 
     static IReadOnlyList<GrammarError> CheckNativeJs(params string[] lines)
-        => ScriptAnalysis.Analyze(lines).CheckNativeJs(new Runtime(Runtime.AddJyunoCommandType.Default | Runtime.AddJyunoCommandType.Runtime).GetGlobals());
+        => ScriptAnalysis.Analyze(lines).CheckNativeJs(NewRuntime(JyunoCommandSetup.Default , JyunoCommandSetup.Runtime).GetGlobals());
 
     [Fact]
     public void Analysis_HeaderLoads()

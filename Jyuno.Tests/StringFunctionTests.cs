@@ -123,7 +123,7 @@ public class StringFunctionTests
     [Fact]
     public void IsEssential()
     {
-        var globals = new Runtime(Runtime.AddJyunoCommandType.Essential).GetGlobals();
+        var globals = new Runtime().GetGlobals();
         foreach (string name in new[] { "string.concat", "string.join", "string.indexof", "string.format" })
             Assert.True(globals[name].Builtin, name);
         //기존 string 명령어는 그대로

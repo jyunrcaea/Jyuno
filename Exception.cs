@@ -52,7 +52,7 @@ public class JyunoLimitException : JyunoException
 }
 
 /// <summary>
-/// 스크립트가 <c>runtime.exit</c>로 인터프리터를 끝냄 (1.8.0부터, <see cref="Runtime.AddJyunoCommandType.Runtime"/>).
+/// 스크립트가 <c>runtime.exit</c>로 인터프리터를 끝냄 (1.8.0부터, <see cref="JyunoCommandSetup.Runtime"/>).
 /// 끝낸 인터프리터의 Run()/ExecuteLine()은 이 예외를 밖으로 보내지 않고 <see cref="Value"/>를 반환합니다. (최상위의 return과 같음)
 /// <see cref="JyunoException"/>이 아니므로 스크립트의 catch로 잡을수 없습니다.
 /// 단 Run() 도중에 C# 함수가 ExecuteLine()으로 실행한 줄에서 끝냈다면 그 C# 함수까지 이 예외가 나오며, 잡지 않고 그대로 두어야 Run()까지 끝납니다.

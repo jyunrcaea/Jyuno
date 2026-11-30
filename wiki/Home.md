@@ -3,6 +3,7 @@ Jyuno 라이브러리를 C# 프로그램에서 쓸 때 필요한 자세한 설�
 ## 문서
 | 문서 | 내용 |
 |---|---|
+| [명령어 묶음](명령어-묶음) | 스크립트가 쓸 명령어 추가하기 (``JyunoCommandSetup``, ``AddCommands``, 1.9.0부터)와 1.8.x에서 옮기기 |
 | [실행 중단과 오류](실행-중단과-오류) | 시간 제한(``CancellationToken``), 호출 깊이 제한(``CallDepthLimit``), 예외 종류(``JyunoException``, ``JyunoLimitException``, ``JyunoThrownException``)와 스크립트의 ``ttl``/``try`` (1.6.2부터) |
 | [메모리 한도](메모리-한도) | 스크립트가 붙잡는 메모리 제한 (``DefaultMemoryLimit``, ``MemoryLimit``, 1.7.0부터) |
 | [실행 방식과 성능](실행-방식과-성능) | 줄 단위 컴파일, 상수 미리 계산, 이름 캐싱 |
@@ -14,6 +15,7 @@ Jyuno 라이브러리를 C# 프로그램에서 쓸 때 필요한 자세한 설�
 ## English
 | Page | Contents |
 |---|---|
+| [Command Setups](Command-Setups) | Adding the commands a script may use (``JyunoCommandSetup``, ``AddCommands``, since 1.9.0) and moving from 1.8.x |
 | [Stopping Execution and Errors](Stopping-Execution-and-Errors) | Time limits (``CancellationToken``), call depth limit (``CallDepthLimit``), exception types and the script's ``ttl``/``try`` (since 1.6.2) |
 | [Memory Limit](Memory-Limit) | Limiting the memory a script holds (``DefaultMemoryLimit``, ``MemoryLimit``, since 1.7.0) |
 | [Execution Model and Performance](Execution-Model-and-Performance) | Per-line compilation, constant folding, name caching |

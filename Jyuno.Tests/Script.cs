@@ -5,7 +5,7 @@ internal static class Script
 {
     public static (object? Result, List<object?> Output) Run(params string[] lines)
     {
-        Runtime runtime = new();
+        Runtime runtime = NewRuntime();
         List<object?> output = new();
         runtime.AddFunction("out", args =>
         {
@@ -22,5 +22,13 @@ internal static class Script
         return (task.GetAwaiter().GetResult(), output);
     }
 
-    public static object? Eval(string expression) => new Runtime().Create().ExecuteLine(expression);
+    public static object? Eval(string expression) => NewRuntime().Create().ExecuteLine(expression);
+
+    //콘솔, 수학 명령어가 있는 런타임 (1.8.x까지의 new Runtime()과 같음)
+    public static Runtime NewRuntime()
+    {
+        Runtime runtime = new();
+        runtime.AddCommands(JyunoCommandSetup.Default);
+        return runtime;
+    }
 }

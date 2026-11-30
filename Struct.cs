@@ -34,6 +34,8 @@ public partial class Interpreter
         public readonly bool HasInnerStruct;
         //[실험] 탈출 분석: 지난번에 배열/리스트를 담고 있던 필드 (생성자의 결과를 그대로 쓸수 없는 가장 흔한 이유이므로 먼저 확인)
         public string? ListField;
+        //내장 구조체(datetime 등)의 값을 문자열로 바꾸는 방법 (없다면 '이름 { 필드 = 값, ... }')
+        public Func<StructInstance , string>? Text;
         public JyunoStructType Rebind(Scope scope) => new(interpreter , Name , Line , End , scope , HasInnerStruct);
         //같은 struct 줄에서 만든 구조체인지 (줄 번호가 음수라면 내장 구조체, interpret 값 등은 어느 인터프리터에서 만들었든 같은 구조체)
         public bool SameDefinition(JyunoStructType other) => Line == other.Line && (Line < 0 || interpreter == other.interpreter);
@@ -67,6 +69,8 @@ public partial class Interpreter
         public readonly JyunoStructType Type;
         //필드와 구조체 함수가 있는 영역
         public readonly Scope Scope;
+        //내장 구조체(datetime, timespan)의 C# 값 (1.9.0부터, 필드는 이 값에서 만든 상수이므로 값을 바꿀수 없음, 복사해도 같은 값)
+        public object? Native;
         //생성자에서 만든 이름 (만든 순서, 멤버 이름은 제외)
         public string[] Members = Array.Empty<string>();
         //이 구조체 값을 담은 변수 (멤버 이름을 쓸수 있는 영역과 이름)
@@ -83,6 +87,7 @@ public partial class Interpreter
         public bool Unverified;
 
         public override string TypeName => Type.Name;
+        public override string ToString() => Type.Text is Func<StructInstance , string> text ? text(this) : base.ToString();
         public override IReadOnlyList<string> FieldNames => Members.Where(o => Scope.Variables.TryGetValue(o , out object? holder) && holder is VariableInterface).ToArray();
         public override bool TryGetField(string name , out object? value)
         {
@@ -607,7 +612,7 @@ public partial class Interpreter
     {
         Values.EnsureStack("복사할 구조체 값이 너무 깊게 중첩되어 있습니다.");
         Scope scope = new(source.Scope.Parent);
-        StructInstance copy = new(source.Type , scope) { Members = source.Members };
+        StructInstance copy = new(source.Type , scope) { Members = source.Members , Native = source.Native };
         foreach (string member in source.Members)
         {
             if (!source.Scope.Variables.TryGetValue(member , out object? holder))

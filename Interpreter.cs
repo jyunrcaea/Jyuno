@@ -104,9 +104,23 @@ public partial class Interpreter : IDisposable
     HashSet<string> removed_globals = new();
     //Shared 영역 또는 removed_globals가 바뀔 때마다 증가 (이름 해석 캐시 검증용)
     long bindings_version = 0;
+    //removed_globals가 바뀌거나 Runtime.AddCommands가 전역 이름을 덮어쓴 것을 알게 될 때마다 증가 (전역 목록에서 찾은 결과의 캐시 검증용)
+    int global_epoch = 0;
+    //마지막으로 확인한 Runtime.GlobalsVersion
+    int globals_seen = 0;
+    //Runtime.AddCommands가 전역 이름을 덮어썼다면 이름 해석 캐시를 모두 버림 (Run()/ExecuteLine()을 시작할 때, C# 함수가 돌아왔을 때 확인)
+    void sync_globals()
+    {
+        int version = runtime.GlobalsVersion;
+        if (version == globals_seen)
+            return;
+        globals_seen = version;
+        global_epoch++;
+        bindings_version++;
+    }
 
     //이름 해석 캐시: 컴파일된 줄에서 이름이 나오는 자리마다 하나씩 있으며, 마지막으로 찾은 결과를 기억함
-    //(전역 목록은 추가만 되고 삭제/교체되지 않으므로, 한번 찾은 전역 함수/변수는 이 인터프리터에서 삭제하기 전까지 그대로임)
+    //(전역 목록은 삭제되지 않고, 교체는 Runtime.AddCommands만 하므로(sync_globals), 한번 찾은 전역 함수/변수는 이 인터프리터에서 삭제하거나 AddCommands로 덮어쓰기 전까지 그대로임)
     sealed class NameSite
     {
         public NameSite(string name)
@@ -139,9 +153,9 @@ public partial class Interpreter : IDisposable
         public Scope? Parent;
         public long ParentVersion;
         public object? ParentHolder;
-        //3단계: 전역 목록에서 찾은 경우 (removed_globals는 늘어나기만 하므로 개수로 검증)
+        //3단계: 전역 목록에서 찾은 경우 (global_epoch로 검증)
         public object? Global;
-        public int GlobalRemoved = -1;
+        public int GlobalEpoch = -1;
     }
     //영역에 이름이 추가/교체/삭제되었음을 알림
     void scope_changed(Scope scope)
@@ -191,7 +205,7 @@ public partial class Interpreter : IDisposable
         }
         if (!found)
         {
-            if (site.GlobalRemoved == removed_globals.Count)
+            if (site.GlobalEpoch == global_epoch)
             {
                 holder = site.Global;
             }
@@ -200,7 +214,7 @@ public partial class Interpreter : IDisposable
                 if (!search_global(name , out holder))
                     return false;
                 site.Global = holder;
-                site.GlobalRemoved = removed_globals.Count;
+                site.GlobalEpoch = global_epoch;
             }
         }
         remember(site , scope , holder);
@@ -273,6 +287,7 @@ public partial class Interpreter : IDisposable
             if (!runtime.Global.ContainsKey(name)) return false;
         }
         removed_globals.Add(name);
+        global_epoch++;
         bindings_version++;
         return true;
     }
@@ -849,14 +864,18 @@ public partial class Interpreter : IDisposable
             case JyunoStructType type:
                 return type.Interpreter == this ? type.Call(args) : call_foreign(type , type.Interpreter , args);
             //인터프리터의 상태가 필요한 내장 명령어 (runtime.load 등, RuntimeCommands.cs)
-            case InterpreterFunction command:
+            case InterpreterCommand command:
                 return command.Invoke(this , args);
             default:
                 escape(args);
                 object? result = function.Execute(args);
                 escape(result);
                 if (function is NativeFunction { Host: true })
+                {
                     after_host_call(result);
+                    //C# 함수가 Runtime.AddCommands로 명령어를 바꿨을수 있음
+                    sync_globals();
+                }
                 return result;
         }
     }

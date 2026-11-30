@@ -3,7 +3,7 @@ using Jyuno.Language;
 
 namespace Jyuno;
 
-//런타임 명령어 (1.8.0부터, Runtime.AddJyunoCommandType.Runtime)
+//런타임 명령어 (1.8.0부터, JyunoCommandSetup.Runtime)
 //
 //runtime.load (경로): 스크립트 파일을 불러와서 이 인터프리터의 최상위 영역에서 실행함
 //  불러온 파일이 만든 함수/변수/구조체는 불러온 쪽에서 그대로 쓸수 있고, 같은 인터프리터에서 실행하므로 설정(권한)도 같음
@@ -21,36 +21,41 @@ namespace Jyuno;
 //경로는 그 줄이 있는 파일을 기준으로 찾음 (Runtime.ResolveScriptPath, 불러온 파일의 줄이라면 그 파일, 아니라면 ScriptPath)
 public partial class Interpreter
 {
-    internal static void AddRuntimeCommands(VariableDictionary dict , Runtime runtime)
+    //JyunoCommandSetup.Runtime (runtime.memorylimit과 runtime.interpreters는 그 런타임의 값을 읽으므로 런타임마다 새로 만듦)
+    internal static void AddRuntimeCommands(CommandList dict)
     {
-        dict.TryAdd("runtime.load" , new InterpreterFunction((interpreter , args) => interpreter.load_file(args)));
-        dict.TryAdd("runtime.exit" , new InterpreterFunction((interpreter , args) => {
+        dict.AddRuntimeFunction("runtime.load" , _ => new InterpreterFunction((interpreter , args) => interpreter.load_file(args)));
+        dict.AddRuntimeFunction("runtime.exit" , _ => new InterpreterFunction((interpreter , args) => {
             if (args.Length > 1)
                 throw new JyunoException("runtime.exit 다음에는 끝낼 때 돌려줄 값 하나만 올수 있습니다.");
             throw new JyunoExitException(interpreter , args.Length is 0 ? null : args[0]);
         }));
-        dict.TryAdd("runtime.memorylimit" , new ReadOnlyVariable("runtime.memorylimit" , () => active is Interpreter interpreter ? interpreter.MemoryLimit : runtime.DefaultMemoryLimit));
-        dict.TryAdd("runtime.interpreters" , new ReadOnlyVariable("runtime.interpreters" , () => {
+        dict.AddRuntimeFunction("interpret" , _ => new InterpreterFunction((interpreter , args) => interpreter.interpret(args)));
+        dict.AddRuntimeVariable("runtime.memorylimit" , runtime => new ReadOnlyVariable("runtime.memorylimit" , () => active is Interpreter interpreter ? interpreter.MemoryLimit : runtime.DefaultMemoryLimit));
+        dict.AddRuntimeVariable("runtime.interpreters" , runtime => new ReadOnlyVariable("runtime.interpreters" , () => {
             Interpreter reader = active ?? throw new JyunoException("runtime.interpreters는 스크립트를 실행하는 중에만 읽을수 있습니다.");
             List<object?> list = new();
             foreach (Interpreter interpreter in runtime.Interpreters)
                 list.Add(reader.handle_of(interpreter));
             return list;
         }));
-        dict.TryAdd("interpret" , new InterpreterFunction((interpreter , args) => interpreter.interpret(args)));
     }
 
     //인터프리터의 상태가 필요한 내장 명령어 (invoke_function이 호출한 인터프리터를 넘김)
-    internal sealed class InterpreterFunction : FunctionInterface
+    internal abstract class InterpreterCommand : FunctionInterface
+    {
+        public abstract object? Invoke(Interpreter interpreter , object?[] args);
+        //C# 프로그램에서 직접 호출: 지금 이 스레드에서 실행중인 인터프리터
+        public object? Execute(params object?[] args) => Invoke(active ?? throw new JyunoException("이 명령어는 스크립트를 실행하는 중에만 쓸수 있습니다.") , args);
+    }
+    internal sealed class InterpreterFunction : InterpreterCommand
     {
         public InterpreterFunction(Func<Interpreter , object?[] , object?> body)
         {
             this.body = body;
         }
         readonly Func<Interpreter , object?[] , object?> body;
-        public object? Invoke(Interpreter interpreter , object?[] args) => body(interpreter , args);
-        //C# 프로그램에서 직접 호출: 지금 이 스레드에서 실행중인 인터프리터
-        public object? Execute(params object?[] args) => body(active ?? throw new JyunoException("이 명령어는 스크립트를 실행하는 중에만 쓸수 있습니다.") , args);
+        public override object? Invoke(Interpreter interpreter , object?[] args) => body(interpreter , args);
     }
 
     //읽기만 할수 있는 내장 변수 (runtime.memorylimit, interpret 값의 running 등)

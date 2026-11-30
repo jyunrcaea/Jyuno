@@ -53,6 +53,8 @@ public partial class Interpreter
         if (Volatile.Read(ref owner_thread) != thread && Interlocked.CompareExchange(ref owner_thread , thread , 0) != 0)
             throw new JyunoException("이 인터프리터는 다른 스레드에서 실행중입니다.");
         owner_depth++;
+        //이 인터프리터를 마지막으로 실행한 뒤에 Runtime.AddCommands가 전역 이름을 덮어썼을수 있음
+        sync_globals();
         Interpreter? outer = active;
         if (outer != this)
         {

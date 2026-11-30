@@ -5,23 +5,93 @@ namespace Jyuno;
 
 public class Runtime
 {
-    public Runtime(AddJyunoCommandType create = AddJyunoCommandType.Default)
+    /// <summary>
+    /// 필수 명령어(<see cref="JyunoCommandSetup.Essential"/>)만 있는 런타임을 만듭니다. (1.9.0부터)
+    /// 콘솔, 수학 등 다른 명령어는 <see cref="AddCommands"/>로 추가하세요. (1.8.x까지의 <c>new Runtime()</c>에 있던 콘솔, 수학 명령어는 <see cref="JyunoCommandSetup.Default"/>에 들어있음)
+    /// </summary>
+    public Runtime()
     {
-        JyunoCommands.AddDefault(Global);
-        if (create.HasFlag(AddJyunoCommandType.Console))
-            JyunoCommands.AddConsole(Global);
-        if (create.HasFlag(AddJyunoCommandType.Math))
-            JyunoCommands.AddMath(Global);
-        if (create.HasFlag(AddJyunoCommandType.File))
-            JyunoCommands.AddFile(Global);
-        if (create.HasFlag(AddJyunoCommandType.Runtime))
+        lock (Global)
         {
-            RuntimeCommands = true;
-            Interpreter.AddRuntimeCommands(Global , this);
+            add_commands(JyunoCommandSetup.Essential);
         }
     }
-    //runtime.* 명령어와 interpret가 있는 런타임인지 (1.8.0부터, 없다면 인터프리터는 실행 상태를 다른 스레드에 알리지 않음)
-    internal readonly bool RuntimeCommands;
+    /// <summary>
+    /// 플래그로 고른 명령어가 있는 런타임을 만듭니다. (1.8.x까지의 방식, 1.9.x까지만 유지되며 2.0.0에서 제거됩니다)
+    /// <c>new Runtime()</c>으로 만든 뒤 <see cref="AddCommands"/>에 같은 묶음(<see cref="JyunoCommandSetup.Console"/>, <see cref="JyunoCommandSetup.Math"/> 등)을 넘기는 것과 같습니다.
+    /// </summary>
+    [Obsolete(JyunoCommands.LegacyMessage)]
+    public Runtime(AddJyunoCommandType create) : this()
+    {
+        List<JyunoCommandSetup> setups = new();
+        if (create.HasFlag(AddJyunoCommandType.Console))
+            setups.Add(JyunoCommandSetup.Console);
+        if (create.HasFlag(AddJyunoCommandType.Math))
+            setups.Add(JyunoCommandSetup.Math);
+        if (create.HasFlag(AddJyunoCommandType.File))
+            setups.Add(JyunoCommandSetup.File);
+        if (create.HasFlag(AddJyunoCommandType.Runtime))
+            setups.Add(JyunoCommandSetup.Runtime);
+        AddCommands(setups);
+    }
+
+    /// <summary>
+    /// 명령어 묶음들을 추가합니다. (1.9.0부터)
+    /// <para>
+    /// 넘긴 차례대로, 묶음마다 안에 넣은 묶음(<see cref="JyunoCommandSetup.Setups"/>)부터 추가한 뒤 그 묶음의 함수와 프로퍼티를 추가합니다.
+    /// 같은 이름이 이미 있다면(이 런타임에 원래 있던 명령어, 앞서 추가한 묶음, <see cref="AddFunction"/>으로 추가한 함수 포함) 오류 없이 덮어쓰므로, 마지막에 추가한 것이 남습니다.
+    /// 같은 묶음이 여러번 들어와도 그대로 다시 추가합니다.
+    /// </para>
+    /// <para>
+    /// 인터프리터를 만든 뒤에도 추가할수 있습니다. 덮어쓴 이름은 그 인터프리터가 다음에 Run()/ExecuteLine()을 시작하거나 스크립트가 호출한 C# 함수가 돌아올 때부터 새 명령어를 가리킵니다.
+    /// (스크립트가 같은 이름의 변수/함수를 만들었거나 그 이름을 삭제했다면 그쪽이 그대로 보입니다)
+    /// </para>
+    /// </summary>
+    public void AddCommands(params IEnumerable<JyunoCommandSetup> setups)
+    {
+        if (setups is null)
+            throw new ArgumentNullException(nameof(setups));
+        //넘긴 컬렉션은 잠그기 전에 읽어둠
+        JyunoCommandSetup[] list = setups.ToArray();
+        lock (Global)
+        {
+            bool replaced = false;
+            foreach (JyunoCommandSetup setup in list)
+                replaced |= add_commands(setup);
+            //이미 찾아둔 전역 이름이 바뀌었음을 인터프리터들에게 알림 (Interpreter.sync_globals)
+            if (replaced)
+                Interlocked.Increment(ref globals_version);
+        }
+    }
+    //lock (Global) 안에서 호출, 이미 있던 이름을 덮어썼다면 true
+    bool add_commands(JyunoCommandSetup setup)
+    {
+        bool replaced = false;
+        setup.ForEach((name , create , origin) => {
+            object holder = create(this);
+            if (Global.TryGetValue(name , out object? previous))
+            {
+                replaced = true;
+                if (previous is not null)
+                    builtin_holders.Remove(previous);
+            }
+            Global[name] = holder;
+            if (origin is CommandOrigin.Essential)
+                builtin_holders.Add(holder);
+            else if (origin is CommandOrigin.Runtime)
+                runtime_commands = true;
+        });
+        return replaced;
+    }
+    //AddCommands가 이미 있던 전역 이름을 덮어쓸 때마다 증가 (인터프리터의 이름 해석 캐시 검증용)
+    int globals_version;
+    internal int GlobalsVersion => Volatile.Read(ref globals_version);
+    //지금 전역 목록에 있는 필수 명령어의 값 (GetGlobals의 Builtin, 같은 이름을 다른 명령어로 덮어썼다면 빠짐)
+    readonly HashSet<object> builtin_holders = new();
+    //runtime.* 명령어와 interpret가 있는 런타임인지 (1.8.0부터, 없다면 인터프리터는 실행 상태를 다른 스레드에 알리지 않음, 한번 켜지면 꺼지지 않음)
+    internal bool RuntimeCommands => runtime_commands;
+    volatile bool runtime_commands;
+
     //인터프리터가 다른 스레드에서 읽을수 있으므로, 항상 lock (Global) 안에서 사용해야 함
     internal readonly VariableDictionary Global = new();
     /// <summary>
@@ -47,16 +117,8 @@ public class Runtime
             return Global.AddVariable(name , get , set);
         }
     }
-    //Jyuno의 필수 명령어 이름 (add, length 등)
-    static readonly HashSet<string> essential_names = create_essential_names();
-    static HashSet<string> create_essential_names()
-    {
-        VariableDictionary dict = new();
-        JyunoCommands.AddDefault(dict);
-        return dict.Keys.ToHashSet();
-    }
     /// <summary>
-    /// 이 런타임의 전역 이름(필수 명령어, 콘솔/수학 명령어, 프로그램이 추가한 함수/변수)을 돌려줍니다.
+    /// 이 런타임의 전역 이름(필수 명령어, 추가한 명령어 묶음, 프로그램이 추가한 함수/변수)을 돌려줍니다.
     /// 코드를 실행하지 않고 분석하거나 다른 언어로 변환할때 사용합니다. (예: <see cref="Analysis.ScriptAnalysis.CheckNativeJs"/>)
     /// </summary>
     public IReadOnlyDictionary<string , Analysis.GlobalName> GetGlobals()
@@ -66,7 +128,7 @@ public class Runtime
             Dictionary<string , Analysis.GlobalName> result = new();
             foreach (var (name , holder) in Global)
             {
-                bool builtin = essential_names.Contains(name);
+                bool builtin = holder is not null && builtin_holders.Contains(holder);
                 result[name] = holder switch {
                     NativeConstantVariable constant => new(name , Analysis.GlobalKind.Constant , builtin , constant.Get()),
                     VariableInterface => new(name , Analysis.GlobalKind.Variable , builtin , null),
@@ -110,7 +172,7 @@ public class Runtime
     }
 
     /// <summary>
-    /// 스크립트의 <c>runtime.load</c>와 <c>interpret</c>가 스크립트 파일을 읽는 함수 (1.8.0부터, <see cref="AddJyunoCommandType.Runtime"/>).
+    /// 스크립트의 <c>runtime.load</c>와 <c>interpret</c>가 스크립트 파일을 읽는 함수 (1.8.0부터, <see cref="JyunoCommandSetup.Runtime"/>).
     /// 인자는 <see cref="ResolveScriptPath"/>로 바꾼 절대 경로이고, 파일의 줄들을 돌려줘야 합니다. null(기본값)이면 <see cref="File.ReadAllLines(string)"/>로 읽습니다.
     /// 정해진 디렉토리 밖의 파일을 막거나, 파일 시스템 대신 메모리의 스크립트를 쓰고 싶을 때 바꾸세요. (막을 때는 <see cref="JyunoException"/>을 던지면 스크립트의 catch로 잡을수 있습니다)
     /// 여러 인터프리터(다른 스레드 포함)에서 동시에 호출될수 있습니다.
@@ -151,7 +213,14 @@ public class Runtime
         return Path.GetFullPath(path , string.IsNullOrEmpty(directory) ? Directory.GetCurrentDirectory() : directory);
     }
 
+    /// <summary>
+    /// 1.8.x까지 런타임의 명령어를 고르던 플래그입니다. 1.9.0부터는 <see cref="JyunoCommandSetup"/>의 묶음을 <see cref="AddCommands"/>로 추가하세요.
+    /// (Console → <see cref="JyunoCommandSetup.Console"/>, Math → <see cref="JyunoCommandSetup.Math"/>, File → <see cref="JyunoCommandSetup.File"/>,
+    /// Runtime → <see cref="JyunoCommandSetup.Runtime"/>, Default → <see cref="JyunoCommandSetup.Default"/>, All → <see cref="JyunoCommandSetup.All"/>.
+    /// 1.9.0의 <see cref="JyunoCommandSetup.Default"/>와 <see cref="JyunoCommandSetup.All"/>에는 플래그에 없는 <see cref="JyunoCommandSetup.DateTime"/>도 들어있습니다)
+    /// </summary>
     [Flags]
+    [Obsolete(JyunoCommands.LegacyMessage)]
     public enum AddJyunoCommandType
     {
         /// <summary>

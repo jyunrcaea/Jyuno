@@ -81,7 +81,8 @@ internal static class DifferentialHarness
         StringBuilder result = new();
         try
         {
-            Runtime runtime = new(Runtime.AddJyunoCommandType.Essential | Runtime.AddJyunoCommandType.Math);
+            Runtime runtime = new();
+            runtime.AddCommands(JyunoCommandSetup.Math);
             runtime.AddFunction("console.write" , a => { console.Append(a.Length is 0 ? "" : a.Length is 1 ? Format(a[0]) : string.Format(CultureInfo.InvariantCulture , (string?)a[0] ?? "null" , a)); return null; });
             runtime.AddFunction("console.writeline" , a => { console.Append(a.Length is 0 ? "" : a.Length is 1 ? Format(a[0]) : string.Format(CultureInfo.InvariantCulture , (string)a[0]! , a)).Append('\n'); return null; });
             Queue<string> input = new(new[] { "7" , "3" , "5" , "2" , "9" , "4" });
