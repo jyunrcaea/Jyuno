@@ -55,8 +55,10 @@ public class CommandSetupTests
             string legacy = Show(new Runtime((Runtime.AddJyunoCommandType)flags).GetGlobals());
             Assert.Equal(legacy , Show(NewRuntime(setups.ToArray()).GetGlobals()));
         }
-        Assert.Equal(Show(new Runtime(Runtime.AddJyunoCommandType.Default).GetGlobals()) , Show(NewRuntime(JyunoCommandSetup.Default).GetGlobals()));
-        //1.9.0의 All에는 플래그에 없는 시간 명령어도 들어있음
+        //1.9.0의 Default와 All에는 플래그에 없는 시간 명령어도 들어있음
+        Assert.Equal(Show(new Runtime(Runtime.AddJyunoCommandType.Default).GetGlobals()) , Show(NewRuntime(JyunoCommandSetup.Console , JyunoCommandSetup.Math).GetGlobals()));
+        Assert.Equal(Show(new Runtime(Runtime.AddJyunoCommandType.Default | Runtime.AddJyunoCommandType.File).GetGlobals()) ,
+            Show(NewRuntime(JyunoCommandSetup.Default , JyunoCommandSetup.File).GetGlobals().Where(o => !Names(JyunoCommandSetup.DateTime).Contains(o.Key)).ToDictionary(o => o.Key , o => o.Value)));
         Assert.Equal(Show(new Runtime(Runtime.AddJyunoCommandType.All).GetGlobals()) , Show(NewRuntime(JyunoCommandSetup.Console , JyunoCommandSetup.Math , JyunoCommandSetup.File , JyunoCommandSetup.Runtime).GetGlobals()));
     }
 
@@ -79,7 +81,7 @@ public class CommandSetupTests
     [Fact]
     public void Presets_AreNestedAndDisjoint()
     {
-        Assert.Equal(new[] { JyunoCommandSetup.Console , JyunoCommandSetup.Math } , JyunoCommandSetup.Default.Setups);
+        Assert.Equal(new[] { JyunoCommandSetup.Console , JyunoCommandSetup.Math , JyunoCommandSetup.DateTime } , JyunoCommandSetup.Default.Setups);
         Assert.Equal(new[] { JyunoCommandSetup.Console , JyunoCommandSetup.Math , JyunoCommandSetup.File , JyunoCommandSetup.Runtime , JyunoCommandSetup.DateTime } , JyunoCommandSetup.All.Setups);
         Assert.Empty(JyunoCommandSetup.Default.Functions);
         Assert.Empty(JyunoCommandSetup.All.Properties);

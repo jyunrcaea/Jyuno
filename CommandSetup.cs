@@ -106,8 +106,8 @@ public readonly struct JyunoCommandSetup
     /// 값은 바꿀수 없으며(필드는 상수, <c>d.adddays 1</c> 같은 함수는 새 값을 돌려줌), 연산자(+, -, *, /, 비교)를 쓸수 있습니다.
     /// </summary>
     public static JyunoCommandSetup DateTime { get; } = JyunoCommands.Build(Interpreter.AddDateTimeCommands , CommandOrigin.Library);
-    /// <summary>사용자의 보안에 해를 끼치지 않는 기본적인 기능 (<see cref="Console"/>, <see cref="Math"/>, 1.8.x까지 <c>new Runtime()</c>에 들어있던 명령어)</summary>
-    public static JyunoCommandSetup Default { get; } = new(setups: new[] { Console , Math });
+    /// <summary>사용자의 보안에 해를 끼치지 않는 기본적인 기능 (<see cref="Console"/>, <see cref="Math"/>, <see cref="DateTime"/>. 콘솔과 수학은 1.8.x까지 <c>new Runtime()</c>에 들어있던 명령어)</summary>
+    public static JyunoCommandSetup Default { get; } = new(setups: new[] { Console , Math , DateTime });
     /// <summary>Jyuno에서 제공할수 있는 모든 명령어 (<see cref="Console"/>, <see cref="Math"/>, <see cref="File"/>, <see cref="Runtime"/>, <see cref="DateTime"/>). 사용자의 보안에 악영향을 끼칠수 있으므로 주의하세요.</summary>
     public static JyunoCommandSetup All { get; } = new(setups: new[] { Console , Math , File , Runtime , DateTime });
 }

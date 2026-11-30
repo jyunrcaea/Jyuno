@@ -882,7 +882,7 @@ end
 - ``r.await``로 자기 자신이나, 자신이 끝나기를 기다리는 인터프리터를 기다릴수 없습니다. (오류) 기다리는 동안에도 취소와 ``ttl``의 제한 시간을 따르므로, ``ttl 1`` ~ ``endttl`` 안에서 기다리면 최대 1초만 기다립니다.
 - ``runtime.interpreters``의 원소도 ``interpret`` 값입니다. 프로그램이 만든 인터프리터(지금 실행중인 인터프리터 포함)는 ``run``할수 없고 상태를 읽거나 기다리기만 할수 있습니다.
 ### 시간(DateTime)
-1.9.0부터 날짜와 시각(``datetime``), 시간 간격(``timespan``)을 다룰수 있습니다. ``JyunoCommandSetup.DateTime``(또는 ``All``) 묶음을 추가한 런타임에서만 사용할수 있습니다. (``Default``에는 들어있지 않음)  
+1.9.0부터 날짜와 시각(``datetime``), 시간 간격(``timespan``)을 다룰수 있습니다. ``JyunoCommandSetup.DateTime``(또는 이 묶음을 넣은 ``Default``, ``All``) 묶음을 추가한 런타임에서 사용할수 있습니다.  
 C#의 ``DateTime``, ``TimeSpan``과 같은 값이며, 이름은 다른 Jyuno 명령어처럼 모두 소문자입니다.
 ```
 now = datetime.now

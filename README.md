@@ -53,7 +53,7 @@ interpreter.Run();
 ### 명령어 묶음(JyunoCommandSetup)
 1.9.0부터 ``new Runtime()``에는 필수 명령어(``add``, ``length``, ``string.*`` 등)만 있고, 다른 명령어는 ``AddCommands``로 묶음 단위로 추가합니다.<br>
 ``JyunoCommandSetup``은 함수, 프로퍼티, 다른 묶음을 각각 목록으로 담은 구조체이며, Jyuno의 명령어는 ``JyunoCommandSetup.Console``, ``Math``, ``File``, ``Runtime``, ``DateTime``(묶음을 묶은 ``Default``, ``All``)으로 꺼내 씁니다.<br>
-``JyunoCommandSetup.DateTime``은 날짜와 시각(``datetime``), 시간 간격(``timespan``)을 다루는 명령어입니다. (``All``에는 있고 ``Default``에는 없음, [언어 문서](/Language/README.md#시간datetime) 참고)
+``JyunoCommandSetup.DateTime``은 날짜와 시각(``datetime``), 시간 간격(``timespan``)을 다루는 명령어입니다. (``Default``와 ``All``에 들어있음, [언어 문서](/Language/README.md#시간datetime) 참고)
 
 ```cs
 Runtime runtime = new();
@@ -63,7 +63,7 @@ runtime.AddCommands(new JyunoCommandSetup(
     properties: new[] { JyunoCommandProperty.Constant("version" , 3L) }));
 ```
 같은 이름이 여러번 들어오면 오류 없이 마지막에 추가한 것이 남습니다. (묶음 안의 묶음이 먼저 추가됨)<br>
-1.8.x의 ``Runtime.AddJyunoCommandType`` 플래그와 생성자는 1.9.x까지만 유지되고 2.0.0에서 제거됩니다. 1.8.x까지 ``new Runtime()``에 들어있던 콘솔, 수학 명령어는 ``JyunoCommandSetup.Default``입니다.<br>
+1.8.x의 ``Runtime.AddJyunoCommandType`` 플래그와 생성자는 1.9.x까지만 유지되고 2.0.0에서 제거됩니다. 1.8.x까지 ``new Runtime()``에 들어있던 콘솔, 수학 명령어는 ``JyunoCommandSetup.Default``에 들어있습니다. (1.9.0부터 시간 명령어도 함께)<br>
 자세한 내용은 위키의 [명령어 묶음](https://github.com/jyunrcaea/Jyuno/wiki/명령어-묶음)을 참고하세요.
 
 ### 인터프리터(Interpreter)

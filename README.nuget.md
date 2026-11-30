@@ -53,7 +53,7 @@ so you don't have to add the same functions/variables to every interpreter. Func
 ### Command setups (JyunoCommandSetup)
 Since 1.9.0, ``new Runtime()`` has only the essential commands (``add``, ``length``, ``string.*``, ...), and other commands are added in setups with ``AddCommands``.<br>
 ``JyunoCommandSetup`` is a struct holding a list of functions, a list of properties and a list of other setups. Jyuno's commands come from ``JyunoCommandSetup.Console``, ``Math``, ``File``, ``Runtime`` and ``DateTime`` (and ``Default``, ``All``, which group them).<br>
-``JyunoCommandSetup.DateTime`` has dates and times (``datetime``) and time intervals (``timespan``). (In ``All``, not in ``Default``. See the [language document](https://github.com/jyunrcaea/Jyuno/blob/main/Language/README.md#시간datetime).)
+``JyunoCommandSetup.DateTime`` has dates and times (``datetime``) and time intervals (``timespan``). (In ``Default`` and ``All``. See the [language document](https://github.com/jyunrcaea/Jyuno/blob/main/Language/README.md#시간datetime).)
 
 ```cs
 Runtime runtime = new();
@@ -63,7 +63,7 @@ runtime.AddCommands(new JyunoCommandSetup(
     properties: new[] { JyunoCommandProperty.Constant("version" , 3L) }));
 ```
 If the same name comes in more than once, the last one added stays, without an error. (Setups inside a setup are added first.)<br>
-The 1.8.x ``Runtime.AddJyunoCommandType`` flags and constructor are kept only through 1.9.x and will be removed in 2.0.0. The console and math commands that ``new Runtime()`` had up to 1.8.x are ``JyunoCommandSetup.Default``.<br>
+The 1.8.x ``Runtime.AddJyunoCommandType`` flags and constructor are kept only through 1.9.x and will be removed in 2.0.0. The console and math commands that ``new Runtime()`` had up to 1.8.x are in ``JyunoCommandSetup.Default``. (Since 1.9.0 it also has the datetime commands.)<br>
 See [Command Setups](https://github.com/jyunrcaea/Jyuno/wiki/Command-Setups) in the wiki for details.
 
 ### Interpreter

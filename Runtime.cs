@@ -7,7 +7,7 @@ public class Runtime
 {
     /// <summary>
     /// 필수 명령어(<see cref="JyunoCommandSetup.Essential"/>)만 있는 런타임을 만듭니다. (1.9.0부터)
-    /// 콘솔, 수학 등 다른 명령어는 <see cref="AddCommands"/>로 추가하세요. (1.8.x까지의 <c>new Runtime()</c>과 같은 명령어는 <see cref="JyunoCommandSetup.Default"/>)
+    /// 콘솔, 수학 등 다른 명령어는 <see cref="AddCommands"/>로 추가하세요. (1.8.x까지의 <c>new Runtime()</c>에 있던 콘솔, 수학 명령어는 <see cref="JyunoCommandSetup.Default"/>에 들어있음)
     /// </summary>
     public Runtime()
     {
@@ -216,7 +216,8 @@ public class Runtime
     /// <summary>
     /// 1.8.x까지 런타임의 명령어를 고르던 플래그입니다. 1.9.0부터는 <see cref="JyunoCommandSetup"/>의 묶음을 <see cref="AddCommands"/>로 추가하세요.
     /// (Console → <see cref="JyunoCommandSetup.Console"/>, Math → <see cref="JyunoCommandSetup.Math"/>, File → <see cref="JyunoCommandSetup.File"/>,
-    /// Runtime → <see cref="JyunoCommandSetup.Runtime"/>, Default → <see cref="JyunoCommandSetup.Default"/>, All → <see cref="JyunoCommandSetup.All"/>)
+    /// Runtime → <see cref="JyunoCommandSetup.Runtime"/>, Default → <see cref="JyunoCommandSetup.Default"/>, All → <see cref="JyunoCommandSetup.All"/>.
+    /// 1.9.0의 <see cref="JyunoCommandSetup.Default"/>와 <see cref="JyunoCommandSetup.All"/>에는 플래그에 없는 <see cref="JyunoCommandSetup.DateTime"/>도 들어있습니다)
     /// </summary>
     [Flags]
     [Obsolete(JyunoCommands.LegacyMessage)]

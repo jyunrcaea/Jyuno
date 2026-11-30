@@ -2,7 +2,7 @@ How to add the commands (functions and properties) a script can use to a runtime
 
 ```cs
 Runtime runtime = new();                          // only the essential commands (add, length, string.*, ...)
-runtime.AddCommands(JyunoCommandSetup.Default);   // add console and math
+runtime.AddCommands(JyunoCommandSetup.Default);   // add console, math and datetime
 Interpreter interpreter = runtime.Create(File.ReadAllLines("code.txt"));
 interpreter.Run();
 ```
@@ -20,7 +20,7 @@ The commands Jyuno provides come from static properties.
 | ``JyunoCommandSetup.File`` | Files, directories and paths (``file.*``, ``directory.*``, ``path.*``). **Scripts can change the user's files.** |
 | ``JyunoCommandSetup.Runtime`` | Runtime commands (``runtime.*``, ``interpret``). **Scripts can read script files and create threads.** ([Runtime Commands](Runtime-Commands)) |
 | ``JyunoCommandSetup.DateTime`` | Dates, times and time intervals (``datetime``, ``timespan``, ``datetime.*``, ``timespan.*``) ([language document](https://github.com/jyunrcaea/Jyuno/blob/main/Language/README.md#시간datetime)) |
-| ``JyunoCommandSetup.Default`` | A setup containing ``Console`` and ``Math`` (the basic features that don't harm the user's security) |
+| ``JyunoCommandSetup.Default`` | A setup containing ``Console``, ``Math`` and ``DateTime`` (the basic features that don't harm the user's security) |
 | ``JyunoCommandSetup.All`` | A setup containing ``Console``, ``Math``, ``File``, ``Runtime`` and ``DateTime`` |
 
 ## Grouping the program's commands
@@ -75,13 +75,14 @@ runtime.AddCommands(new[] { JyunoCommandSetup.Console , JyunoCommandSetup.Math }
 ## Moving from 1.8.x
 The 1.8.x ``Runtime.AddJyunoCommandType`` flags, the constructor that takes them, and ``JyunoCommands.AddDefault``/``AddConsole``/``AddMath``/``AddFile`` are ``[Obsolete]``. **They are kept only through 1.9.x and will be removed in 2.0.0.**
 
-**Note**: ``new Runtime()`` (no arguments) had the console and math commands up to 1.8.x, but since 1.9.0 it has only the essential commands. Add ``runtime.AddCommands(JyunoCommandSetup.Default)`` to keep the old behavior.
+**Note**: ``new Runtime()`` (no arguments) had the console and math commands up to 1.8.x, but since 1.9.0 it has only the essential commands. Add ``runtime.AddCommands(JyunoCommandSetup.Default)`` to keep the old behavior.<br>
+The 1.9.0 ``Default`` also has the datetime commands (``DateTime``). If you need exactly the 1.8.x names, use ``AddCommands(JyunoCommandSetup.Console , JyunoCommandSetup.Math)``.
 
 | 1.8.x | Since 1.9.0 |
 |---|---|
-| ``new Runtime()`` | ``new Runtime()`` + ``AddCommands(JyunoCommandSetup.Default)`` |
+| ``new Runtime()`` | ``new Runtime()`` + ``AddCommands(JyunoCommandSetup.Default)`` (also includes ``DateTime``, new in 1.9.0) |
 | ``new Runtime(AddJyunoCommandType.Essential)`` | ``new Runtime()`` |
 | ``new Runtime(AddJyunoCommandType.Math)`` | ``new Runtime()`` + ``AddCommands(JyunoCommandSetup.Math)`` |
-| ``new Runtime(AddJyunoCommandType.Default \| AddJyunoCommandType.Runtime)`` | ``new Runtime()`` + ``AddCommands(JyunoCommandSetup.Default , JyunoCommandSetup.Runtime)`` |
+| ``new Runtime(AddJyunoCommandType.Default \| AddJyunoCommandType.Runtime)`` | ``new Runtime()`` + ``AddCommands(JyunoCommandSetup.Default , JyunoCommandSetup.Runtime)`` (also includes ``DateTime``) |
 | ``new Runtime(AddJyunoCommandType.All)`` | ``new Runtime()`` + ``AddCommands(JyunoCommandSetup.All)`` (also includes ``DateTime``, new in 1.9.0) |
 | ``JyunoCommands.AddMath(dict)`` (to get the names) | ``Name`` of ``JyunoCommandSetup.Math.Functions`` and ``Properties`` (or ``GetGlobals()`` of a runtime with only that setup) |

@@ -22,7 +22,7 @@ public class DateTimeTests
     [Fact]
     public void OnlyAddedWithDateTimeSetup()
     {
-        var plain = Script.NewRuntime().GetGlobals();
+        var plain = new Runtime().GetGlobals();
         Assert.False(plain.ContainsKey("datetime"));
         Assert.False(plain.ContainsKey("datetime.now"));
         var globals = NewRuntime().GetGlobals();
@@ -33,7 +33,11 @@ public class DateTimeTests
         Assert.Equal(GlobalKind.Variable , globals["timespan.zero"].Kind);
         Assert.False(globals["datetime"].Builtin);
         Assert.Contains(JyunoCommandSetup.DateTime , JyunoCommandSetup.All.Setups);
-        Assert.DoesNotContain(JyunoCommandSetup.DateTime , JyunoCommandSetup.Default.Setups);
+        Assert.Contains(JyunoCommandSetup.DateTime , JyunoCommandSetup.Default.Setups);
+        Assert.True(Script.NewRuntime().GetGlobals().ContainsKey("datetime.now"));
+        var math = new Runtime();
+        math.AddCommands(JyunoCommandSetup.Math);
+        Assert.False(math.GetGlobals().ContainsKey("datetime"));
     }
 
     [Fact]
