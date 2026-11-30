@@ -98,6 +98,8 @@ public sealed class ScriptAnalysis
     //─────────── 식 (LineCompiler.cs의 compile_expression/compile_call/compile_arguments와 같은 구조) ───────────
 
     static bool is_prefix(Token[] tokens , int index , char prefix) => index < tokens.Length && tokens[index].type is TokenType.Prefix && tokens[index].value is char c && c == prefix;
+    //'@' 바로 다음이 이름인지 (1.10.0부터)
+    static bool is_reference(Token[] tokens , int index) => is_prefix(tokens , index , '@') && index + 1 < tokens.Length && tokens[index + 1].type is TokenType.Name;
 
     static Expression close(Expression inner) => inner.MayEndEarly ? new ParenthesisExpression(inner) : inner;
 
@@ -322,6 +324,12 @@ public sealed class ScriptAnalysis
                     end = start;
                     return new ConstantExpression(null);
                 }
+                //@이름: 호출하지 않고 값을 읽음 (함수라면 함수 값, 1.10.0부터)
+                if (is_reference(tokens , start))
+                {
+                    end = start + 2;
+                    return new VariableExpression((string)tokens[start + 1].value , true);
+                }
                 return new ConstantExpression(null);
             default:
                 return new InvalidExpression();
@@ -349,7 +357,7 @@ public sealed class ScriptAnalysis
                     arguments.Add(new ConstantExpression(token.value));
                     break;
                 case TokenType.Name:
-                    arguments.Add(new VariableExpression((string)token.value));
+                    arguments.Add(new VariableExpression((string)token.value , i > start && is_prefix(tokens , i - 1 , '@')));
                     break;
                 case TokenType.Prefix:
                     if (token.value is '(')
@@ -388,7 +396,7 @@ public sealed class ScriptAnalysis
             Token token = tokens[i];
             if (token.type is TokenType.Prefix && token.value is ')')
                 break;
-            if ((token.type is TokenType.Prefix && token.value is not '(') || token.type is TokenType.Keyword || token.type is TokenType.Error
+            if ((token.type is TokenType.Prefix && token.value is not '(' && !is_reference(tokens , i)) || token.type is TokenType.Keyword || token.type is TokenType.Error
                 || (token.type is TokenType.Operator && !Grammar.IsUnary((string)token.value)))
             {
                 i++;
@@ -894,6 +902,7 @@ public sealed class ScriptAnalysis
     /// 4. 구조체(struct) 생성자 안에서 구조체를 정의할수 없음
     /// 5. (1.8.0부터, 전역 이름에 런타임 명령어가 있을 때) <c>runtime.load</c>는 스크립트 맨 위에서 문자열 상수 하나로만 쓸수 있음 (<see cref="HeaderLoads"/>, 변환할 때 불러옴),
     ///    다른 인터프리터를 만들거나 다루는 <c>interpret</c>와 <c>runtime.interpreters</c>는 쓸수 없음 (<c>runtime.exit</c>와 <c>runtime.memorylimit</c>은 쓸수 있음)
+    /// 6. (1.10.0부터) 함수 값을 쓸수 없음: 인자 자리나 '@'로 쓴 이름이 스크립트의 함수/구조체 또는 내장 함수라면 오류 (Native JS는 아직 함수 값을 지원하지 않음)
     /// (1.7.1부터 시간 제한 블록 ttl과 try/catch, throw도 변환할수 있음. goto로 try/catch 본문 안쪽에 들어가는 것은 인터프리터처럼 실행할때 오류)
     /// </summary>
     /// <param name="globals">전역 이름 (Runtime.GetGlobals())</param>
@@ -920,11 +929,26 @@ public sealed class ScriptAnalysis
             else if (name is "interpret" or "runtime.interpreters")
                 errors.Add(new GrammarError(line , $"Native JS 제약: '{name}'(다른 인터프리터를 만들거나 다루는 명령어)은/는 쓸수 없습니다."));
         }
+        //함수 값 (1.10.0부터): 이름이 그 줄의 영역에서 함수/구조체를 가리킬수 있는지 (가장 가까운 영역에 있는 이름, 없다면 전역 이름)
+        Scope? scope = null;
+        bool function_name(string name)
+        {
+            for (Scope? s = scope ; s is not null ; s = s.Parent)
+            {
+                if (s.Names.TryGetValue(name , out NameKinds kinds))
+                    return (kinds & (NameKinds.Function | NameKinds.Struct)) is not 0;
+            }
+            return globals.TryGetValue(name , out GlobalName? global) && global.Kind is GlobalKind.Function;
+        }
         void expression(int line , Expression e)
         {
             switch (e)
             {
-                case VariableExpression variable: use(line , variable.Name); break;
+                case VariableExpression variable:
+                    use(line , variable.Name);
+                    if (function_name(variable.Name))
+                        errors.Add(new GrammarError(line , $"Native JS 제약: 함수 '{variable.Name}'을/를 값으로 쓸수 없습니다. (함수 값은 1.10.0부터 인터프리터에서만 쓸수 있음)"));
+                    break;
                 case RemoveExpression remove:
                     errors.Add(new GrammarError(line , $"Native JS 제약: 변수/함수 삭제('{remove.Name} =')를 쓸수 없습니다."));
                     break;
@@ -954,6 +978,7 @@ public sealed class ScriptAnalysis
         {
             foreach (Statement statement in b.Statements)
             {
+                scope = statement.Scope;
                 foreach (Expression argument in statement.Arguments)
                     expression(statement.Line , argument);
                 switch (statement)

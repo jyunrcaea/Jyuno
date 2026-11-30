@@ -79,9 +79,10 @@ public partial class Interpreter
     //이 위치부터는 지금 실행중인 줄을 계산하는 도중에 추가된 것 (다음 줄을 실행할 때 지움)
     int statement_floor;
     //호출이 끝난 뒤: 돌려준 값은 호출한 줄이 끝날 때까지 붙잡음 (함수 안의 지역 변수였다면 영역과 함께 사라졌으므로)
+    //함수 값은 함수를 만든 영역(끝난 호출의 지역 변수일수 있음)을 붙잡고 있음 (1.10.0부터)
     void hold_result(object? result)
     {
-        if (result is string or System.Collections.IList or StructInstance && memory_limited)
+        if (result is string or System.Collections.IList or StructInstance or JyunoFunction or JyunoStructType && memory_limited)
             roots.Add(result);
     }
     //프로그램이 추가한 C# 함수가 돌아온 뒤 (C# 함수가 실행되는 동안에는 확인할 방법이 없음)

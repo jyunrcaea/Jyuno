@@ -233,6 +233,9 @@ internal static class Collections
 
     static void write_back(IList list , object?[] items)
     {
+        //비교 함수나 구조체의 연산자 함수가 도중에 길이를 바꿨다면 (1.10.0부터 C# 예외 대신 Jyuno 오류)
+        if (list.Count != items.Length)
+            throw new JyunoException("정렬하는 동안 배열/리스트의 길이가 바뀌었습니다.");
         for (int i = 0 ; i < items.Length ; i++)
             list[i] = items[i];
     }
@@ -282,16 +285,98 @@ internal static class Collections
     }
 
     //array.sort / list.sort: 오름차순으로 정렬 (원래 컬렉션을 바꾸고 그대로 반환, 두번째 인자가 참이라면 내림차순)
+    //1.10.0부터 두번째 인자가 함수 값이라면 비교 함수로 정렬 (세번째 인자가 참이라면 내림차순)
     public static IList Sort(object?[] args , string name)
     {
         IList list = Target(args , name);
         writable(list , name);
         Interpreter.Reserve(list.Count * 16L);
         object?[] items = items_of(list);
+        if (args.Length > 1 && args[1] is FunctionInterface comparer)
+        {
+            bool descending = args.Length > 2 && Compiler.Parser.IsTrue(args[2]);
+            Func<object? , object? , bool> before = descending ? (a , b) => precedes(comparer , b , a , name) : (a , b) => precedes(comparer , a , b , name);
+            merge_sort_by(items , new object?[items.Length] , 0 , items.Length , before);
+            write_back(list , items);
+            return list;
+        }
         int sign = args.Length > 1 && Compiler.Parser.IsTrue(args[1]) ? -1 : 1;
         merge_sort(items , new object?[items.Length] , 0 , items.Length , sign);
         write_back(list , items);
         return list;
+    }
+
+    //비교 함수로 a가 b보다 앞에 와야 하는지 (1.10.0부터)
+    //비교 함수는 a가 앞이면 음수, 같으면 0, 뒤면 양수(string.compare, a - b 등)를 돌려주거나, a가 앞이면 true(a < b 등)를 돌려줌
+    static bool precedes(FunctionInterface comparer , object? a , object? b , string name)
+    {
+        object? result = Interpreter.CallValue(comparer , new[] { a , b });
+        if (result is bool flag)
+            return flag;
+        if (Values.TryGetReal(result , out double order) && !double.IsNaN(order))
+            return order < 0;
+        throw new JyunoException($"{name}: 비교 함수는 숫자(앞이면 음수, 같으면 0, 뒤면 양수) 또는 true/false(앞이면 true)를 돌려줘야 합니다. ('{Values.Show(result)}')");
+    }
+
+    //비교 함수로 하는 안정 정렬 (병합 정렬, before(a, b): a가 b보다 앞에 와야 하는지, 같은 값의 순서를 유지, 1.10.0부터)
+    static void merge_sort_by(object?[] items , object?[] buffer , int start , int end , Func<object? , object? , bool> before)
+    {
+        if (end - start < 2)
+            return;
+        int middle = (start + end) / 2;
+        merge_sort_by(items , buffer , start , middle , before);
+        merge_sort_by(items , buffer , middle , end , before);
+        //이미 정렬되어 있다면 합칠 필요가 없음 (뒤쪽 반의 첫 원소가 앞쪽 반의 마지막 원소보다 앞에 오지 않음)
+        if (!before(items[middle] , items[middle - 1]))
+            return;
+        Array.Copy(items , start , buffer , start , end - start);
+        int left = start, right = middle, at = start;
+        while (left < middle && right < end)
+            items[at++] = before(buffer[right] , buffer[left]) ? buffer[right++] : buffer[left++];
+        while (left < middle)
+            items[at++] = buffer[left++];
+        while (right < end)
+            items[at++] = buffer[right++];
+    }
+
+    //함수 값 인자 (array.map, array.filter의 두번째 인자)
+    static FunctionInterface function_argument(object?[] args , int index , string name)
+    {
+        if (args.Length <= index)
+            throw new JyunoException($"{name}: 함수가 필요합니다.");
+        return args[index] as FunctionInterface ?? throw new JyunoException($"{name}: '{Values.Show(args[index])}'은/는 함수가 아닙니다. (함수 이름을 인자로 넘기세요)");
+    }
+
+    //array.map / list.map: 원소마다 함수를 호출한 결과로 새 배열/리스트를 만듦 (1.10.0부터)
+    //결과는 첫 인자와 같은 종류(배열/리스트)이며, 원소 타입은 array/list 명령어처럼 결과 원소로 정함 (array.map (array 1.5) int는 정수 배열)
+    public static IList Map(object?[] args , string name)
+    {
+        IList list = Target(args , name);
+        FunctionInterface function = function_argument(args , 1 , name);
+        //순회 도중 함수가 컬렉션을 바꿔도 영향을 받지 않도록 복사 (for와 같음)
+        object?[] items = items_of(list);
+        Interpreter.Reserve(items.Length * ItemCost);
+        List<object?> results = new(items.Length);
+        Interpreter.Keep(results);
+        foreach (object? item in items)
+            results.Add(Interpreter.CallValue(function , new[] { item }));
+        return Interpreter.Hold(list is Array ? NewArray(results) : NewList(results) , results.Count * 8L);
+    }
+
+    //array.filter / list.filter: 함수가 참을 돌려준 원소만으로 새 배열/리스트를 만듦 (같은 종류, 같은 원소 타입, 1.10.0부터)
+    public static IList Filter(object?[] args , string name)
+    {
+        IList list = Target(args , name);
+        FunctionInterface function = function_argument(args , 1 , name);
+        object?[] items = items_of(list);
+        Interpreter.Reserve(items.Length * ItemCost);
+        List<object?> results = new();
+        foreach (object? item in items)
+        {
+            if (Compiler.Parser.IsTrue(Interpreter.CallValue(function , new[] { item })))
+                results.Add(item);
+        }
+        return Interpreter.Hold(create_like(list , results) , results.Count * 8L);
     }
 
     //array.reverse / list.reverse: 순서를 뒤집음 (원래 컬렉션을 바꾸고 그대로 반환)

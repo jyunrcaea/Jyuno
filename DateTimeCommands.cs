@@ -189,7 +189,7 @@ public partial class Interpreter
         constant(scope , "dayofweek" , (long)value.DayOfWeek);
         constant(scope , "dayofyear" , (long)value.DayOfYear);
         foreach (var (name , body) in datetime_methods)
-            scope.Set(name , new ValueMethod<DateTime>(body , value) , out _);
+            scope.Set(name , new ValueMethod<DateTime>(body , value) { Name = name } , out _);
         return instance;
     }
 
@@ -298,7 +298,7 @@ public partial class Interpreter
         constant(scope , "totalseconds" , value.TotalSeconds);
         constant(scope , "totalmilliseconds" , value.TotalMilliseconds);
         foreach (var (name , body) in timespan_methods)
-            scope.Set(name , new ValueMethod<TimeSpan>(body , value) , out _);
+            scope.Set(name , new ValueMethod<TimeSpan>(body , value) { Name = name } , out _);
         return instance;
     }
 

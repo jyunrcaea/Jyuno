@@ -37,6 +37,8 @@ public partial class Interpreter
         //내장 구조체(datetime 등)의 값을 문자열로 바꾸는 방법 (없다면 '이름 { 필드 = 값, ... }')
         public Func<StructInstance , string>? Text;
         public JyunoStructType Rebind(Scope scope) => new(interpreter , Name , Line , End , scope , HasInnerStruct);
+        //구조체 값을 만드는 함수 값의 문자열 (1.10.0부터)
+        public override string ToString() => FunctionText.OfStruct(Name);
         //같은 struct 줄에서 만든 구조체인지 (줄 번호가 음수라면 내장 구조체, interpret 값 등은 어느 인터프리터에서 만들었든 같은 구조체)
         public bool SameDefinition(JyunoStructType other) => Line == other.Line && (Line < 0 || interpreter == other.interpreter);
         public object? Call(object?[] args) => interpreter.construct(this , args);
@@ -85,6 +87,9 @@ public partial class Interpreter
         //생성자의 결과: 복사본과 같은 모양인지(copy_equivalent) 아직 확인하지 않음
         //(C# 함수나 리스트로 바로 넘어가는 값은 확인할 필요가 없으므로, 변수에 넣을 때 확인)
         public bool Unverified;
+        //이 구조체 값(또는 그 안쪽 영역)에 묶인 함수 값을 꺼낸 적이 있는지 (@inc, 인자로 넘긴 구조체 함수 등, 1.10.0부터)
+        //그 함수 값은 다른 곳(전역 변수, C# 프로그램 등)에 담겨서 이 값을 바꿀수 있으므로, 방금 만들어진 값이라도 복사본과 같다고 볼수 없음
+        public bool Captured;
 
         public override string TypeName => Type.Name;
         public override string ToString() => Type.Text is Func<StructInstance , string> text ? text(this) : base.ToString();
@@ -129,7 +134,7 @@ public partial class Interpreter
             while (a.next_field(ref i , out string? name , out object? x))
             {
                 b.TryGetField(name! , out object? y);
-                if (!same(x , copy_a , y , copy_b))
+                if (!same(x , copy_a , y , copy_b , a.Scope , b.Scope))
                     return false;
             }
             return true;
@@ -151,7 +156,8 @@ public partial class Interpreter
             value = null;
             return false;
         }
-        static bool same(object? a , bool copy_a , object? b , bool copy_b)
+        //own_a, own_b: a와 b를 담고 있는 구조체 값의 영역 (그 구조체 값에 묶인 함수 값을 비교할 때 사용, 1.10.0부터)
+        static bool same(object? a , bool copy_a , object? b , bool copy_b , Scope? own_a , Scope? own_b)
         {
             if (a is IList x && b is IList y && a is not string && b is not string)
             {
@@ -174,7 +180,7 @@ public partial class Interpreter
                 bool deep_a = cloned_a && needs_copy(element_type(x)), deep_b = cloned_b && needs_copy(element_type(y));
                 //같은 리스트를 여러번 담은 값(list a a를 반복한 값 등)은 같은 쌍을 계속 다시 비교하므로 지수 시간이 걸림
                 //이번 비교에서 이미 같다고 확인한 쌍은 다시 비교하지 않음 (1.7.0부터)
-                var key = (x , y , deep_a , deep_b);
+                var key = (x , y , deep_a , deep_b , own_a , own_b);
                 if (proven is not null && proven.Contains(key))
                 {
                     comparing.Remove(pair);
@@ -187,7 +193,7 @@ public partial class Interpreter
                     for (int i = 0 ; i < x.Count ; i++)
                     {
                         Interpreter.Tick();
-                        if (!same(x[i] , deep_a , y[i] , deep_b))
+                        if (!same(x[i] , deep_a , y[i] , deep_b , own_a , own_b))
                             return false;
                     }
                     result = true;
@@ -223,6 +229,11 @@ public partial class Interpreter
             }
             if ((copy_a || copy_b) && a is StructInstance s && b is StructInstance t)
                 return Same(s , copy_a , t , copy_b);
+            //각자 담고 있는 구조체 값에 묶인 함수 값(@inc처럼 꺼낸 구조체 함수)은 같은 func/struct 줄에서 만든 함수라면 같음 (1.10.0부터)
+            //구조체 값을 복사하면 그런 함수 값은 복사본에 다시 묶이므로(copy_struct), 복사본끼리도 원래 값끼리와 같은 결과가 되도록
+            bool bound_a = own_a is not null && bound_to(a , own_a), bound_b = own_b is not null && bound_to(b , own_b);
+            if (bound_a || bound_b)
+                return bound_a && bound_b && same_definition(a , b);
             return Values.Same(a , b);
         }
         //[실험] 탈출 분석: 복사하지 않고 빌린 값으로 비교 (Same과 같지만, 도중에 다시 정의한 ==를 만나면 null)
@@ -251,15 +262,16 @@ public partial class Interpreter
         static HashSet<(IList, IList)>? comparing;
         //지금 비교에서 같다고 확인한 쌍 (원소가 복사본인지 포함), 비교하고 있던 쌍을 같다고 가정한 횟수, 연산자 함수를 호출한 횟수
         [ThreadStatic]
-        static HashSet<(IList, IList, bool, bool)>? proven;
+        static HashSet<(IList, IList, bool, bool, Scope?, Scope?)>? proven;
         [ThreadStatic]
         static int assumed, user_calls;
-        sealed class ProvenComparer : IEqualityComparer<(IList, IList, bool, bool)>
+        sealed class ProvenComparer : IEqualityComparer<(IList, IList, bool, bool, Scope?, Scope?)>
         {
             public static readonly ProvenComparer Instance = new();
-            public bool Equals((IList, IList, bool, bool) a , (IList, IList, bool, bool) b)
-                => ReferenceEquals(a.Item1 , b.Item1) && ReferenceEquals(a.Item2 , b.Item2) && a.Item3 == b.Item3 && a.Item4 == b.Item4;
-            public int GetHashCode((IList, IList, bool, bool) key)
+            public bool Equals((IList, IList, bool, bool, Scope?, Scope?) a , (IList, IList, bool, bool, Scope?, Scope?) b)
+                => ReferenceEquals(a.Item1 , b.Item1) && ReferenceEquals(a.Item2 , b.Item2) && a.Item3 == b.Item3 && a.Item4 == b.Item4
+                && ReferenceEquals(a.Item5 , b.Item5) && ReferenceEquals(a.Item6 , b.Item6);
+            public int GetHashCode((IList, IList, bool, bool, Scope?, Scope?) key)
                 => HashCode.Combine(System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(key.Item1) , System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(key.Item2) , key.Item3 , key.Item4);
         }
         sealed class PairComparer : IEqualityComparer<(IList, IList)>
@@ -344,7 +356,7 @@ public partial class Interpreter
     //구조체 안에서 정의한 구조체가 있는 경우 (그 구조체의 값이 생성자 도중에 바깥으로 나갔다면, 그 값은 복사본이 아닌 이 값의 영역을 보고 있음)
     static bool copy_equivalent(StructInstance instance)
     {
-        if (instance.Type.HasInnerStruct)
+        if (instance.Type.HasInnerStruct || instance.Captured)
             return false;
         //구조체 필드를 따라 재귀하므로 깊게 중첩된 값에서 스택이 부족해지기 전에 오류 (1.7.0부터)
         Values.EnsureStack("구조체 값이 너무 깊게 중첩되어 있습니다.");
@@ -618,10 +630,11 @@ public partial class Interpreter
             if (!source.Scope.Variables.TryGetValue(member , out object? holder))
                 continue;
             scope.Set(member , holder switch {
-                JyunoFunction function when function.Scope == source.Scope => function.Rebind(scope),
-                JyunoStructType type when type.Scope == source.Scope => type.Rebind(scope),
-                JyunoConstantVariable constant => new JyunoConstantVariable(copy_value(constant.Get() , ref copied)),
-                JyunoVariable variable => new JyunoVariable(copy_value(variable.Get() , ref copied)),
+                //필드에 담긴 함수 값이 이미 새 구조체 값에 묶었다면 같은 함수 (1.10.0부터, 아래의 rebind_value)
+                JyunoFunction function when function.Scope == source.Scope => copied is not null && copied.TryGetValue(function , out object? done) ? done : function.Rebind(scope),
+                JyunoStructType type when type.Scope == source.Scope => copied is not null && copied.TryGetValue(type , out object? done) ? done : type.Rebind(scope),
+                JyunoConstantVariable constant => new JyunoConstantVariable(copy_value(constant.Get() , ref copied , source.Scope , scope)),
+                JyunoVariable variable => new JyunoVariable(copy_value(variable.Get() , ref copied , source.Scope , scope)),
                 _ => holder
             } , out _);
         }
@@ -634,7 +647,8 @@ public partial class Interpreter
     }
 
     //구조체 필드의 값을 깊은 복사 (같은 배열/리스트를 여러번 담고 있다면 복사본도 같은 복사본을 담음)
-    object? copy_value(object? value , ref Dictionary<object , object>? copied)
+    //from, to: 복사하고 있는 구조체 값의 영역과 복사본의 영역 (from에 묶인 함수 값은 to에 묶음, 1.10.0부터)
+    object? copy_value(object? value , ref Dictionary<object , object>? copied , Scope? from = null , Scope? to = null)
     {
         if (value is IList)
             Values.EnsureStack("복사할 배열/리스트가 너무 깊게 중첩되어 있습니다.");
@@ -642,6 +656,11 @@ public partial class Interpreter
         {
             case StructInstance instance:
                 return copy_struct(instance , copied);
+            //복사하고 있는 구조체 값에 묶인 함수 값(@inc처럼 꺼낸 구조체 함수 등)은 구조체 함수처럼 복사본에 묶음 (1.10.0부터)
+            case JyunoFunction function when from is not null && function.Scope == from:
+                return rebind_value(function , from , to! , ref copied);
+            case JyunoStructType type when from is not null && type.Scope == from:
+                return rebind_value(type , from , to! , ref copied);
             case Array array when is_cloned(array):
             {
                 copied ??= new(ReferenceEqualityComparer.Instance);
@@ -653,7 +672,7 @@ public partial class Interpreter
                 if (needs_copy(array.GetType().GetElementType()!))
                 {
                     for (int i = 0 ; i < clone.Length ; i++)
-                        clone.SetValue(copy_value(array.GetValue(i) , ref copied) , i);
+                        clone.SetValue(copy_value(array.GetValue(i) , ref copied , from , to) , i);
                 }
                 return clone;
             }
@@ -669,7 +688,7 @@ public partial class Interpreter
                 foreach (object? item in list)
                 {
                     Interpreter.Tick();
-                    clone.Add(deep ? copy_value(item , ref copied) : item);
+                    clone.Add(deep ? copy_value(item , ref copied , from , to) : item);
                 }
                 return clone;
             }
@@ -678,6 +697,54 @@ public partial class Interpreter
                 return value;
         }
     }
+    //구조체 값(from)에 묶인 함수 값을 복사본(to)에 묶음: 같은 함수 객체는 같은 결과 (from의 구조체 함수라면 복사본의 같은 이름의 구조체 함수, 1.10.0부터)
+    static object rebind_value(FunctionInterface function , Scope from , Scope to , ref Dictionary<object , object>? copied)
+    {
+        copied ??= new(ReferenceEqualityComparer.Instance);
+        if (copied.TryGetValue(function , out object? done))
+            return done;
+        object? rebound = null;
+        foreach (var (name , holder) in from.Variables)
+        {
+            if (ReferenceEquals(holder , function) && to.Variables.TryGetValue(name , out object? existing) && existing is JyunoFunction or JyunoStructType)
+            {
+                rebound = existing;
+                break;
+            }
+        }
+        rebound ??= function switch {
+            JyunoFunction f => f.Rebind(to),
+            JyunoStructType t => t.Rebind(to),
+            _ => function
+        };
+        copied[function] = rebound;
+        return rebound;
+    }
+    //함수 값이 영역(구조체 값의 영역)에 묶여 있는지
+    static bool bound_to(object? value , Scope scope) => value is JyunoFunction function ? function.Scope == scope : value is JyunoStructType type && type.Scope == scope;
+    //같은 func/struct 줄에서 만든 함수인지 (구조체 값을 복사해서 다시 묶은 함수도 같음)
+    static bool same_definition(object? a , object? b) => a switch {
+        JyunoFunction f => b is JyunoFunction g && f.Owner == g.Owner && f.Line == g.Line,
+        JyunoStructType t => b is JyunoStructType u && t.SameDefinition(u),
+        _ => false
+    };
+
+    //함수 값을 꺼냄: 그 함수가 묶인 구조체 값(구조체 함수, 구조체 함수 안에서 만든 함수 등)은 꺼낸 함수가 바꿀수 있음 (StructInstance.Captured)
+    static FunctionInterface capture(FunctionInterface function)
+    {
+        Scope? scope = function switch {
+            JyunoFunction f => f.Scope,
+            JyunoStructType t => t.Scope,
+            _ => null
+        };
+        for (; scope is not null ; scope = scope.Parent)
+        {
+            if (scope.Instance is StructInstance instance)
+                instance.Captured = true;
+        }
+        return function;
+    }
+
     //구조체 값을 복사할 때 따로 복사되는 컬렉션인지 (배열과 List<T>, 프로그램이 제공한 다른 컬렉션은 그대로 공유)
     static bool is_cloned(IList list) => list is List<object?> or List<long> or List<double> or List<string> or List<bool>
         || (list is Array array ? array.Rank is 1 : list.GetType() is { IsGenericType: true } type && type.GetGenericTypeDefinition() == typeof(List<>));

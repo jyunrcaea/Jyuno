@@ -1,0 +1,39 @@
+#!dump ps sorted
+struct pt
+  param x
+  param y
+endstruct
+func make
+  param i
+  return pt i (10 - i)
+endfunc
+ps = array.map (array.range 5) make
+func by_y
+  param a
+  param b
+  return a.y - b.y
+endfunc
+sorted = array.copy ps
+array.sort sorted by_y
+console.writeline (host.show ps sorted)
+func far
+  param p
+  return p.x * p.x + p.y * p.y > 50
+endfunc
+console.writeline (host.show (array.filter ps far))
+func get_x
+  param p
+  p.x = 99
+  return p.x
+endfunc
+console.writeline (host.show (array.map ps get_x) ps)
+calls = 0
+func counting
+  param a
+  param b
+  calls += 1
+  return a.x < b.x
+endfunc
+array.sort sorted counting
+console.writeline (host.show sorted)
+console.writeline (calls > 0)

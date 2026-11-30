@@ -98,7 +98,8 @@ Jyuno에서는 괄호를 통해 다음과 같은 방법으로 함수를 실행�
 ```
 console.write (add "hello! " (console.readline))
 ```
-괄호 내에서는 똑같이 ``(함수명) (인자1) (인자2)...`` 규칙이 적용됩니다. 별개의 명령줄로 생각하면 편합니다.
+괄호 내에서는 똑같이 ``(함수명) (인자1) (인자2)...`` 규칙이 적용됩니다. 별개의 명령줄로 생각하면 편합니다.  
+1.10.0부터 괄호 없이 인자 자리에 쓴 함수 이름은 호출하지 않은 함수 값으로 넘겨집니다. ([함수 값](#함수-값-1100부터) 참고)
 ## 조건문
 ### if
 Jyuno에서의 if문은 아래와 같은 형식을 가집니다. (들여쓰기는 필수가 아닙니다.)
@@ -395,6 +396,128 @@ b.show
 ``equal``은 같은 구조체이고 모든 필드의 이름과 값이 같다면 ``true``입니다. (배열/리스트 필드는 원소끼리 비교) ``string``으로 바꾸면 ``person { name = Jyunni, rating = 2424 }`` 형식의 문자열이 됩니다.  
 필드의 순서는 생성자에서 만든 순서입니다. 1.6.2부터 생성자에서 변수를 지웠다가 만들어도 순서가 바뀌지 않고, ``equal``은 필드를 만든 순서와 관계없이 비교합니다. 같은 구조체 값끼리도 필드를 비교하므로, 필드에 NaN이 있다면 자신과도 같지 않습니다.  
 자기 자신을 담은 리스트가 필드에 있어도 비교할수 있습니다. (1.6.2부터, 이전에는 프로그램이 스택 오버플로로 종료되었습니다)
+## 함수 값 (1.10.0부터)
+1.10.0부터 함수를 호출하지 않고 값으로 다룰수 있습니다. 함수를 다른 함수에 넘기거나, 변수/배열/리스트/구조체 필드에 담거나, 반환할수 있습니다.
+```
+func twice
+	param n
+	return n * 2
+endfunc
+func apply
+	param fn
+	param v
+	return fn v
+endfunc
+console.writeline (apply twice 3)
+```
+위 코드는 ``6``을 출력합니다. ``apply twice 3``의 ``twice``는 호출되지 않고 함수 값으로 ``apply``에 넘겨지며, ``apply`` 안에서 ``fn v``로 호출됩니다.
+### 식 맨 앞과 인자 자리
+F#처럼 함수 이름은 **식 맨 앞**에 있을 때만 호출됩니다. 식 맨 앞은 줄 맨 앞, ``=`` 뒤, 키워드(``if``, ``return`` 등) 뒤, 괄호 안의 맨 앞, 연산자의 양쪽입니다.  
+함수 호출의 **인자 자리**에 쓴 함수 이름은 호출하지 않은 함수 값이 됩니다. 인자 자리에서 함수를 호출하려면 지금까지처럼 괄호로 감쌉니다. (괄호가 호출을 나타냄)
+```
+apply twice 3             // twice를 넘김
+apply twice (twice 3)     // twice 3을 호출한 결과(6)를 넘김
+handlers = list hello bye // 함수 값의 리스트
+```
+1.9.x까지는 인자 자리의 함수 이름이 오류였으므로, 이전에 동작하던 스크립트의 결과는 바뀌지 않습니다.
+
+식 맨 앞에서는 지금까지처럼 인자가 없어도 함수를 호출합니다. (``l = list``는 빈 리스트, ``name = console.readline``은 입력받은 문자열)  
+그래서 식 맨 앞에서 함수 값이 필요하다면 이름 앞에 ``@``를 붙입니다. ``@(이름)``은 어디에 쓰든 호출하지 않고 값을 읽습니다. (변수라면 그 값)
+```
+f = @twice
+return @twice
+```
+### 함수 값 호출하기
+함수 값을 담은 변수는 함수처럼 호출할수 있습니다. 함수처럼 식 맨 앞이라면 인자가 없어도 호출합니다.
+```
+f = @twice
+console.writeline (f 5)
+for g (list hello bye)
+	g
+end
+```
+위 코드는 ``10``을 출력한 뒤 ``hello``와 ``bye``를 차례대로 호출합니다.
+
+따라서 함수 값을 담은 변수를 식 맨 앞(``=`` 뒤, ``if`` 뒤, 연산자의 양쪽 등)에서 호출하지 않고 쓰려면 ``@``를 붙입니다.
+```
+g = @f                 // g = f는 f를 호출한 결과를 담음
+if @f == @twice        // f == twice는 둘 다 호출한 결과를 비교함
+	console.writeline "같은 함수"
+end
+```
+구조체 필드(``c.handler``)나 ``interpret``의 ``r.return``처럼 함수 값이 담길수 있는 이름도 같습니다. (``h = @r.return``)  
+인자 자리에서는 ``@``가 없어도 호출하지 않으므로 ``console.writeline f``는 ``func twice``를 출력합니다.
+### 비교와 문자열
+- 함수 값은 복사되지 않고 같은 함수를 가리킵니다. ``==``와 ``equal``은 같은 함수라면 ``true``입니다. (``@twice == @twice``는 ``true``, ``@twice == @apply``는 ``false``)
+- ``string``으로 바꾸거나 출력하면 ``func (이름)`` 형식의 문자열이 됩니다. (``func twice``, ``func console.writeline``, 구조체는 ``struct (이름)``)
+- 산술 연산이나 크기 비교(``+``, ``less`` 등)는 오류이며, 조건(``if @f``)에서는 참입니다.
+- 함수 값을 담은 뒤에 원래 함수를 삭제하거나(``twice =``) 같은 이름의 함수를 다시 만들어도, 담은 값은 원래 함수를 그대로 가리킵니다.
+- 함수 값도 ``throw``로 던지거나 ``runtime.load``와 ``interpret``의 결과로 돌려받을수 있습니다. 다른 인터프리터의 함수 값을 호출하면 그 인터프리터에서 실행되므로, 그 인터프리터가 실행중이라면 오류가 납니다. (받은 구조체 값의 구조체 함수와 같음)
+### 클로저와 구조체 함수
+스크립트에서 만든 함수는 만든 곳의 변수를 붙잡고 있습니다. 함수 안에서 만든 함수를 반환하면, 반환한 함수는 바깥 함수의 지역 변수를 계속 쓸수 있습니다. (클로저)
+```
+func make_adder
+	param n
+	func add_n
+		param x
+		return x + n
+	endfunc
+	return @add_n
+endfunc
+add5 = make_adder 5
+add7 = make_adder 7
+console.writeline (add5 10)
+console.writeline (add7 10)
+```
+위 코드는 ``15``, ``17`` 순서로 출력합니다. ``make_adder``를 호출할 때마다 지역 변수 ``n``이 따로 만들어지기 때문입니다.
+
+구조체 함수를 값으로 꺼내면(``@c.inc``) 그 구조체 값에 묶여 있어서, 호출하면 그 구조체 값의 필드를 바꿉니다.
+```
+struct counter
+	n = 0
+	func inc
+		n += 1
+	endfunc
+	handler = @inc
+endstruct
+c = counter
+inc = @c.inc
+inc
+inc
+console.writeline c.n
+```
+위 코드는 ``2``를 출력합니다. 꺼낸 함수 값은 복사되지 않으므로, ``c``를 다른 변수에 복사한 뒤에도 원래 ``c``에 묶여 있습니다.
+
+구조체 값을 복사하면, 필드에 담긴 함수 값 중 그 구조체 값에 묶인 것(필드의 배열/리스트에 담은 것 포함)은 구조체 함수처럼 새 구조체 값에 묶입니다.  
+그래서 생성자에서 ``handler = @inc``로 담은 함수 값은, 복사본(``d = c``)에서 ``d.handler``로 호출하면 복사본의 ``n``을 바꿉니다. ``equal``은 이렇게 각자 자기 자신에 묶인 함수 값끼리는 같은 정의의 함수라면 같다고 봅니다.
+### 함수를 받는 내장 함수
+``array.sort``는 비교 함수를, ``array.map``과 ``array.filter``는 원소마다 호출할 함수를 받습니다. (``list.``로 시작하는 같은 이름의 함수도 있음, [컬렉션 함수](#컬렉션-함수-array-list) 참고)
+```
+words = list 'banana' 'kiwi' 'apple'
+func by_length
+	param a
+	param b
+	return (length a) - (length b)
+endfunc
+array.sort words by_length
+console.writeline words
+func shout
+	param s
+	return string.toupper s
+endfunc
+console.writeline (array.map words shout)
+func is_long
+	param s
+	return (length s) > 4
+endfunc
+console.writeline (array.filter words is_long)
+```
+위 코드는 ``[kiwi, apple, banana]``, ``[KIWI, APPLE, BANANA]``, ``[apple, banana]`` 순서로 출력합니다.  
+``string``, ``int``, ``string.compare`` 같은 내장 함수도 그대로 넘길수 있습니다. (``array.map nums string``, ``array.sort words string.compare``)
+
+C# 프로그램이 추가한 함수도 인자로 함수 값을 받을수 있습니다. 함수 값은 ``FunctionInterface``이며, ``Execute``로 호출합니다.
+
+**Native JS**: Native JS는 아직 함수 값을 지원하지 않습니다. ``ScriptAnalysis.CheckNativeJs``는 인자 자리나 ``@``로 쓴 함수 이름을 오류로 알려줍니다.
 ## 배열/리스트
 ### 만들기
 ``array``는 배열(C#의 ``T[]``)을, ``list``는 리스트(C#의 ``List<T>``)를 만듭니다. 인자로 넣은 값들이 차례대로 원소가 됩니다.
@@ -465,6 +588,9 @@ console.writeline (words 1)
 | 함수 | 설명 |
 |---|---|
 | ``array.sort (컬렉션)`` / ``array.sort (컬렉션) true`` | 오름차순으로 정렬합니다. 두번째 인자가 참이라면 내림차순으로 정렬합니다. |
+| ``array.sort (컬렉션) (비교 함수)`` / ``array.sort (컬렉션) (비교 함수) true`` | 비교 함수로 정렬합니다. 비교 함수는 두 원소 ``a``, ``b``를 받아서 ``a``가 앞이면 음수, 같으면 ``0``, 뒤면 양수(``a - b``, ``string.compare`` 등)를 돌려주거나, ``a``가 앞이면 ``true``(``a < b`` 등)를 돌려줍니다. 세번째 인자가 참이라면 반대 순서로 정렬합니다. ([함수 값](#함수-값-1100부터), 1.10.0부터) |
+| ``array.map (컬렉션) (함수)`` | 원소마다 함수를 호출한 결과로 새 배열/리스트를 만듭니다. 원소 타입은 ``array``/``list``처럼 결과 원소로 정합니다. (``array.map (array 1.5 2.5) int``는 정수 배열, 1.10.0부터) |
+| ``array.filter (컬렉션) (함수)`` | 원소마다 함수를 호출해서 참을 돌려준 원소만으로 새 배열/리스트를 만듭니다. (같은 원소 타입, 1.10.0부터) |
 | ``array.reverse (컬렉션)`` | 순서를 뒤집습니다. |
 | ``array.shuffle (컬렉션)`` | 순서를 무작위로 섞습니다. |
 | ``array.contains (컬렉션) (값)`` | 값과 같은 원소가 있다면 ``true``를 반환합니다. |
@@ -489,7 +615,7 @@ console.writeline (words 1)
 | ``list.clear (리스트)`` | 모든 원소를 제거합니다. |
 
 ``sort``, ``reverse``, ``shuffle``, ``fill``, ``push``, ``insert``, ``clear``는 새 배열/리스트를 만들지 않고 **원래 배열/리스트를 바꾸며**, 바꾼 배열/리스트를 그대로 반환합니다.  
-원래 배열/리스트를 그대로 두고 싶다면 ``array.slice (컬렉션) 0``으로 복사한 뒤에 사용하세요. (``slice``, ``copy``, ``distinct``는 항상 새 배열/리스트를 만듭니다.) 1.4.2부터는 ``array.copy``로 복사할수도 있습니다.
+원래 배열/리스트를 그대로 두고 싶다면 ``array.slice (컬렉션) 0``으로 복사한 뒤에 사용하세요. (``slice``, ``copy``, ``distinct``, ``map``, ``filter``는 항상 새 배열/리스트를 만듭니다.) 1.4.2부터는 ``array.copy``로 복사할수도 있습니다.
 ```
 scores = list 70 95 80
 list.push scores 60
@@ -500,6 +626,8 @@ console.writeline (list.join scores ', ')
 
 정렬(``sort``, ``binary_search``, ``min``, ``max``)은 ``less``/``greater``와 같은 기준(숫자는 값, 문자열은 유니코드 순서)으로 비교하며, 같은 값끼리는 내림차순이더라도 원래 순서를 유지합니다. (안정 정렬)  
 숫자와 문자열, ``null``처럼 크기를 비교할수 없는 값이 섞여 있다면 오류가 발생합니다. ``math.nan``은 오름차순이라면 가장 앞에, 내림차순이라면 가장 뒤에 둡니다.  
+비교 함수를 넘기면 비교 함수의 결과만으로 정렬하며, 이때도 같다고 본 원소끼리는 원래 순서를 유지합니다. 비교 함수가 숫자나 ``true``/``false``가 아닌 값(``null``, ``math.nan`` 등)을 돌려주거나, 정렬하는 동안 배열/리스트의 길이를 바꾸면 오류가 발생합니다.  
+``map``과 ``filter``는 호출하기 전의 원소를 차례대로 넘기므로, 함수가 그 배열/리스트를 바꿔도 넘기는 원소는 바뀌지 않습니다. (``for``와 같음)  
 ``contains``, ``indexof``, ``lastindexof``, ``count``, ``distinct``, ``remove``는 ``equal``과 같은 기준으로 비교합니다. (``1``과 ``1.0``은 같음)  
 ``list.push``, ``list.insert``로 넣는 값이 리스트의 원소 타입에 맞지 않으면(예: ``list 1 2``로 만든 정수 리스트에 문자열) 오류가 발생합니다. 아무 값이나 넣고 싶다면 ``list``(빈 리스트)로 만드세요.
 ## 문자열 함수 (string.\*)
@@ -693,7 +821,7 @@ Jyuno를 사용하는 C# 프로그램이 일부 Jyuno 명령어를 비활성화 
 - 배열: ``array (any) (any) ...`` (주어진 인자를 원소로 하는 배열)
 - 리스트: ``list (any) (any) ...`` (주어진 인자를 원소로 하는 리스트)
 - 길이: ``length (string|array|list)`` (문자열의 글자 수, 또는 배열/리스트의 원소 개수)
-- 컬렉션: ``array.sort``, ``array.reverse``, ``array.shuffle``, ``array.contains``, ``array.indexof``, ``array.slice``, ``array.join``, ``array.new``, ``array.copy``, ``array.lastindexof``, ``array.count``, ``array.distinct``, ``array.binary_search``, ``array.fill``, ``array.min``, ``array.max``, ``array.sum``, ``array.range`` (``list.``로 시작하는 같은 이름의 함수도 있음), ``list.push``, ``list.pop``, ``list.insert``, ``list.removeat``, ``list.remove``, ``list.clear`` ([컬렉션 함수](#컬렉션-함수-array-list) 참고)
+- 컬렉션: ``array.sort``, ``array.reverse``, ``array.shuffle``, ``array.contains``, ``array.indexof``, ``array.slice``, ``array.join``, ``array.new``, ``array.copy``, ``array.lastindexof``, ``array.count``, ``array.distinct``, ``array.binary_search``, ``array.fill``, ``array.min``, ``array.max``, ``array.sum``, ``array.range``, ``array.map``, ``array.filter`` (``list.``로 시작하는 같은 이름의 함수도 있음), ``list.push``, ``list.pop``, ``list.insert``, ``list.removeat``, ``list.remove``, ``list.clear`` ([컬렉션 함수](#컬렉션-함수-array-list) 참고)
 - 문자열: ``string.concat``, ``string.join``, ``string.format``, ``string.indexof``, ``string.replace``, ``string.substring``, ``string.trim``, ``string.split`` 등 ([문자열 함수](#문자열-함수-string) 참고)
 - 비교: ``equal (any) (any) ...`` (개수에 상관없이 주어진 모든 인자를 비교합니다. 모두 동일하면 true, 하나라도 서로 다를경우 false를 반환합니다.) 
 - 작다: ``less (int|double|string) (int|double|string) ...`` (앞의 값이 뒤의 값보다 작으면 true. 인자가 셋 이상이라면 모든 인자가 오름차순인지 검사합니다.)

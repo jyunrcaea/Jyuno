@@ -687,7 +687,7 @@ public partial class Interpreter : IDisposable
                     if (map.Owner[line] < 0 || keyword_of(map.Owner[line]) is not KeywordType.Struct)
                         throw new JyunoException($"연산자 '{symbol}'은/는 구조체(struct) 안에서만 다시 정의할수 있습니다.");
                 }
-                substitute_variable((string)tokens[1].value , new JyunoFunction(this , line , map.Pair[line] , current));
+                substitute_variable((string)tokens[1].value , new JyunoFunction(this , (string)tokens[1].value , line , map.Pair[line] , current));
                 jump(map.Pair[line] + 1);
                 break;
             //구조체 정의: 이름에 구조체를 저장하고 endstruct 다음 줄로 건너뛰기 (Struct.cs)
@@ -802,21 +802,27 @@ public partial class Interpreter : IDisposable
     //스크립트에서 func로 만든 함수
     sealed class JyunoFunction : FunctionInterface
     {
-        public JyunoFunction(Interpreter interpreter , int line , int end , Scope scope)
+        public JyunoFunction(Interpreter interpreter , string name , int line , int end , Scope scope)
         {
             this.interpreter = interpreter;
+            Name = name;
             this.line = line;
             this.end = end;
             Scope = scope;
         }
         readonly Interpreter interpreter;
         readonly int line, end;
+        //func 다음의 이름 (연산자 함수라면 기호, 함수 값을 문자열로 바꿀 때 사용, 1.10.0부터)
+        public readonly string Name;
         //함수를 만든 인터프리터 (다른 인터프리터에서 호출하면 이 인터프리터에 들어가서 실행, invoke_function)
         public Interpreter Owner => interpreter;
+        //func 줄 (같은 함수인지 비교할 때 사용)
+        public int Line => line;
         //함수를 만든 영역 (함수 본문에서 읽을수 있는 바깥 변수, 구조체 함수라면 구조체 값의 영역)
         public readonly Scope Scope;
         //같은 함수를 다른 영역에 만듦 (구조체 값을 복사할때 사용)
-        public JyunoFunction Rebind(Scope scope) => new(interpreter , line , end , scope) { shape = shape , shape_known = shape_known };
+        public JyunoFunction Rebind(Scope scope) => new(interpreter , Name , line , end , scope) { shape = shape , shape_known = shape_known };
+        public override string ToString() => FunctionText.Of(Name);
         //[실험] 인라이닝: 본문의 모양 (한번만 계산하고, 호출할 때마다 본문의 줄이 그대로인지만 확인)
         InlineShape? shape;
         bool shape_known;
@@ -1004,6 +1010,18 @@ public partial class Interpreter : IDisposable
             //인자를 바로 읽는 동안에는 C# 코드가 실행되지 않음
             Hosted = normal_hosted is null ? null : () => inline_frame is null && normal_hosted()
         };
+    }
+    //식 맨 앞에 인자 없이 쓴 파라미터: slot_read와 같지만, 함수 값이라면 인자 없이 호출 (변수에 담긴 함수 값과 같음, 1.10.0부터)
+    Expr slot_call(int index , Expr normal)
+    {
+        Func<object?> normal_eval = normal.Eval;
+        return new Expr(() => {
+            if (inline_frame is null)
+                return normal_eval();
+            object?[] args = inline_args;
+            object? value = index < args.Length ? args[index] : null;
+            return value is FunctionInterface function ? invoke_function(function , Array.Empty<object?>()) : read(value);
+        }) { MayEndEarly = normal.MayEndEarly };
     }
     //인라인된 호출(영역을 만들지 않은 호출)이 진행중일때 C# 함수가 ExecuteLine()을 호출했다면, 그 줄이 함수 영역에서 실행되도록 영역을 만듦
     //(이 뒤로는 파라미터도 이 영역의 변수에서 읽음)

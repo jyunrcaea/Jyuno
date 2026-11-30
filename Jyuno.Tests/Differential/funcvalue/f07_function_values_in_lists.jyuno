@@ -1,0 +1,25 @@
+#!dump fs out
+func a
+  return 'a'
+endfunc
+func b
+  return 'b'
+endfunc
+fs = list a b
+func run_all
+  param list_of
+  result = list
+  for f list_of
+    list.push result (f)
+  end
+  return result
+endfunc
+out = run_all fs
+console.writeline (host.show out)
+fs2 = add fs a
+console.writeline (host.show (run_all fs2))
+console.writeline (array.contains fs b)
+console.writeline (array.indexof fs2 a)
+console.writeline (array.count fs2 a)
+console.writeline (host.show (array.distinct fs2))
+console.writeline (host.show (sub fs2 a))

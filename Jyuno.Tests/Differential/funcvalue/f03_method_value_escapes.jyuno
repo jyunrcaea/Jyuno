@@ -1,0 +1,36 @@
+#!dump c k
+struct counter
+  param n
+  func inc
+    n += 1
+    return n
+  endfunc
+endstruct
+func grab
+  c = counter 10
+  return @c.inc
+endfunc
+k = grab
+console.writeline (k)
+console.writeline (k)
+func grab2
+  param c
+  return @c.inc
+endfunc
+c = counter 0
+m = grab2 c
+m
+m
+console.writeline (host.show c)
+c2 = c
+w = @c2.inc
+w
+console.writeline (host.show c c2)
+func fresh_then_take
+  x = counter 100
+  y = x
+  t = @y.inc
+  t
+  return list x y
+endfunc
+console.writeline (host.show (fresh_then_take))

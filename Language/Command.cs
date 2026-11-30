@@ -110,6 +110,10 @@ public static class JyunoCommands
             dict.AddFunction(max , args => Collections.Extreme(args , 1 , max));
             dict.AddFunction(sum , args => Collections.Sum(args , sum));
             dict.AddFunction(range , args => Collections.Range(args , array , range));
+            //1.10.0: 함수 값을 받는 함수
+            string map = $"{kind}.map", filter = $"{kind}.filter";
+            dict.AddFunction(map , args => Collections.Map(args , map));
+            dict.AddFunction(filter , args => Collections.Filter(args , filter));
         }
         dict.AddFunction("list.push" , args => Collections.Push(args , "list.push"));
         dict.AddFunction("list.pop" , args => Collections.Pop(args , "list.pop"));

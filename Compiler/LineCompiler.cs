@@ -305,7 +305,8 @@ public partial class Interpreter
             inline_params = null;
             Expr normal = compile_call(tokens , start , closed , argument , out end);
             inline_params = parameters;
-            return slot_read(slot , normal);
+            //인자 없이 쓴 파라미터가 함수 값이라면 호출 (1.10.0부터)
+            return slot_call(slot , normal);
         }
         Expr[] arguments = compile_arguments(tokens , start + 1 , out end);
         Func<object?[]> evaluate_arguments = make_arguments(arguments);
@@ -318,6 +319,9 @@ public partial class Interpreter
             if (holder is VariableInterface vi)
             {
                 object? value = vi.Get();
+                //함수 값을 담은 변수는 함수처럼 호출 (인자가 없어도 호출, 1.10.0부터)
+                if (value is FunctionInterface function)
+                    return invoke_function(function , evaluate_arguments());
                 if (has_arguments)
                 {
                     //배열/리스트 뒤에 인자가 있다면 인덱스 읽기 (l 0) 또는 쓰기 (l 0 값)
@@ -418,6 +422,52 @@ public partial class Interpreter
     //이름이 가리키는 것이 프로그램이 제공한 변수인지 (읽을 때 C# 코드가 실행됨, null/true/math.pi 같은 상수는 제외)
     static bool is_hosted(object? holder) => holder is VariableInterface and not JyunoVariable and not NativeConstantVariable;
 
+    //이름이 가리키는 것의 값 (함수 호출의 인자 자리, 또는 @이름): 변수라면 그 값(구조체 값은 복사본), 함수라면 호출하지 않은 함수 값 (1.10.0부터, 이전에는 오류)
+    //F#처럼 함수 이름은 식 맨 앞에 올 때만 호출되고, 그 외의 자리에서는 값이므로 'apply double 3'은 double을 값으로 넘김
+    Expr compile_value(string name)
+    {
+        NameSite site = new(name);
+        //함수는 복사하지 않고 그대로 (같은 함수를 가리키는 값)
+        object? value_of(object? holder , bool borrow) => holder switch {
+            VariableInterface vi => borrow && EscapeAnalysis ? vi.Get() : read(vi.Get()),
+            FunctionInterface function => capture(function),
+            _ => throw new JyunoException($"'{name}'에서 값을 가져올수 없습니다.")
+        };
+        //[실험] 인라이닝: 구조체 파라미터의 멤버 이름(p.x 등)은 인자인 구조체 값에서 바로 찾음
+        if (inline_member(name) is (int member_slot, string member))
+        {
+            Func<object?> member_read(bool borrow) => () => {
+                object?[] args = inline_args;
+                if (!(inline_frame is not null && member_slot < args.Length && args[member_slot] is StructInstance instance && find_in(instance , member , out object? holder)) && !resolve(site , out holder))
+                    throw new JyunoException($"'{name}'은/는 알수없는 변수/함수 입니다.");
+                return value_of(holder , borrow);
+            };
+            return new Expr(member_read(false)) {
+                Borrow = member_read(true) ,
+                Hosted = () => {
+                    object?[] args = inline_args;
+                    if (inline_frame is not null && member_slot < args.Length && args[member_slot] is StructInstance instance && find_in(instance , member , out _))
+                        return false;
+                    return resolve(site , out object? holder) && is_hosted(holder);
+                }
+            };
+        }
+        Func<object?> variable_read(bool borrow) => () => {
+            if (!resolve(site , out object? holder))
+                throw new JyunoException($"'{name}'은/는 알수없는 변수/함수 입니다.");
+            return value_of(holder , borrow);
+        };
+        Expr variable = new(variable_read(false)) {
+            Borrow = variable_read(true) ,
+            Hosted = () => resolve(site , out object? holder) && is_hosted(holder)
+        };
+        //[실험] 인라이닝: 파라미터 이름은 영역 대신 인자를 바로 읽음
+        return inline_slot(name) is int slot ? slot_read(slot , variable) : variable;
+    }
+
+    //'@' 바로 다음이 이름인지 (@이름: 식 맨 앞에서도 호출하지 않고 값을 읽음, 1.10.0부터)
+    static bool is_reference(Token[] tokens , int index) => is_prefix(tokens , index , '@') && index + 1 < tokens.Length && tokens[index + 1].type is TokenType.Name;
+
     //start 위치부터 ')' 또는 줄 끝까지의 인자들을 컴파일
     //end: 인자를 끝낸 ')'의 위치 (없다면 줄의 길이)
     Expr[] compile_arguments(Token[] tokens , int start , out int end)
@@ -432,49 +482,9 @@ public partial class Interpreter
                 case TokenType.Constant:
                     arguments.Add(Expr.Constant(token.value));
                     break;
-                //이름: 변수의 값
+                //이름: 변수의 값, 함수라면 함수 값 (1.10.0부터, 이전에는 오류)
                 case TokenType.Name:
-                    string name = (string)token.value;
-                    NameSite site = new(name);
-                    if (inline_member(name) is (int member_slot, string member))
-                    {
-                        Func<object?> member_read(bool borrow) => () => {
-                            object?[] args = inline_args;
-                            if (!(inline_frame is not null && member_slot < args.Length && args[member_slot] is StructInstance instance && find_in(instance , member , out object? holder)) && !resolve(site , out holder))
-                                throw new JyunoException($"'{name}'은/는 알수없는 변수/함수 입니다.");
-                            if (holder is VariableInterface vi)
-                                return borrow && EscapeAnalysis ? vi.Get() : read(vi.Get());
-                            throw new JyunoException($"'{name}'에서 값을 가져올수 없습니다.");
-                        };
-                        arguments.Add(new Expr(member_read(false)) {
-                            Borrow = member_read(true) ,
-                            Hosted = () => {
-                                object?[] args = inline_args;
-                                if (inline_frame is not null && member_slot < args.Length && args[member_slot] is StructInstance instance && find_in(instance , member , out _))
-                                    return false;
-                                return resolve(site , out object? holder) && is_hosted(holder);
-                            }
-                        });
-                        break;
-                    }
-                    Expr variable = new Expr(() => {
-                        if (!resolve(site , out object? holder))
-                            throw new JyunoException($"'{name}'은/는 알수없는 변수/함수 입니다.");
-                        if (holder is VariableInterface vi)
-                            return read(vi.Get());
-                        throw new JyunoException($"'{name}'에서 값을 가져올수 없습니다.");
-                    }) {
-                        Borrow = () => {
-                            if (!resolve(site , out object? holder))
-                                throw new JyunoException($"'{name}'은/는 알수없는 변수/함수 입니다.");
-                            if (holder is VariableInterface vi)
-                                return EscapeAnalysis ? vi.Get() : read(vi.Get());
-                            throw new JyunoException($"'{name}'에서 값을 가져올수 없습니다.");
-                        } ,
-                        Hosted = () => resolve(site , out object? holder) && is_hosted(holder)
-                    };
-                    //[실험] 인라이닝: 파라미터 이름은 영역 대신 인자를 바로 읽음
-                    arguments.Add(inline_slot(name) is int slot ? slot_read(slot , variable) : variable);
+                    arguments.Add(compile_value((string)token.value));
                     break;
                 case TokenType.Prefix:
                     if (token.value is '(')

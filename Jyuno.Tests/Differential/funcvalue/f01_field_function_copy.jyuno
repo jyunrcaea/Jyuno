@@ -1,0 +1,34 @@
+#!dump c d e
+struct counter
+  n = 0
+  func inc
+    n += 1
+    return n
+  endfunc
+  handler = @inc
+  all = list @inc inc
+endstruct
+func make
+  return counter
+endfunc
+func bump
+  param x
+  x.handler
+  h = x.all 1
+  h
+  return x
+endfunc
+c = make
+c.handler
+d = bump c
+e = d
+e.handler
+console.writeline (host.show c d e)
+console.writeline (string.concat c.n d.n e.n)
+console.writeline (c == d)
+console.writeline (d == e)
+console.writeline (@e.handler == @e.inc)
+console.writeline (@e.handler == @d.inc)
+g = e.all 0
+g
+console.writeline (host.show e)

@@ -214,6 +214,12 @@ public partial class Interpreter
                     end = start;
                     return Expr.Constant(null);
                 }
+                //@이름: 호출하지 않고 값을 읽음 (함수라면 함수 값, 1.10.0부터)
+                if (is_reference(tokens , start))
+                {
+                    end = start + 2;
+                    return compile_value((string)tokens[start + 1].value);
+                }
                 return Expr.Constant(null);
             default:
                 return new Expr(() => throw new JyunoException("처리할수 없습니다."));
@@ -229,8 +235,8 @@ public partial class Interpreter
             Token token = tokens[i];
             if (token.type is TokenType.Prefix && token.value is ')')
                 break;
-            //그 외의 기호, 키워드, 값 앞에 올수 없는 연산자는 무시 (이전과 같음)
-            if ((token.type is TokenType.Prefix && token.value is not '(') || token.type is TokenType.Keyword || token.type is TokenType.Error
+            //그 외의 기호, 키워드, 값 앞에 올수 없는 연산자는 무시 (이전과 같음, 1.10.0부터 @이름은 값)
+            if ((token.type is TokenType.Prefix && token.value is not '(' && !is_reference(tokens , i)) || token.type is TokenType.Keyword || token.type is TokenType.Error
                 || (token.type is TokenType.Operator && !Grammar.IsUnary((string)token.value)))
             {
                 i++;
