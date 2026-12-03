@@ -1,0 +1,80 @@
+using System.Collections;
+using System.Globalization;
+using System.Text;
+
+namespace Jyuno.Execution;
+
+/// <summary>값을 문자열로 바꾸기와 연산 도우미. 두 실행 엔진(Interpret, JIT)이 똑같이 부릅니다.</summary>
+public static class Values
+{
+    /// <summary>
+    /// 출력과 문자열 이어붙이기에 쓰는 모양. 문화권과 관계없이 같습니다.
+    /// bool은 <c>true</c>/<c>false</c>, null은 <c>null</c>, 리스트와 배열은 <c>[1, 2, 3]</c>.
+    /// </summary>
+    public static string Show(object? value)
+    {
+        switch (value)
+        {
+            case null: return "null";
+            case string s: return s;
+            case bool b: return b ? "true" : "false";
+            case char c: return c.ToString();
+            case double d: return d.ToString("R" , CultureInfo.InvariantCulture);
+            case float f: return f.ToString("R" , CultureInfo.InvariantCulture);
+            case IFormattable fmt: return fmt.ToString(null , CultureInfo.InvariantCulture);
+            case Delegate del: return "function " + FunctionName(del);
+            case JyunoError e: return e.Message;
+            case IList list:
+            {
+                var sb = new StringBuilder("[");
+                for (int i = 0 ; i < list.Count ; i++)
+                {
+                    if (i > 0)
+                        sb.Append(", ");
+                    sb.Append(Show(list[i]));
+                }
+                return sb.Append(']').ToString();
+            }
+            default: return value.ToString() ?? "";
+        }
+    }
+
+    static string FunctionName(Delegate del) => del.Target is IScriptFunction f ? f.Name : del.Method.Name;
+
+    public static string Concat(object? left , object? right) => string.Concat(Show(left) , Show(right));
+
+    /// <summary>object끼리의 ==: 값으로 비교 (숫자는 같은 타입일 때만 같음)</summary>
+    public static bool ObjectEquals(object? left , object? right) => Equals(left , right);
+
+    public static bool StringEquals(string? left , string? right) => string.Equals(left , right , StringComparison.Ordinal);
+
+    /// <summary>인덱스 값을 int로 (범위를 넘으면 인덱스 오류)</summary>
+    public static int Index(long value) => value is < int.MinValue or > int.MaxValue
+        ? throw new IndexOutOfRangeException()
+        : (int)value;
+    public static int Index(ulong value) => value > int.MaxValue ? throw new IndexOutOfRangeException() : (int)value;
+    public static int Index(uint value) => value > int.MaxValue ? throw new IndexOutOfRangeException() : (int)value;
+}
+
+/// <summary>스크립트 함수로 만든 델리게이트의 대상</summary>
+public interface IScriptFunction
+{
+    string Name { get; }
+}
+
+/// <summary>전역 변수 하나의 저장소</summary>
+public abstract class Cell
+{
+    public abstract object? Get();
+    public abstract void Set(object? value);
+    public abstract void Reset();
+    public static Cell Create(Type type) => (Cell)Activator.CreateInstance(typeof(Cell<>).MakeGenericType(type))!;
+}
+
+public sealed class Cell<T> : Cell
+{
+    public T Value = default!;
+    public override object? Get() => Value;
+    public override void Set(object? value) => Value = (T)value!;
+    public override void Reset() => Value = default!;
+}

@@ -1,0 +1,526 @@
+using System.Numerics;
+using Jyuno.Syntax;
+
+namespace Jyuno.Semantics;
+
+/// <summary>
+/// 이름을 찾고 타입을 추론하며 <see cref="BStmt"/>/<see cref="BExpr"/> 트리를 만듭니다.
+/// 파일의 문장을 위에서부터 차례로 검사하고, 함수는 처음 쓰이는 곳에서 그 인자 타입으로 검사합니다 (auto 함수는 인자 타입마다 따로).
+/// </summary>
+sealed partial class Checker
+{
+    readonly ScriptProgram program;
+    List<Diagnostic> errors => program.Errors;
+
+    public Checker(ScriptProgram program) => this.program = program;
+
+    sealed class Scope
+    {
+        public Scope(Scope? parent , BodyInfo body)
+        {
+            Parent = parent;
+            Body = body;
+        }
+        public readonly Scope? Parent;
+        public readonly BodyInfo Body;
+        public readonly Dictionary<string , VariableSymbol> Vars = new();
+    }
+
+    /// <summary>검사 중인 본문 하나의 상태</summary>
+    sealed class Ctx
+    {
+        public BodyInfo Body = null!;
+        public Scope Scope = null!;
+        /// <summary>함수 수준의 영역 (첫 대입으로 만드는 지역 변수가 들어감)</summary>
+        public Scope BodyScope = null!;
+        public NamespaceSymbol Namespace = null!;
+        public UnitInfo Unit = null!;
+        public int Loops;
+        public bool InFinally;
+        public bool Constexpr;
+        public bool HasValueReturn;
+        public VariableSymbol? CatchVariable;
+        /// <summary>null 검사 뒤의 좁힌 타입</summary>
+        public Dictionary<VariableSymbol , JType>? Narrowed;
+        /// <summary>REPL: 값만 있는 문장 허용</summary>
+        public bool Interactive;
+
+        public Ctx Copy() => (Ctx)MemberwiseClone();
+    }
+
+    void error(UnitInfo? unit , SourcePos pos , string message) => errors.Add(new Diagnostic(unit?.File , pos , message));
+    void error(Ctx c , SourcePos pos , string message) => error(c.Unit , pos , message);
+
+    // ================= 파일 =================
+
+    /// <summary>파일 하나를 검사 (import한 파일은 그 자리에서 재귀로)</summary>
+    public void CheckUnit(UnitInfo unit , bool interactive = false)
+    {
+        unit.Checking = true;
+        var top = new BodyInfo { IsTopLevel = true , Unit = unit , Return = PrimType.Object , Name = unit.File ?? "(코드)" };
+        unit.TopLevel = top;
+        var scope = new Scope(null , top);
+        var c = new Ctx {
+            Body = top , Scope = scope , BodyScope = scope , Namespace = program.Root , Unit = unit , Interactive = interactive
+        };
+        // 이전 조각(REPL)의 이름
+        if (unit.Previous is UnitInfo prev)
+        {
+            foreach (var (name, sym) in prev.Root)
+                unit.Root[name] = sym;
+            unit.Usings.AddRange(prev.Usings);
+        }
+        declare(unit , unit.Syntax.Statements , program.Root , topLevel: true);
+        collectGlobals(unit , unit.Syntax.Statements , c);
+        unit.Block = new BBlock { Line = 1 };
+        bindStatements(unit.Syntax.Statements , unit.Block , c , topLevel: true);
+        unit.Checking = false;
+        unit.Checked = true;
+        program.PendingUnits.Add(unit);
+    }
+
+    // ---------- 선언 모으기 ----------
+    void declare(UnitInfo unit , IReadOnlyList<Stmt> statements , NamespaceSymbol ns , bool topLevel)
+    {
+        bool usingsAllowed = topLevel;
+        foreach (var stmt in statements)
+        {
+            switch (stmt)
+            {
+                case UsingStmt u:
+                    if (!usingsAllowed)
+                    {
+                        error(unit , u.Pos , "using은 파일 맨 위(다른 문장보다 앞)에만 쓸수 있습니다.");
+                        break;
+                    }
+                    var target = findNamespace(u.Name);
+                    if (target is null)
+                        error(unit , u.Pos , $"네임스페이스 '{string.Join("." , u.Name)}'이(가) 없습니다.");
+                    else if (!unit.Usings.Contains(target))
+                        unit.Usings.Add(target);
+                    continue;
+                case FuncDecl f:
+                    declareFunction(unit , f , ns , topLevel);
+                    break;
+                case NamespaceDecl n:
+                {
+                    var inner = ns;
+                    bool ok = true;
+                    foreach (var part in n.Name)
+                    {
+                        if (inner == program.Root && part == "Jyuno" && !program.DeclaringPrelude)
+                        {
+                            error(unit , n.Pos , "Jyuno 네임스페이스에는 선언할수 없습니다. (Jyuno가 제공하는 이름에 쓰임)");
+                            ok = false;
+                            break;
+                        }
+                        if (inner.Members.TryGetValue(part , out var existing))
+                        {
+                            if (existing is NamespaceSymbol nsym)
+                            {
+                                inner = nsym;
+                                continue;
+                            }
+                            error(unit , n.Pos , $"'{part}'은(는) 이미 네임스페이스가 아닌 이름입니다.");
+                            ok = false;
+                            break;
+                        }
+                        var created = new NamespaceSymbol { Name = part , Parent = inner };
+                        inner.Members[part] = created;
+                        inner = created;
+                    }
+                    if (ok)
+                    {
+                        if (inner.Reserved && !program.DeclaringPrelude)
+                            error(unit , n.Pos , $"{inner.FullName} 네임스페이스에는 선언할수 없습니다.");
+                        else
+                            declare(unit , n.Body.Statements , inner , topLevel: false);
+                    }
+                    break;
+                }
+                case VarDeclStmt { Const: true } when !topLevel:
+                    // 네임스페이스의 const
+                    if (ns.Members.ContainsKey(((VarDeclStmt)stmt).Name))
+                        error(unit , stmt.Pos , $"'{((VarDeclStmt)stmt).Name}'이(가) 이미 있습니다.");
+                    else
+                    {
+                        var d = (VarDeclStmt)stmt;
+                        ns.Members[d.Name] = new VariableSymbol {
+                            Name = d.Name , Scope = VarScope.Global , Const = true , Pos = d.Pos , Unit = unit ,
+                            Type = d.Type is null ? new TypeVar() : resolveType(d.Type , unit)
+                        };
+                    }
+                    break;
+                default:
+                    if (!topLevel)
+                        error(unit , stmt.Pos , "네임스페이스 안에는 함수, 네임스페이스, const만 쓸수 있습니다.");
+                    break;
+            }
+            usingsAllowed = false;
+        }
+    }
+
+    NamespaceSymbol? findNamespace(IReadOnlyList<string> name)
+    {
+        NamespaceSymbol ns = program.Root;
+        foreach (var part in name)
+        {
+            if (!ns.Members.TryGetValue(part , out var m) || m is not NamespaceSymbol inner)
+                return null;
+            ns = inner;
+        }
+        return ns;
+    }
+
+    void declareFunction(UnitInfo unit , FuncDecl f , NamespaceSymbol ns , bool topLevel)
+    {
+        var members = topLevel ? unit.Root : ns.Members;
+        if (members.TryGetValue(f.Name , out var existing) && !(unit.Previous is not null && existing is FunctionSymbol))
+        {
+            error(unit , f.Pos , $"'{f.Name}'이(가) 이미 있습니다. (2.0은 이름이 같은 함수를 여러개 둘수 없습니다)");
+            return;
+        }
+        if (f.Params.Count > DelegateTypes.MaxParams)
+        {
+            error(unit , f.Pos , $"매개변수는 {DelegateTypes.MaxParams}개까지입니다.");
+            return;
+        }
+        var sym = new FunctionSymbol {
+            Name = f.Name , Decl = f , Namespace = ns , Unit = unit , Constexpr = f.Constexpr ,
+            DeclaredParams = f.Params.Select(p => p.Type is null ? null : resolveType(p.Type , unit)).ToArray() ,
+            DeclaredReturn = f.ReturnType is null ? null : resolveType(f.ReturnType , unit),
+        };
+        var seen = new HashSet<string>();
+        foreach (var p in f.Params)
+            if (!seen.Add(p.Name))
+                error(unit , p.Pos , $"매개변수 '{p.Name}'이(가) 두번 있습니다.");
+        sym.Generic = sym.DeclaredReturn is null || sym.DeclaredParams.Any(p => p is null);
+        members[f.Name] = sym;
+        if (topLevel)
+            unit.Exports[f.Name] = sym;
+        program.Functions.Add(sym);
+    }
+
+    // 최상위 코드가 대입하는 이름은 전역 변수 (함수가 선언 위치와 관계없이 쓸수 있도록 미리 만듦)
+    void collectGlobals(UnitInfo unit , IReadOnlyList<Stmt> statements , Ctx c)
+    {
+        foreach (var stmt in statements)
+        {
+            switch (stmt)
+            {
+                case VarDeclStmt d:
+                    addGlobal(unit , d.Name , d.Pos , d.Type is null ? null : resolveType(d.Type , unit) , d.Const , declaration: true);
+                    break;
+                case AssignStmt { Target: NameExpr { Global: false } n , Op: null }:
+                    if (lookup(n.Name , c , false , n.Pos , quiet: true) is null)
+                        addGlobal(unit , n.Name , n.Pos , null , false , declaration: false);
+                    break;
+                case IfStmt i:
+                    collectGlobals(unit , i.Then.Statements , c);
+                    if (i.Else is BlockStmt eb)
+                        collectGlobals(unit , eb.Statements , c);
+                    else if (i.Else is IfStmt ei)
+                        collectGlobals(unit , new[] { ei } , c);
+                    break;
+                case WhileStmt w:
+                    collectGlobals(unit , w.Body.Statements , c);
+                    break;
+                case RepeatStmt r:
+                    collectGlobals(unit , r.Body.Statements , c);
+                    break;
+                case ForStmt f:
+                    collectGlobals(unit , f.Body.Statements.Where(s => !(s is AssignStmt { Target: NameExpr n2 } && n2.Name == f.Variable)).ToList() , c);
+                    break;
+                case TtlStmt t:
+                    collectGlobals(unit , t.Body.Statements , c);
+                    break;
+                case TryStmt t:
+                    collectGlobals(unit , t.Body.Statements , c);
+                    if (t.Catch is not null)
+                        collectGlobals(unit , t.Catch.Statements.Where(s => !(s is AssignStmt { Target: NameExpr n3 } && n3.Name == t.CatchVariable)).ToList() , c);
+                    if (t.Finally is not null)
+                        collectGlobals(unit , t.Finally.Statements , c);
+                    break;
+                case BlockStmt b:
+                    collectGlobals(unit , b.Statements , c);
+                    break;
+            }
+        }
+    }
+
+    void addGlobal(UnitInfo unit , string name , SourcePos pos , JType? type , bool isConst , bool declaration)
+    {
+        if (unit.Root.TryGetValue(name , out var existing))
+        {
+            // REPL: 이전 조각의 변수는 그대로 쓰고, 다시 선언하면 새 변수로 가림
+            bool replace = declaration && unit.Previous is not null && existing is VariableSymbol ev && ev.Unit != unit;
+            if (!replace)
+                return; // 같은 파일에서 두번째: 검사할 때 오류
+        }
+        var sym = new VariableSymbol {
+            Name = name , Scope = VarScope.Global , Type = type ?? new TypeVar() , Pos = pos , Unit = unit , Const = isConst
+        };
+        unit.Root[name] = sym;
+        unit.Exports[name] = sym;
+        unit.Globals.Add(sym);
+        program.Globals.Add(sym);
+    }
+
+    // ---------- 타입 표기 ----------
+    JType resolveType(TypeSyntax t , UnitInfo unit)
+    {
+        JType result;
+        if (PrimType.FromName(t.Name) is PrimType p)
+        {
+            if (t.Args.Count > 0)
+                error(unit , t.Pos , $"{t.Name}에는 타입 인자를 쓸수 없습니다.");
+            result = p;
+        }
+        else
+        {
+            switch (t.Name)
+            {
+                case "List" when t.Args.Count == 1:
+                    result = new ListType(resolveType(t.Args[0] , unit));
+                    break;
+                case "Func" when t.Args.Count >= 1:
+                    result = new FuncType(t.Args.Take(t.Args.Count - 1).Select(a => resolveType(a , unit)).ToList() , resolveType(t.Args[^1] , unit));
+                    break;
+                case "Action":
+                    result = new FuncType(t.Args.Select(a => resolveType(a , unit)).ToList() , PrimType.Void);
+                    break;
+                case "Error":
+                    result = ErrorType.Instance;
+                    break;
+                default:
+                    error(unit , t.Pos , $"알수 없는 타입 '{t}'입니다.");
+                    result = PrimType.Object;
+                    break;
+            }
+        }
+        if (t.Nullable)
+        {
+            if (result is PrimType { Kind: Prim.Void })
+                error(unit , t.Pos , "void?는 쓸수 없습니다.");
+            else
+                result = new NullableType(result);
+        }
+        for (int i = 0 ; i < t.ArrayRank ; i++)
+            result = new ArrayType(result);
+        return result;
+    }
+
+    // ================= 함수 인스턴스 =================
+
+    const int MaxInstanceNesting = 32;
+
+    /// <summary>인자 타입에 맞는 함수 인스턴스 (없으면 만들고 검사)</summary>
+    FunctionInstance getInstance(FunctionSymbol f , IReadOnlyList<JType> argTypes , Ctx caller , SourcePos pos)
+    {
+        if (!f.Generic)
+        {
+            if (f.Instances.Count == 0)
+                createInstance(f , f.DeclaredParams!.Select(p => p!).ToArray() , caller , pos);
+            return f.Instances[0];
+        }
+        var keyTypes = new JType[f.DeclaredParams.Length];
+        for (int i = 0 ; i < keyTypes.Length ; i++)
+            keyTypes[i] = f.DeclaredParams[i] ?? argTypes[i];
+        foreach (var inst in f.Instances)
+        {
+            bool same = true;
+            for (int i = 0 ; i < keyTypes.Length && same ; i++)
+                if (f.DeclaredParams[i] is null && !Unifier.SameType(inst.ParamTypes[i] , keyTypes[i]))
+                    same = false;
+            if (same)
+                return inst;
+        }
+        if (f.Instances.Count(i => i.Checking) >= MaxInstanceNesting)
+        {
+            error(caller , pos , $"'{f.Name}'의 타입을 정할수 없습니다. (재귀 호출마다 인자 타입이 바뀜) 매개변수와 반환 타입을 적어 주세요.");
+            return f.Instances.First(i => i.Checking);
+        }
+        return createInstance(f , keyTypes , caller , pos);
+    }
+
+    FunctionInstance createInstance(FunctionSymbol f , JType[] paramTypes , Ctx caller , SourcePos pos)
+    {
+        var inst = new FunctionInstance {
+            Symbol = f , ParamTypes = paramTypes , ReturnType = f.DeclaredReturn ?? new TypeVar() , Index = program.Instances.Count
+        };
+        f.Instances.Add(inst);
+        program.Instances.Add(inst);
+        checkInstance(inst);
+        return inst;
+    }
+
+    void checkInstance(FunctionInstance inst)
+    {
+        var f = inst.Symbol;
+        inst.Checking = true;
+        var body = new BodyInfo {
+            Function = inst , Unit = f.Unit , Return = inst.ReturnType , Constexpr = f.Constexpr , Name = f.FullName
+        };
+        inst.Body = body;
+        var scope = new Scope(null , body);
+        var c = new Ctx { Body = body , Scope = scope , BodyScope = scope , Namespace = f.Namespace , Unit = f.Unit , Constexpr = f.Constexpr };
+        for (int i = 0 ; i < f.Decl.Params.Count ; i++)
+        {
+            var p = f.Decl.Params[i];
+            var v = new VariableSymbol { Name = p.Name , Scope = VarScope.Param , Type = inst.ParamTypes[i] , Owner = body , Pos = p.Pos , Unit = f.Unit };
+            scope.Vars[p.Name] = v;
+            body.Locals.Add(v);
+            inst.Params.Add(v);
+        }
+        var block = new BBlock { Line = f.Decl.Pos.Line };
+        bindStatements(f.Decl.Body.Statements , block , c , topLevel: false);
+        inst.Block = block;
+        finishReturns(c , f.Decl.Body , f.DeclaredReturn is null , f.Decl.Pos , $"함수 '{f.Name}'");
+        if (f.Constexpr)
+        {
+            var ret = inst.ReturnType.Find();
+            if (ret is not TypeVar && !immutable(ret))
+                error(c , f.Decl.Pos , $"constexpr 함수는 바꿀수 없는 값(숫자, char, bool, string)만 반환할수 있습니다. ('{ret.Show()}')");
+            else if (ret is TypeVar rv && rv.Kind == VarKind.Any)
+                rv.Kind = VarKind.Any; // 나중에 마무리 단계에서 확인
+        }
+        inst.Checking = false;
+        inst.Checked = true;
+        program.PendingInstances.Add(inst);
+    }
+
+    static bool immutable(JType t) => t.Find() switch {
+        PrimType p => p.Kind != Prim.Object && p.Kind != Prim.Void,
+        NullableType n => immutable(n.Inner),
+        _ => false
+    };
+
+    // 반환값이 없는 auto 함수는 void, 반환 타입이 있는데 끝까지 반환하지 않는 경로가 있으면 오류
+    void finishReturns(Ctx c , BlockStmt body , bool auto , SourcePos pos , string what)
+    {
+        var ret = c.Body.Return;
+        if (auto && !c.HasValueReturn)
+        {
+            if (!Unifier.Unify(ret , PrimType.Void))
+                error(c , pos , $"{what}이(가) 값을 반환하지 않습니다.");
+            return;
+        }
+        if (Unifier.IsVoid(ret))
+            return;
+        if (!alwaysExits(body.Statements))
+            error(c , body.End , $"{what}의 끝까지 return이 없는 경로가 있습니다. (반환 타입 {ret.Find().Show()})");
+    }
+
+    static bool alwaysExits(IReadOnlyList<Stmt> statements)
+    {
+        foreach (var s in statements)
+            if (exits(s))
+                return true;
+        return false;
+    }
+
+    static bool exits(Stmt s) => s switch {
+        ReturnStmt or ThrowStmt => true,
+        IfStmt i => i.Else is not null && alwaysExits(i.Then.Statements) && exits(i.Else),
+        BlockStmt b => alwaysExits(b.Statements),
+        TryStmt t => (alwaysExits(t.Body.Statements) && (t.Catch is null || alwaysExits(t.Catch.Statements)))
+                     || (t.Finally is not null && alwaysExits(t.Finally.Statements)),
+        WhileStmt w => w.Condition is LiteralExpr { Kind: LiteralKind.Bool, Text: "true" } && !hasBreak(w.Body.Statements),
+        _ => false
+    };
+
+    static bool hasBreak(IReadOnlyList<Stmt> statements)
+    {
+        foreach (var s in statements)
+        {
+            switch (s)
+            {
+                case BreakStmt:
+                    return true;
+                case IfStmt i:
+                    if (hasBreak(i.Then.Statements) || (i.Else is BlockStmt b && hasBreak(b.Statements)) || (i.Else is IfStmt ei && hasBreak(new[] { ei })))
+                        return true;
+                    break;
+                case BlockStmt b2:
+                    if (hasBreak(b2.Statements))
+                        return true;
+                    break;
+                case TryStmt t:
+                    if (hasBreak(t.Body.Statements) || (t.Catch is not null && hasBreak(t.Catch.Statements)) || (t.Finally is not null && hasBreak(t.Finally.Statements)))
+                        return true;
+                    break;
+                case TtlStmt tt:
+                    if (hasBreak(tt.Body.Statements))
+                        return true;
+                    break;
+            }
+        }
+        return false;
+    }
+
+    // ================= 이름 찾기 =================
+
+    /// <summary>
+    /// 이름 찾기: 지역(람다 바깥 포함) → 지금 네임스페이스 → 바깥 네임스페이스 → 파일 최상위(전역 변수, 함수, import한 이름) → 전역 네임스페이스 → using.
+    /// <paramref name="global"/>(<c>::</c>)이면 최상위부터.
+    /// </summary>
+    Symbol? lookup(string name , Ctx c , bool global , SourcePos pos , bool quiet = false)
+    {
+        if (!global)
+        {
+            for (var s = c.Scope ; s is not null ; s = s.Parent)
+            {
+                if (s.Vars.TryGetValue(name , out var v))
+                {
+                    if (s.Body != c.Body)
+                        capture(v , c.Body , s.Body);
+                    return v;
+                }
+            }
+            for (var ns = c.Namespace ; ns is not null && ns != program.Root ; ns = ns.Parent)
+                if (ns.Members.TryGetValue(name , out var m))
+                    return m;
+        }
+        if (c.Unit.Root.TryGetValue(name , out var r))
+            return r;
+        if (program.Root.Members.TryGetValue(name , out var g))
+            return g;
+        if (global)
+            return null;
+        Symbol? found = null;
+        NamespaceSymbol? from = null;
+        foreach (var u in c.Unit.Usings)
+        {
+            if (u.Members.TryGetValue(name , out var m) && m != found)
+            {
+                if (found is not null)
+                {
+                    if (!quiet)
+                        error(c , pos , $"'{name}'이(가) {from!.FullName}과(와) {u.FullName}에 모두 있습니다. 전체 이름으로 쓰세요.");
+                    return found;
+                }
+                found = m;
+                from = u;
+            }
+        }
+        return found;
+    }
+
+    // 람다가 바깥 본문의 변수를 붙잡음
+    static void capture(VariableSymbol v , BodyInfo inner , BodyInfo owner)
+    {
+        v.Captured = true;
+        for (var b = inner ; b is not null && b != owner ; b = b.Parent)
+            if (!b.Captures.Contains(v))
+                b.Captures.Add(v);
+    }
+
+    VariableSymbol declareLocal(string name , JType type , Ctx c , SourcePos pos , bool blockScoped = false)
+    {
+        var scope = blockScoped ? c.Scope : c.BodyScope;
+        var v = new VariableSymbol { Name = name , Type = type , Scope = VarScope.Local , Owner = c.Body , Pos = pos , Unit = c.Unit };
+        scope.Vars[name] = v;
+        c.Body.Locals.Add(v);
+        return v;
+    }
+}

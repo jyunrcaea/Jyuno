@@ -1,0 +1,497 @@
+using System.Reflection;
+using Jyuno.Library;
+using Jyuno.Syntax;
+
+namespace Jyuno.Semantics;
+
+sealed partial class Checker
+{
+    static bool deferred(Expr e) => e is LambdaExpr or FuncRefExpr;
+
+    BExpr bindCall(CallExpr call , Ctx c , JType? expected)
+    {
+        Symbol? sym = call.Callee is NameExpr or MemberExpr ? tryResolveSymbol(call.Callee , c) : null;
+        if (resolveFailed)
+        {
+            resolveFailed = false;
+            foreach (var a in call.Args)
+                bindExpr(a , c);
+            return bad(call);
+        }
+        switch (sym)
+        {
+            case FunctionSymbol f:
+                return callScript(f , call.Args , c , call.Pos , expected);
+            case LibraryFunctionSymbol lf:
+                return callLibrary(lf , call.Args , c , call.Pos , expected);
+            case NamespaceSymbol ns:
+                error(c , call.Pos , $"'{ns.FullName}'은(는) 네임스페이스라서 호출할수 없습니다.");
+                return bad(call);
+            case VariableSymbol or PropertySymbol:
+            {
+                var callee = rawValue(sym , call.Callee , c);
+                return invokeDelegate(callee , call.Args , c , call.Pos);
+            }
+            default:
+            {
+                var callee = bindExpr(call.Callee , c);
+                return invokeDelegate(callee , call.Args , c , call.Pos);
+            }
+        }
+    }
+
+    // 변수의 값 그대로 (함수가 담겨 있어도 호출하지 않음)
+    BExpr rawValue(Symbol sym , Expr e , Ctx c)
+    {
+        if (sym is PropertySymbol p)
+            return new BProperty { Symbol = p , Type = p.Type , Pos = e.Pos };
+        var v = (VariableSymbol)sym;
+        if (c.Constexpr && v.Scope == VarScope.Global && !v.Const)
+            error(c , e.Pos , "constexpr 함수에서는 전역 변수를 쓸수 없습니다.");
+        BExpr read = new BVar { Symbol = v , Type = v.Type , Pos = e.Pos };
+        if (c.Narrowed is not null && c.Narrowed.TryGetValue(v , out var narrowed))
+            read = new BConvert { Operand = read , Type = narrowed , Explicit = true , Pos = e.Pos };
+        return read;
+    }
+
+    // ---------- 스크립트 함수 ----------
+    BExpr callScript(FunctionSymbol f , IReadOnlyList<Expr> args , Ctx c , SourcePos pos , JType? expected)
+    {
+        if (c.Constexpr && !f.Constexpr)
+            error(c , pos , $"constexpr 함수에서는 constexpr이 아닌 함수 '{f.Name}'을(를) 부를수 없습니다.");
+        int n = f.DeclaredParams.Length;
+        if (args.Count != n)
+        {
+            error(c , pos , $"'{f.Name}'은(는) 인자 {n}개를 받는데 {args.Count}개를 넣었습니다."
+                + (args.Count == 0 && n > 0 ? " (함수 값은 :" + f.Name + ")" : ""));
+            foreach (var a in args)
+                bindExpr(a , c);
+            return bad(new NameExpr { Name = f.Name , Pos = pos });
+        }
+        var bound = new BExpr[n];
+        for (int i = 0 ; i < n ; i++)
+            if (!deferred(args[i]))
+                bound[i] = bindExpr(args[i] , c , expected: f.DeclaredParams[i]);
+        for (int i = 0 ; i < n ; i++)
+            if (deferred(args[i]))
+                bound[i] = bindExpr(args[i] , c , expected: f.DeclaredParams[i]);
+        for (int i = 0 ; i < n ; i++)
+        {
+            if (f.DeclaredParams[i] is JType declared)
+                bound[i] = coerce(bound[i] , declared , c , args[i].Pos , $"'{f.Name}'의 {i + 1}번째 인자");
+            else if (Unifier.IsVoid(bound[i].Type))
+                error(c , args[i].Pos , "반환값이 없는 함수의 결과는 인자로 넘길수 없습니다.");
+        }
+        var inst = getInstance(f , bound.Select(b => b.Type).ToList() , c , pos);
+        for (int i = 0 ; i < n ; i++)
+            if (f.DeclaredParams[i] is null)
+                bound[i] = coerce(bound[i] , inst.ParamTypes[i] , c , args[i].Pos , $"'{f.Name}'의 {i + 1}번째 인자");
+        return new BCall { Kind = CallKind.Script , Function = inst , Args = bound.ToList() , Type = inst.ReturnType , Pos = pos };
+    }
+
+    // ---------- 델리게이트 (함수가 담긴 값) ----------
+    BExpr invokeDelegate(BExpr callee , IReadOnlyList<Expr> args , Ctx c , SourcePos pos)
+    {
+        if (c.Constexpr)
+            error(c , pos , "constexpr 함수에서는 함수 값을 부를수 없습니다.");
+        var t = callee.Type.Find();
+        var bound = new BExpr[args.Count];
+        if (t is FuncType ft)
+        {
+            if (ft.Params.Count != args.Count)
+            {
+                error(c , pos , $"이 함수 값은 인자 {ft.Params.Count}개를 받는데 {args.Count}개를 넣었습니다.");
+                return bad(new NameExpr { Name = "" , Pos = pos });
+            }
+            for (int i = 0 ; i < args.Count ; i++)
+                if (!deferred(args[i]))
+                    bound[i] = coerce(bindExpr(args[i] , c , expected: ft.Params[i]) , ft.Params[i] , c , args[i].Pos , $"{i + 1}번째 인자");
+            for (int i = 0 ; i < args.Count ; i++)
+                if (deferred(args[i]))
+                    bound[i] = coerce(bindExpr(args[i] , c , expected: ft.Params[i]) , ft.Params[i] , c , args[i].Pos , $"{i + 1}번째 인자");
+            return new BCall { Kind = CallKind.Delegate , Target = callee , Args = bound.ToList() , Type = ft.Return , Pos = pos };
+        }
+        if (t is TypeVar v)
+        {
+            for (int i = 0 ; i < args.Count ; i++)
+                bound[i] = bindExpr(args[i] , c);
+            var ret = new TypeVar();
+            var fnType = new FuncType(bound.Select(b => b.Type).ToList() , ret);
+            if (!Unifier.Unify(v , fnType))
+            {
+                error(c , pos , "함수가 아닌 값은 호출할수 없습니다.");
+                return bad(new NameExpr { Name = "" , Pos = pos });
+            }
+            return new BCall { Kind = CallKind.Delegate , Target = callee , Args = bound.ToList() , Type = ret , Pos = pos };
+        }
+        if (callee is not BError)
+            error(c , pos , $"'{t.Show()}' 값은 호출할수 없습니다." + (args.Count > 0 ? " (인자 사이의 연산자는 인자 안에 들어갑니다. 호출 결과에 연산하려면 (F x) + 1 처럼 괄호로 감싸세요)" : ""));
+        foreach (var a in args)
+            bindExpr(a , c);
+        return bad(new NameExpr { Name = "" , Pos = pos });
+    }
+
+    // ---------- 라이브러리와 호스트 함수 ----------
+    BExpr callLibrary(LibraryFunctionSymbol lf , IReadOnlyList<Expr> args , Ctx c , SourcePos pos , JType? expected)
+    {
+        var bound = new BExpr?[args.Count];
+        for (int i = 0 ; i < args.Count ; i++)
+            if (!deferred(args[i]))
+                bound[i] = bindExpr(args[i] , c);
+        var candidates = lf.Overloads.Where(o => o.Variadic || o.Parameters.Length == args.Count).ToList();
+        if (candidates.Count == 0)
+        {
+            var counts = string.Join(", " , lf.Overloads.Select(o => o.Parameters.Length).Distinct().OrderBy(x => x));
+            error(c , pos , $"'{lf.FullName}'은(는) 인자 {counts}개를 받는데 {args.Count}개를 넣었습니다.");
+            foreach (var (a, i) in args.Select((a , i) => (a, i)))
+                if (deferred(a))
+                    bindExpr(a , c);
+            return bad(new NameExpr { Name = lf.Name , Pos = pos });
+        }
+        LibraryOverload? best = null;
+        int bestScore = -1;
+        foreach (var o in candidates)
+        {
+            int score = applicable(o , bound , args);
+            if (score > bestScore)
+            {
+                best = o;
+                bestScore = score;
+            }
+        }
+        if (best is null)
+        {
+            var shown = string.Join(", " , bound.Select((b , i) => b is null ? "(함수)" : b.Type.Find().Show()));
+            error(c , pos , $"'{lf.FullName}'에 ({shown})를 받는 오버로드가 없습니다.");
+            foreach (var a in args)
+                if (deferred(a))
+                    bindExpr(a , c);
+            return bad(new NameExpr { Name = lf.Name , Pos = pos });
+        }
+        if (c.Constexpr && !best.Pure)
+            error(c , pos , $"constexpr 함수에서는 '{lf.FullName}'을(를) 부를수 없습니다. (순수 함수가 아님)");
+        var call = new BCall { Kind = CallKind.Library , Library = lf , Overload = best , Method = best.Method , Pos = pos };
+        if (best.Variadic)
+        {
+            for (int i = 0 ; i < args.Count ; i++)
+                call.Args.Add(coerce(bound[i] ?? bindExpr(args[i] , c) , PrimType.Object , c , args[i].Pos , $"{i + 1}번째 인자"));
+            call.Type = new NullableType(PrimType.Object);
+            return call;
+        }
+        var map = genericMap(best.Method);
+        call.TypeArgs = map.Values.ToArray();
+        var ps = best.Parameters;
+        var paramTypes = ps.Select(p => Unifier.FromClr(p.ParameterType , map)).ToArray();
+        var final = new BExpr[args.Count];
+        for (int i = 0 ; i < args.Count ; i++)
+            if (bound[i] is BExpr b)
+                final[i] = coerce(b , paramTypes[i] , c , args[i].Pos , $"'{lf.FullName}'의 {i + 1}번째 인자");
+        for (int i = 0 ; i < args.Count ; i++)
+            if (bound[i] is null)
+                final[i] = coerce(bindExpr(args[i] , c , expected: paramTypes[i]) , paramTypes[i] , c , args[i].Pos , $"'{lf.FullName}'의 {i + 1}번째 인자");
+        call.Args = final.ToList();
+        call.Type = Unifier.FromClr(best.Method.ReturnType , map);
+        return call;
+    }
+
+    static Dictionary<Type , JType> genericMap(MethodInfo method)
+    {
+        var map = new Dictionary<Type , JType>();
+        if (method.IsGenericMethodDefinition)
+        {
+            foreach (var g in method.GetGenericArguments())
+            {
+                var kind = g.GetCustomAttributes(typeof(IntegralAttribute) , false).Length > 0 ? VarKind.Integral
+                    : g.GetCustomAttributes(typeof(NumericAttribute) , false).Length > 0 ? VarKind.Numeric
+                    : VarKind.Any;
+                map[g] = new TypeVar(kind);
+            }
+        }
+        return map;
+    }
+
+    // 오버로드가 이 인자들을 받을수 있는지 (점수가 높을수록 잘 맞음, -1이면 안 됨)
+    static int applicable(LibraryOverload o , BExpr?[] bound , IReadOnlyList<Expr> args)
+    {
+        if (o.Variadic)
+            return 0;
+        var ps = o.Parameters;
+        var local = new Dictionary<Type , JType>();
+        int total = 1;
+        for (int i = 0 ; i < ps.Length ; i++)
+        {
+            var p = ps[i].ParameterType;
+            int s;
+            if (bound[i] is null)
+            {
+                // 람다/함수 값: 델리게이트 매개변수에만, 람다는 매개변수 개수도 맞아야 함
+                bool del = DelegateTypes.IsFunc(p) || DelegateTypes.IsAction(p);
+                if (!del)
+                    return -1;
+                int count = DelegateTypes.IsFunc(p) ? p.GetGenericArguments().Length - 1 : (p == typeof(Action) ? 0 : p.GetGenericArguments().Length);
+                if (args[i] is LambdaExpr l && l.Params.Count != count)
+                    return -1;
+                s = 2;
+            }
+            else
+                s = match(p , bound[i]!.Type , local);
+            if (s < 0)
+                return -1;
+            total += s;
+        }
+        return total;
+    }
+
+    static int match(Type p , JType a , Dictionary<Type , JType> local)
+    {
+        a = a.Find();
+        if (p.IsGenericParameter)
+        {
+            if (local.TryGetValue(p , out var bound))
+                return Unifier.SameType(bound , a) || a is TypeVar || bound is TypeVar ? 3 : Unifier.Implicit(a , bound) ? 1 : -1;
+            bool integral = p.GetCustomAttributes(typeof(IntegralAttribute) , false).Length > 0;
+            bool numeric = p.GetCustomAttributes(typeof(NumericAttribute) , false).Length > 0;
+            if (integral && !(a is TypeVar tv1 ? Unifier.KindAccepts(tv1 , PrimType.Long) && tv1.Kind != VarKind.RealLit : Unifier.IsIntegral(a)))
+                return -1;
+            if (numeric && !(a is TypeVar tv2 ? Unifier.KindAccepts(tv2 , PrimType.Double) || Unifier.KindAccepts(tv2 , PrimType.Long) : Unifier.IsNumeric(a)))
+                return -1;
+            local[p] = a;
+            return 3;
+        }
+        if (p == typeof(object))
+            return Unifier.IsVoid(a) ? -1 : 1;
+        if (p.ContainsGenericParameters)
+        {
+            if (p.IsArray)
+                return a is ArrayType at ? match(p.GetElementType()! , at.Element , local) : a is TypeVar ? 1 : -1;
+            var def = p.GetGenericTypeDefinition();
+            var gargs = p.GetGenericArguments();
+            if (def == typeof(List<>))
+                return a is ListType lt ? match(gargs[0] , lt.Element , local) : a is TypeVar ? 1 : -1;
+            if (def == typeof(Nullable<>))
+                return a is NullableType nt ? match(gargs[0] , nt.Inner , local) : match(gargs[0] , a , local) >= 0 ? 1 : -1;
+            if (DelegateTypes.IsFunc(p) || DelegateTypes.IsAction(p))
+            {
+                if (a is TypeVar)
+                    return 1;
+                if (a is not FuncType ft)
+                    return -1;
+                int expectedCount = DelegateTypes.IsFunc(p) ? gargs.Length - 1 : gargs.Length;
+                if (ft.Params.Count != expectedCount)
+                    return -1;
+                for (int i = 0 ; i < ft.Params.Count ; i++)
+                    if (match(gargs[i] , ft.Params[i] , local) < 0)
+                        return -1;
+                if (DelegateTypes.IsFunc(p) && match(gargs[^1] , ft.Return , local) < 0)
+                    return -1;
+                return 3;
+            }
+            return -1;
+        }
+        var pj = Unifier.FromClr(p);
+        if (a is TypeVar v)
+        {
+            if (!Unifier.KindAccepts(v , pj) && !(v.OnFunc is not null && pj is FuncType))
+                return -1;
+            // 정해지지 않은 상수는 기본 타입(long/double)을 받는 오버로드를 고름
+            return Unifier.SameType(Unifier.Default(v) , pj) ? 2 : 1;
+        }
+        if (Unifier.SameType(a , pj))
+            return 3;
+        if (Unifier.Implicit(a , pj))
+            return 1;
+        // List<var> 처럼 안에 변수가 있는 구조
+        if (structurallyCompatible(a , pj))
+            return 2;
+        return -1;
+    }
+
+    static bool structurallyCompatible(JType a , JType b)
+    {
+        a = a.Find();
+        b = b.Find();
+        if (a is TypeVar || b is TypeVar)
+            return true;
+        return (a, b) switch {
+            (ListType x, ListType y) => structurallyCompatible(x.Element , y.Element),
+            (ArrayType x, ArrayType y) => structurallyCompatible(x.Element , y.Element),
+            (NullableType x, NullableType y) => structurallyCompatible(x.Inner , y.Inner),
+            (FuncType x, FuncType y) => x.Params.Count == y.Params.Count
+                && x.Params.Zip(y.Params , structurallyCompatible).All(s => s) && structurallyCompatible(x.Return , y.Return),
+            _ => Unifier.SameType(a , b)
+        };
+    }
+
+    // ---------- 함수 값 :F ----------
+    BExpr bindFuncRef(FuncRefExpr fr , Ctx c , JType? expected)
+    {
+        if (fr.Target is not (NameExpr or MemberExpr))
+        {
+            error(c , fr.Pos , "':' 뒤에는 함수 이름이 필요합니다.");
+            return bad(fr);
+        }
+        var sym = tryResolveSymbol(fr.Target , c);
+        if (resolveFailed)
+            return bad(fr);
+        if (sym is null)
+        {
+            error(c , fr.Pos , "':' 뒤에는 함수 이름이나 함수가 담긴 변수가 필요합니다.");
+            return bad(fr);
+        }
+        var eft = expected?.Find() as FuncType;
+        switch (sym)
+        {
+            case FunctionSymbol f:
+            {
+                if (c.Constexpr)
+                    error(c , fr.Pos , "constexpr 함수에서는 함수 값을 쓸수 없습니다.");
+                int n = f.DeclaredParams.Length;
+                if (!f.Generic)
+                {
+                    var inst = getInstance(f , Array.Empty<JType>() , c , fr.Pos);
+                    return new BFuncValue { Function = inst , Type = inst.FuncType , Pos = fr.Pos };
+                }
+                if (eft is not null && eft.Params.Count == n)
+                {
+                    var inst = getInstance(f , eft.Params , c , fr.Pos);
+                    return new BFuncValue { Function = inst , Type = inst.FuncType , Pos = fr.Pos };
+                }
+                // 타입은 넘기는 자리(나중에 호출하는 곳)에서 정해짐
+                var v = new TypeVar();
+                var node = new BFuncValue { Type = v , Pos = fr.Pos };
+                var unit = c.Unit;
+                v.OnFunc = new() { ft => {
+                    if (ft.Params.Count != n)
+                    {
+                        error(unit , fr.Pos , $"'{f.Name}'은(는) 인자 {n}개를 받는데 함수 값은 {ft.Params.Count}개로 쓰였습니다.");
+                        return;
+                    }
+                    var inst = getInstance(f , ft.Params , c , fr.Pos);
+                    node.Function = inst;
+                    for (int i = 0 ; i < n ; i++)
+                        if (!Unifier.Unify(ft.Params[i] , inst.ParamTypes[i]))
+                            error(unit , fr.Pos , $"'{f.Name}'의 {i + 1}번째 매개변수 타입이 맞지 않습니다.");
+                    if (!Unifier.Unify(ft.Return , inst.ReturnType))
+                        error(unit , fr.Pos , $"'{f.Name}'의 반환 타입이 맞지 않습니다.");
+                } };
+                return node;
+            }
+            case LibraryFunctionSymbol lf:
+                return libraryFuncValue(lf , eft , c , fr.Pos);
+            case VariableSymbol or PropertySymbol:
+                return rawValue(sym , fr.Target , c);
+            default:
+                error(c , fr.Pos , "':' 뒤에는 함수 이름이 필요합니다.");
+                return bad(fr);
+        }
+    }
+
+    BExpr libraryFuncValue(LibraryFunctionSymbol lf , FuncType? eft , Ctx c , SourcePos pos)
+    {
+        var usable = lf.Overloads.Where(o => !o.Variadic).ToList();
+        if (c.Constexpr)
+            error(c , pos , "constexpr 함수에서는 함수 값을 쓸수 없습니다.");
+        LibraryOverload? chosen = null;
+        if (eft is not null)
+        {
+            int best = -1;
+            foreach (var o in usable.Where(o => o.Parameters.Length == eft.Params.Count))
+            {
+                var local = new Dictionary<Type , JType>();
+                int score = 0;
+                for (int i = 0 ; i < eft.Params.Count && score >= 0 ; i++)
+                {
+                    int s = match(o.Parameters[i].ParameterType , eft.Params[i] , local);
+                    score = s < 0 ? -1 : score + s;
+                }
+                if (score > best)
+                {
+                    best = score;
+                    chosen = o;
+                }
+            }
+        }
+        else if (usable.Count == 1)
+            chosen = usable[0];
+        if (chosen is null)
+        {
+            error(c , pos , usable.Count == 0
+                ? $"'{lf.FullName}'은(는) 함수 값으로 쓸수 없습니다."
+                : $"'{lf.FullName}'은(는) 오버로드가 여럿이라 함수 값의 타입을 정할수 없습니다. 넘기는 자리에 타입이 있어야 합니다.");
+            return new BError { Type = new TypeVar() , Pos = pos };
+        }
+        var map = genericMap(chosen.Method);
+        var ps = chosen.Parameters.Select(p => Unifier.FromClr(p.ParameterType , map)).ToList();
+        var ret = Unifier.FromClr(chosen.Method.ReturnType , map);
+        return new BFuncValue { Library = lf , Overload = chosen , Method = chosen.Method , TypeArgs = map.Values.ToArray() , Type = new FuncType(ps , ret) , Pos = pos };
+    }
+
+    // ---------- 람다 ----------
+    BExpr bindLambda(LambdaExpr l , Ctx c , JType? expected)
+    {
+        if (c.Constexpr)
+            error(c , l.Pos , "constexpr 함수에서는 람다를 쓸수 없습니다.");
+        var eft = expected?.Find() as FuncType;
+        if (eft is not null && eft.Params.Count != l.Params.Count)
+            eft = null;
+        var ret = eft?.Return ?? new TypeVar();
+        var body = new BodyInfo { IsLambda = true , Parent = c.Body , Unit = c.Unit , Return = ret , Name = "람다" };
+        var scope = new Scope(c.Scope , body);
+        var lc = c.Copy();
+        lc.Body = body;
+        lc.Scope = scope;
+        lc.BodyScope = scope;
+        lc.Loops = 0;
+        lc.InFinally = false;
+        lc.HasValueReturn = false;
+        lc.CatchVariable = null;
+        var node = new BLambda { Body = body , Return = ret , Pos = l.Pos };
+        var types = new List<JType>();
+        for (int i = 0 ; i < l.Params.Count ; i++)
+        {
+            var p = l.Params[i];
+            JType t;
+            if (p.Type is not null)
+            {
+                t = resolveType(p.Type , c.Unit);
+                if (eft is not null && !Unifier.Unify(t , eft.Params[i]))
+                    error(c , p.Pos , $"람다의 매개변수 '{p.Name}'의 타입이 넘기는 자리의 타입 '{eft.Params[i].Find().Show()}'와(과) 맞지 않습니다.");
+            }
+            else
+                t = eft?.Params[i] ?? new TypeVar();
+            if (scope.Vars.ContainsKey(p.Name))
+                error(c , p.Pos , $"매개변수 '{p.Name}'이(가) 두번 있습니다.");
+            var v = new VariableSymbol { Name = p.Name , Scope = VarScope.Param , Type = t , Owner = body , Pos = p.Pos , Unit = c.Unit };
+            scope.Vars[p.Name] = v;
+            body.Locals.Add(v);
+            node.Params.Add(v);
+            types.Add(t);
+        }
+        var block = new BBlock { Line = l.Pos.Line };
+        // 식 하나면 그 값이 반환값
+        if (l.Body.Statements.Count == 1 && l.Body.Statements[0] is ExprStmt es)
+        {
+            var known = ret.Find();
+            var x = bindExpr(es.Expr , lc , expected: known is TypeVar || Unifier.IsVoid(known) ? null : known);
+            BStmt stmt;
+            if (Unifier.IsVoid(x.Type) || Unifier.IsVoid(known))
+            {
+                if (!Unifier.IsVoid(known) && !Unifier.Unify(ret , PrimType.Void))
+                    error(c , es.Pos , $"람다가 값을 반환해야 합니다. (반환 타입 {known.Show()})");
+                stmt = new BExprStmt { Expr = x };
+            }
+            else
+                stmt = new BReturn { Value = coerce(x , ret , lc , es.Pos , "람다의 반환값") };
+            stmt.Line = es.Pos.Line;
+            block.Statements.Add(stmt);
+        }
+        else
+        {
+            bindStatements(l.Body.Statements , block , lc , topLevel: false);
+            finishReturns(lc , l.Body , auto: ret.Find() is TypeVar , l.Pos , "람다");
+        }
+        node.Block = block;
+        node.Type = new FuncType(types , ret);
+        return node;
+    }
+}

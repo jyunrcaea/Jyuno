@@ -1,0 +1,243 @@
+namespace Jyuno.Syntax;
+
+public abstract class Node
+{
+    public SourcePos Pos { get; init; }
+}
+
+/// <summary>타입 표기: <c>int</c>, <c>int?</c>, <c>List&lt;string&gt;</c>, <c>int[]</c>, <c>Func&lt;int, bool&gt;</c></summary>
+public sealed class TypeSyntax : Node
+{
+    public required string Name { get; init; }
+    public IReadOnlyList<TypeSyntax> Args { get; init; } = Array.Empty<TypeSyntax>();
+    public bool Nullable { get; init; }
+    public int ArrayRank { get; init; }
+    public override string ToString()
+    {
+        string s = Name;
+        if (Args.Count > 0)
+            s += "<" + string.Join(", " , Args) + ">";
+        if (Nullable)
+            s += "?";
+        for (int i = 0 ; i < ArrayRank ; i++)
+            s += "[]";
+        return s;
+    }
+}
+
+public sealed class Param : Node
+{
+    public TypeSyntax? Type { get; init; }
+    public required string Name { get; init; }
+}
+
+// ---------- 식 ----------
+public abstract class Expr : Node { }
+
+public enum LiteralKind { Integer, Real, String, Char, Bool, Null }
+
+public sealed class LiteralExpr : Expr
+{
+    public required LiteralKind Kind { get; init; }
+    /// <summary>정수는 원문(10진수), 실수는 원문, 문자열/문자는 값, bool은 "true"/"false"</summary>
+    public required string Text { get; init; }
+    public string Suffix { get; init; } = "";
+}
+
+public sealed class NameExpr : Expr
+{
+    public required string Name { get; init; }
+    /// <summary><c>::Name</c> (전역부터 찾기)</summary>
+    public bool Global { get; init; }
+}
+
+public sealed class MemberExpr : Expr
+{
+    public required Expr Target { get; init; }
+    public required string Name { get; init; }
+    /// <summary><c>?.</c></summary>
+    public bool NullConditional { get; init; }
+}
+
+public sealed class IndexExpr : Expr
+{
+    public required Expr Target { get; init; }
+    public required Expr Index { get; init; }
+}
+
+public sealed class CallExpr : Expr
+{
+    public required Expr Callee { get; init; }
+    public required IReadOnlyList<Expr> Args { get; init; }
+}
+
+/// <summary>함수 값 <c>:F</c></summary>
+public sealed class FuncRefExpr : Expr
+{
+    public required Expr Target { get; init; }
+}
+
+public enum UnaryOp { Negate, Plus, Not, Complement }
+
+public sealed class UnaryExpr : Expr
+{
+    public required UnaryOp Op { get; init; }
+    public required Expr Operand { get; init; }
+}
+
+public enum BinaryOp
+{
+    Add, Sub, Mul, Div, Rem, Shl, Shr, Lt, Gt, Le, Ge, Eq, Ne, And, Or, Xor, AndAlso, OrElse, Coalesce
+}
+
+public sealed class BinaryExpr : Expr
+{
+    public required BinaryOp Op { get; init; }
+    public required Expr Left { get; init; }
+    public required Expr Right { get; init; }
+}
+
+public sealed class ConditionalExpr : Expr
+{
+    public required Expr Condition { get; init; }
+    public required Expr WhenTrue { get; init; }
+    public required Expr WhenFalse { get; init; }
+}
+
+public sealed class CastExpr : Expr
+{
+    public required TypeSyntax Type { get; init; }
+    public required Expr Operand { get; init; }
+}
+
+/// <summary>리스트 상수 <c>[1, 2, 3]</c> (제안)</summary>
+public sealed class ListExpr : Expr
+{
+    public required IReadOnlyList<Expr> Items { get; init; }
+}
+
+/// <summary>람다 <c>{ a, b => 본문 }</c></summary>
+public sealed class LambdaExpr : Expr
+{
+    public required IReadOnlyList<Param> Params { get; init; }
+    public required BlockStmt Body { get; init; }
+}
+
+// ---------- 문장 ----------
+public abstract class Stmt : Node { }
+
+public sealed class BlockStmt : Stmt
+{
+    public required IReadOnlyList<Stmt> Statements { get; init; }
+    public SourcePos End { get; init; }
+}
+
+public sealed class ExprStmt : Stmt
+{
+    public required Expr Expr { get; init; }
+}
+
+public sealed class AssignStmt : Stmt
+{
+    public required Expr Target { get; init; }
+    /// <summary>null이면 <c>=</c>, 아니면 복합 대입(<c>+=</c> 등)의 연산자</summary>
+    public BinaryOp? Op { get; init; }
+    public required Expr Value { get; init; }
+}
+
+public sealed class VarDeclStmt : Stmt
+{
+    /// <summary>null이면 <c>auto</c></summary>
+    public TypeSyntax? Type { get; init; }
+    public bool Auto { get; init; }
+    public bool Const { get; init; }
+    public required string Name { get; init; }
+    public Expr? Init { get; init; }
+}
+
+public sealed class FuncDecl : Stmt
+{
+    /// <summary>null이면 <c>auto</c></summary>
+    public TypeSyntax? ReturnType { get; init; }
+    public bool Constexpr { get; init; }
+    public required string Name { get; init; }
+    public required IReadOnlyList<Param> Params { get; init; }
+    public required BlockStmt Body { get; init; }
+}
+
+public sealed class NamespaceDecl : Stmt
+{
+    public required IReadOnlyList<string> Name { get; init; }
+    public required BlockStmt Body { get; init; }
+}
+
+public sealed class UsingStmt : Stmt
+{
+    public required IReadOnlyList<string> Name { get; init; }
+}
+
+public sealed class ImportStmt : Stmt
+{
+    public required Expr Path { get; init; }
+}
+
+public sealed class IfStmt : Stmt
+{
+    public required Expr Condition { get; init; }
+    public required BlockStmt Then { get; init; }
+    /// <summary><see cref="BlockStmt"/> 또는 <see cref="IfStmt"/> (else if)</summary>
+    public Stmt? Else { get; init; }
+}
+
+public sealed class WhileStmt : Stmt
+{
+    public required Expr Condition { get; init; }
+    public required BlockStmt Body { get; init; }
+}
+
+public sealed class RepeatStmt : Stmt
+{
+    public required Expr Count { get; init; }
+    public required BlockStmt Body { get; init; }
+}
+
+public sealed class ForStmt : Stmt
+{
+    public required string Variable { get; init; }
+    public required Expr Source { get; init; }
+    public required BlockStmt Body { get; init; }
+}
+
+public sealed class TtlStmt : Stmt
+{
+    public required Expr Seconds { get; init; }
+    public required BlockStmt Body { get; init; }
+}
+
+public sealed class TryStmt : Stmt
+{
+    public required BlockStmt Body { get; init; }
+    public string? CatchVariable { get; init; }
+    public BlockStmt? Catch { get; init; }
+    public BlockStmt? Finally { get; init; }
+}
+
+public sealed class BreakStmt : Stmt { }
+public sealed class ContinueStmt : Stmt { }
+
+public sealed class ReturnStmt : Stmt
+{
+    public Expr? Value { get; init; }
+}
+
+public sealed class ThrowStmt : Stmt
+{
+    public Expr? Value { get; init; }
+}
+
+/// <summary>파일 하나</summary>
+public sealed class CompilationUnit
+{
+    public required IReadOnlyList<Stmt> Statements { get; init; }
+    public string? File { get; init; }
+}

@@ -1,0 +1,408 @@
+using System.Globalization;
+using System.Numerics;
+using Jyuno.Syntax;
+
+namespace Jyuno.Semantics;
+
+sealed partial class Checker
+{
+    /// <summary>식 검사</summary>
+    /// <param name="expected">값이 들어갈 곳의 타입 (람다와 함수 값의 타입을 정함)</param>
+    /// <param name="statement">문장 자리 (이름만 쓴 함수는 호출)</param>
+    BExpr bindExpr(Expr e , Ctx c , JType? expected = null , bool statement = false)
+    {
+        var result = bindExprCore(e , c , expected);
+        if (result.Pos == default)
+            result.Pos = e.Pos;
+        return result;
+    }
+
+    BExpr bad(Expr e) => new BError { Type = new TypeVar() , Pos = e.Pos };
+
+    BExpr bindExprCore(Expr e , Ctx c , JType? expected)
+    {
+        switch (e)
+        {
+            case LiteralExpr lit:
+                return bindLiteral(lit , c);
+            case NameExpr n:
+            {
+                var sym = lookup(n.Name , c , n.Global , n.Pos);
+                if (sym is null)
+                {
+                    error(c , n.Pos , $"'{(n.Global ? "::" : "")}{n.Name}'이(가) 정의되지 않았습니다.");
+                    return bad(e);
+                }
+                return useSymbol(sym , e , c , n.Name);
+            }
+            case MemberExpr m:
+            {
+                var sym = tryResolveSymbol(m , c);
+                if (sym is not null)
+                    return useSymbol(sym , e , c , m.Name);
+                if (resolveFailed)
+                    return bad(e);
+                var target = bindExpr(m.Target , c);
+                return bindMember(target , m.Name , m.NullConditional , c , m.Pos);
+            }
+            case IndexExpr ix:
+            {
+                var target = bindExpr(ix.Target , c);
+                var idx = bindIndexValue(ix.Index , c);
+                var t = target.Type.Find();
+                JType element;
+                switch (t)
+                {
+                    case ListType l: element = l.Element; break;
+                    case ArrayType a: element = a.Element; break;
+                    case PrimType { Kind: Prim.String }: element = PrimType.Char; break;
+                    case TypeVar:
+                        error(c , ix.Pos , "타입을 모르는 값에는 인덱스를 쓸수 없습니다. 타입을 적어 주세요.");
+                        return bad(e);
+                    default:
+                        error(c , ix.Pos , $"'{t.Show()}'에는 인덱스를 쓸수 없습니다.");
+                        return bad(e);
+                }
+                return new BIndex { Target = target , Index = idx , Type = element };
+            }
+            case CallExpr call:
+                return bindCall(call , c , expected);
+            case FuncRefExpr fr:
+                return bindFuncRef(fr , c , expected);
+            case UnaryExpr u:
+                return bindUnary(u , c);
+            case BinaryExpr b:
+                return bindBinary(b , c);
+            case ConditionalExpr cond:
+            {
+                var test = condition(cond.Condition , c);
+                var (wt, wf) = nullChecks(cond.Condition , c);
+                var a = bindExpr(cond.WhenTrue , narrowExpr(c , wt) , expected);
+                var b = bindExpr(cond.WhenFalse , narrowExpr(c , wf) , expected);
+                var type = commonType(a , b , c , cond.Pos , out a , out b);
+                return new BConditional { Condition = test , WhenTrue = a , WhenFalse = b , Type = type };
+            }
+            case CastExpr cast:
+            {
+                var target = resolveType(cast.Type , c.Unit);
+                var operand = bindExpr(cast.Operand , c);
+                return new BConvert { Operand = operand , Type = target , Explicit = true };
+            }
+            case ListExpr list:
+            {
+                JType element = expected?.Find() is ListType el ? el.Element : new TypeVar();
+                var items = new List<BExpr>();
+                foreach (var item in list.Items)
+                {
+                    var x = bindExpr(item , c , expected: element.Find() is TypeVar ? null : element);
+                    items.Add(coerce(x , element , c , item.Pos , "리스트의 원소"));
+                }
+                return new BList { Element = element , Items = items , Type = new ListType(element) };
+            }
+            case LambdaExpr lambda:
+                return bindLambda(lambda , c , expected);
+            default:
+                error(c , e.Pos , "알수 없는 식입니다.");
+                return bad(e);
+        }
+    }
+
+    Ctx narrowExpr(Ctx c , List<VariableSymbol> vars)
+    {
+        if (vars.Count == 0)
+            return c;
+        var n = c.Copy();
+        n.Narrowed = c.Narrowed is null ? new() : new(c.Narrowed);
+        foreach (var v in vars)
+            if (nonNull(v.Type) is JType inner)
+                n.Narrowed[v] = inner;
+        return n;
+    }
+
+    // ---------- 상수 ----------
+    BExpr bindLiteral(LiteralExpr lit , Ctx c)
+    {
+        switch (lit.Kind)
+        {
+            case LiteralKind.Integer:
+            {
+                var value = BigInteger.Parse(lit.Text , CultureInfo.InvariantCulture);
+                JType type = lit.Suffix switch {
+                    "u" => value <= uint.MaxValue ? PrimType.UInt : PrimType.ULong,
+                    "l" => value <= long.MaxValue ? PrimType.Long : PrimType.ULong,
+                    "ul" => PrimType.ULong,
+                    _ => new TypeVar(VarKind.IntLit) { Min = value , Max = value }
+                };
+                if (value > ulong.MaxValue || value < long.MinValue)
+                    error(c , lit.Pos , $"정수 상수 {lit.Text}이(가) 너무 큽니다.");
+                return new BLiteral { Value = value , Kind = lit.Kind , Type = type , Suffix = lit.Suffix };
+            }
+            case LiteralKind.Real:
+            {
+                JType type = lit.Suffix switch {
+                    "f" => PrimType.Float,
+                    "d" => PrimType.Double,
+                    "m" => PrimType.Decimal,
+                    _ => new TypeVar(VarKind.RealLit)
+                };
+                return new BLiteral { Value = lit.Text , Kind = lit.Kind , Type = type , Suffix = lit.Suffix };
+            }
+            case LiteralKind.String:
+                return new BLiteral { Value = lit.Text , Kind = lit.Kind , Type = PrimType.String };
+            case LiteralKind.Char:
+                return new BLiteral { Value = lit.Text[0] , Kind = lit.Kind , Type = PrimType.Char };
+            case LiteralKind.Bool:
+                return new BLiteral { Value = lit.Text == "true" , Kind = lit.Kind , Type = PrimType.Bool };
+            default:
+                return new BLiteral { Value = null , Kind = LiteralKind.Null , Type = new TypeVar { Nullable = true } };
+        }
+    }
+
+    // ---------- 이름 ----------
+    bool resolveFailed;
+
+    /// <summary>이름이나 점으로 이은 이름이 가리키는 것 (네임스페이스, 함수, 변수, 프로퍼티). 값의 멤버면 null</summary>
+    Symbol? tryResolveSymbol(Expr e , Ctx c)
+    {
+        resolveFailed = false;
+        switch (e)
+        {
+            case NameExpr n:
+            {
+                var sym = lookup(n.Name , c , n.Global , n.Pos);
+                if (sym is null)
+                {
+                    error(c , n.Pos , $"'{(n.Global ? "::" : "")}{n.Name}'이(가) 정의되지 않았습니다.");
+                    resolveFailed = true;
+                }
+                return sym;
+            }
+            case MemberExpr { NullConditional: false } m:
+            {
+                var left = tryResolveSymbol(m.Target , c);
+                if (resolveFailed)
+                    return null;
+                if (left is NamespaceSymbol ns)
+                {
+                    if (ns.Members.TryGetValue(m.Name , out var member))
+                        return member;
+                    error(c , m.Pos , $"{ns.FullName}에 '{m.Name}'이(가) 없습니다.");
+                    resolveFailed = true;
+                }
+                return null;
+            }
+            default:
+                return null;
+        }
+    }
+
+    /// <summary>이름을 값 자리에 씀: 변수는 값, 함수는 인자 없는 호출 (함수가 담긴 변수도 호출)</summary>
+    BExpr useSymbol(Symbol sym , Expr e , Ctx c , string name)
+    {
+        switch (sym)
+        {
+            case VariableSymbol v:
+            {
+                if (c.Constexpr && v.Scope == VarScope.Global && !v.Const)
+                    error(c , e.Pos , "constexpr 함수에서는 전역 변수를 쓸수 없습니다.");
+                if (v.Const)
+                    return new BVar { Symbol = v , Type = v.Type , Pos = e.Pos };
+                BExpr read = new BVar { Symbol = v , Type = v.Type , Pos = e.Pos };
+                if (c.Narrowed is not null && c.Narrowed.TryGetValue(v , out var narrowed))
+                    read = new BConvert { Operand = read , Type = narrowed , Explicit = true , Pos = e.Pos };
+                if (read.Type.Find() is FuncType ft)
+                    return invokeDelegate(read , new List<Expr>() , ft , c , e.Pos);
+                if (read.Type.Find() is TypeVar)
+                    program.PlainReads.Add((read, c.Unit));
+                return read;
+            }
+            case PropertySymbol p:
+                if (c.Constexpr && !p.IsConstant)
+                    error(c , e.Pos , $"constexpr 함수에서는 '{p.FullName}'을(를) 쓸수 없습니다.");
+                return new BProperty { Symbol = p , Type = p.Type , Pos = e.Pos };
+            case FunctionSymbol f:
+                return callScript(f , new List<Expr>() , c , e.Pos , null);
+            case LibraryFunctionSymbol lf:
+                return callLibrary(lf , new List<Expr>() , c , e.Pos , null);
+            case NamespaceSymbol ns:
+                error(c , e.Pos , $"'{ns.FullName}'은(는) 네임스페이스라서 값으로 쓸수 없습니다.");
+                return bad(e);
+            default:
+                error(c , e.Pos , $"'{name}'을(를) 쓸수 없습니다.");
+                return bad(e);
+        }
+    }
+
+    // ---------- 멤버 ----------
+    BExpr bindMember(BExpr target , string name , bool nullConditional , Ctx c , SourcePos pos)
+    {
+        var t = target.Type.Find();
+        if (nullConditional)
+        {
+            var inner = Unifier.Underlying(t);
+            if (t is TypeVar { Nullable: true })
+                inner = nonNull(target.Type)?.Find() ?? inner;
+            var member = memberType(inner , name);
+            if (member is null)
+            {
+                error(c , pos , $"'{inner.Show()}'에는 '{name}'이(가) 없습니다.");
+                return bad(new NameExpr { Name = name , Pos = pos });
+            }
+            JType result = Unifier.IsValueType(member) ? new NullableType(member) : member;
+            return new BMember { Target = target , Name = name , NullConditional = true , Type = result , Pos = pos };
+        }
+        if (t is TypeVar)
+        {
+            error(c , pos , $"타입을 모르는 값에서 '.{name}'을(를) 찾을수 없습니다. 변수나 매개변수에 타입을 적어 주세요.");
+            return bad(new NameExpr { Name = name , Pos = pos });
+        }
+        var mt = memberType(t , name);
+        if (mt is null)
+        {
+            error(c , pos , $"'{t.Show()}'에는 '{name}'이(가) 없습니다.");
+            return bad(new NameExpr { Name = name , Pos = pos });
+        }
+        return new BMember { Target = target , Name = name , Type = mt , Pos = pos };
+    }
+
+    // 스크립트에서 읽을수 있는 멤버 (그 밖의 .NET 멤버는 막음)
+    static JType? memberType(JType t , string name) => (t.Find(), name) switch {
+        (PrimType { Kind: Prim.String }, "Length") => PrimType.Int,
+        (ArrayType, "Length") => PrimType.Int,
+        (ListType, "Count") => PrimType.Int,
+        (NullableType n, "HasValue") when Unifier.IsValueType(n.Inner) => PrimType.Bool,
+        (NullableType n, "Value") when Unifier.IsValueType(n.Inner) => n.Inner,
+        (ErrorType, "Message") => PrimType.String,
+        (ErrorType, "Value") => new NullableType(PrimType.Object),
+        (ErrorType, "Line") => PrimType.Int,
+        _ => null
+    };
+
+    BExpr bindIndexValue(Expr index , Ctx c)
+    {
+        var idx = bindExpr(index , c);
+        var t = idx.Type.Find();
+        if (t is TypeVar v)
+        {
+            if (!Unifier.Unify(v , PrimType.Int))
+                error(c , index.Pos , "인덱스는 정수여야 합니다.");
+            return idx;
+        }
+        if (!Unifier.IsIntegral(t))
+        {
+            error(c , index.Pos , $"인덱스는 정수여야 합니다. ('{t.Show()}')");
+            return idx;
+        }
+        return new BConvert { Operand = idx , Type = PrimType.Int , Kind = ConvKind.ToInt32Checked , Explicit = true , Pos = index.Pos };
+    }
+
+    // ---------- 변환 ----------
+
+    /// <summary>
+    /// 값을 <paramref name="target"/> 타입이 필요한 곳에 넣음. 정해지지 않은 쪽은 상대 타입을 따르고(합치기),
+    /// 둘 다 정해졌으면 C#의 암시적 변환만 허용합니다.
+    /// </summary>
+    BExpr coerce(BExpr value , JType target , Ctx c , SourcePos pos , string what)
+    {
+        var s = value.Type.Find();
+        var t = target.Find();
+        if (value is BError)
+            return value;
+        if (ReferenceEquals(s , t))
+            return value;
+        if (Unifier.IsVoid(s))
+        {
+            error(c , pos , $"{what}: 반환값이 없는 함수의 결과는 값으로 쓸수 없습니다.");
+            return value;
+        }
+        if (t is PrimType { Kind: Prim.Object })
+            return new BConvert { Operand = value , Type = t , Pos = pos };
+        if (t is TypeVar tv)
+        {
+            if (s is not TypeVar && tv.Nullable && !Unifier.AcceptsNull(s))
+            {
+                // null이 들어온 변수에 null이 아닌 값: T?
+                var kind = tv.Kind;
+                tv.Nullable = false;
+                tv.Kind = VarKind.Any;
+                if (Unifier.KindAccepts(new TypeVar(kind) , s) && Unifier.Unify(tv , new NullableType(s)))
+                    return new BConvert { Operand = value , Type = target , Pos = pos };
+                tv.Nullable = true;
+                tv.Kind = kind;
+            }
+            if (!Unifier.Unify(tv , s))
+                error(c , pos , $"{what}의 타입 '{s.Show()}'이(가) '{t.Show()}'와(과) 맞지 않습니다.");
+            return value;
+        }
+        if (s is TypeVar sv)
+        {
+            if (t is NullableType nt && !sv.Nullable)
+            {
+                if (!Unifier.Unify(sv , nt.Inner))
+                    error(c , pos , $"{what}: '{sv.Show()}' 값을 '{t.Show()}'에 넣을수 없습니다.");
+                return new BConvert { Operand = value , Type = t , Pos = pos };
+            }
+            if (!Unifier.Unify(sv , t))
+            {
+                if (sv.Nullable && !Unifier.AcceptsNull(t))
+                    error(c , pos , $"{what}: null을 '{t.Show()}'에 넣을수 없습니다. null을 넣으려면 '{t.Show()}?'로 선언하세요.");
+                else if (sv.Kind == VarKind.RealLit && t is PrimType { IsIntegral: true })
+                    error(c , pos , $"{what}: 실수를 '{t.Show()}'에 넣을수 없습니다. ({t.Show()})x 처럼 형변환하세요.");
+                else
+                    error(c , pos , $"{what}: '{sv.Show()}' 값을 '{t.Show()}'에 넣을수 없습니다.");
+            }
+            return value;
+        }
+        // 둘 다 정해진 타입
+        if (Unifier.SameType(s , t))
+            return value;
+        if (s is FuncType && t is FuncType)
+        {
+            if (!Unifier.Unify(s , t))
+                error(c , pos , $"{what}: 함수 타입 '{s.Show()}'이(가) '{t.Show()}'와(과) 맞지 않습니다.");
+            return value;
+        }
+        if (Unifier.Implicit(s , t))
+            return new BConvert { Operand = value , Type = t , Pos = pos };
+        // List<var> 같은 구조 안의 변수
+        if (Unifier.Unify(s , t))
+            return value;
+        string hint = Unifier.Explicit(s , t) ? $" ({t.Show()})x 처럼 형변환하세요." : "";
+        error(c , pos , $"{what}: '{s.Show()}'을(를) '{t.Show()}'(으)로 바꿀수 없습니다.{hint}");
+        return value;
+    }
+
+    // 조건 연산자의 두 값의 타입
+    JType commonType(BExpr a , BExpr b , Ctx c , SourcePos pos , out BExpr ca , out BExpr cb)
+    {
+        ca = a;
+        cb = b;
+        var ta = a.Type.Find();
+        var tb = b.Type.Find();
+        if (ta is TypeVar || tb is TypeVar)
+        {
+            // 한쪽이 null이면 다른쪽의 null 가능 타입
+            if (ta is TypeVar { Nullable: true } && tb is not TypeVar)
+            {
+                ca = coerce(a , tb , c , pos , "조건 연산자의 값");
+                return a.Type.Find() is TypeVar ? tb : a.Type;
+            }
+            cb = coerce(b , ta , c , pos , "조건 연산자의 값");
+            return ta;
+        }
+        if (Unifier.SameType(ta , tb))
+            return ta;
+        if (Unifier.Implicit(tb , ta))
+        {
+            cb = coerce(b , ta , c , pos , "조건 연산자의 값");
+            return ta;
+        }
+        if (Unifier.Implicit(ta , tb))
+        {
+            ca = coerce(a , tb , c , pos , "조건 연산자의 값");
+            return tb;
+        }
+        error(c , pos , $"조건 연산자의 두 값의 타입 '{ta.Show()}'와(과) '{tb.Show()}'이(가) 맞지 않습니다.");
+        return ta;
+    }
+}

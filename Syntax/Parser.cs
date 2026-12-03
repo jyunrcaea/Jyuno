@@ -1,0 +1,771 @@
+namespace Jyuno.Syntax;
+
+/// <summary>
+/// 토큰을 문법 트리로 바꿉니다.
+/// <para>
+/// 호출은 <c>함수 인자1 인자2</c>처럼 이름 뒤에 인자를 공백으로 나열합니다. 인자 하나는 연산자 식이고(<c>Console.WriteLine x + 1</c>),
+/// 인자 안에서 다른 함수를 인자와 함께 부르려면 괄호로 감쌉니다(<c>F (G 1) 2</c>). 인자 자리의 음수는 <c>F (-1)</c>입니다.
+/// </para>
+/// </summary>
+public sealed class Parser
+{
+    readonly List<Token> tokens;
+    readonly List<Diagnostic> diagnostics;
+    readonly string? file;
+    int index;
+
+    sealed class ParseError : Exception { }
+
+    Parser(List<Token> tokens , string? file , List<Diagnostic> diagnostics)
+    {
+        this.tokens = tokens;
+        this.file = file;
+        this.diagnostics = diagnostics;
+    }
+
+    public static CompilationUnit Parse(string source , string? file , List<Diagnostic> diagnostics)
+    {
+        var tokens = Lexer.Tokenize(source , file , diagnostics);
+        var parser = new Parser(tokens , file , diagnostics);
+        return new CompilationUnit { Statements = parser.statements(top: true) , File = file };
+    }
+
+    // ---------- 도우미 ----------
+    Token peek(int offset = 0) => tokens[Math.Min(index + offset , tokens.Count - 1)];
+    Token next() => tokens[index < tokens.Count - 1 ? index++ : index];
+    bool at(TokenKind kind) => peek().Kind == kind;
+    bool atKeyword(string word) => peek().IsKeyword(word);
+    bool accept(TokenKind kind)
+    {
+        if (!at(kind))
+            return false;
+        next();
+        return true;
+    }
+    Token expect(TokenKind kind , string what)
+    {
+        if (at(kind))
+            return next();
+        throw error(peek().Pos , $"{what}이(가) 필요한데 {peek()}이(가) 있습니다.");
+    }
+    string identifier(string what)
+    {
+        var t = peek();
+        if (t.Kind == TokenKind.Identifier)
+            return next().Text;
+        if (t.Kind == TokenKind.Keyword)
+            throw error(t.Pos , $"'{t.Text}'은(는) 키워드라서 {what}으로 쓸수 없습니다.");
+        throw error(t.Pos , $"{what}이(가) 필요한데 {t}이(가) 있습니다.");
+    }
+    ParseError error(SourcePos pos , string message)
+    {
+        diagnostics.Add(new Diagnostic(file , pos , message));
+        return new ParseError();
+    }
+    void skipNewLines()
+    {
+        while (at(TokenKind.NewLine))
+            next();
+    }
+    bool atTerminator() => at(TokenKind.NewLine) || at(TokenKind.RBrace) || at(TokenKind.End);
+
+    // 오류가 난 문장을 건너뜀 (같은 깊이의 줄 끝이나 닫는 중괄호까지)
+    void synchronize()
+    {
+        int depth = 0;
+        while (!at(TokenKind.End))
+        {
+            var t = peek();
+            if (t.Kind == TokenKind.LBrace)
+                depth++;
+            else if (t.Kind == TokenKind.RBrace)
+            {
+                if (depth == 0)
+                    return;
+                depth--;
+            }
+            else if (t.Kind == TokenKind.NewLine && depth == 0)
+                return;
+            next();
+        }
+    }
+
+    // ---------- 문장 ----------
+    List<Stmt> statements(bool top)
+    {
+        var list = new List<Stmt>();
+        while (true)
+        {
+            skipNewLines();
+            if (at(TokenKind.End))
+                break;
+            if (at(TokenKind.RBrace))
+            {
+                if (!top)
+                    break;
+                error(peek().Pos , "여는 중괄호({) 없이 닫는 중괄호(})가 있습니다.");
+                next();
+                continue;
+            }
+            try
+            {
+                list.Add(statement());
+                if (!atTerminator())
+                    throw error(peek().Pos , $"문장이 끝난 뒤에 {peek()}이(가) 남아 있습니다.");
+            }
+            catch (ParseError)
+            {
+                synchronize();
+            }
+        }
+        return list;
+    }
+
+    BlockStmt block()
+    {
+        var open = expect(TokenKind.LBrace , "여는 중괄호({)");
+        var body = statements(top: false);
+        var close = peek();
+        if (!accept(TokenKind.RBrace))
+            throw error(open.Pos , "블록의 닫는 중괄호(})가 없습니다.");
+        return new BlockStmt { Statements = body , Pos = open.Pos , End = close.Pos };
+    }
+
+    // 줄바꿈 뒤에 이 키워드가 오면 줄바꿈을 건너뜀 (} 다음 줄의 else, catch, finally)
+    bool acceptAfterNewLines(string keyword)
+    {
+        int i = 0;
+        while (peek(i).Kind == TokenKind.NewLine)
+            i++;
+        if (!peek(i).IsKeyword(keyword))
+            return false;
+        index += i + 1;
+        return true;
+    }
+
+    Stmt statement()
+    {
+        var t = peek();
+        var pos = t.Pos;
+        if (t.Kind == TokenKind.Keyword)
+        {
+            switch (t.Text)
+            {
+                case "using":
+                    next();
+                    return new UsingStmt { Name = qualifiedName() , Pos = pos };
+                case "import":
+                    next();
+                    return new ImportStmt { Path = fullExpr(noLambda: false) , Pos = pos };
+                case "namespace":
+                    next();
+                    var ns = qualifiedName();
+                    return new NamespaceDecl { Name = ns , Body = block() , Pos = pos };
+                case "if":
+                    return ifStatement();
+                case "while":
+                    next();
+                    return new WhileStmt { Condition = fullExpr(noLambda: true) , Body = block() , Pos = pos };
+                case "repeat":
+                    next();
+                    return new RepeatStmt { Count = fullExpr(noLambda: true) , Body = block() , Pos = pos };
+                case "ttl":
+                    next();
+                    return new TtlStmt { Seconds = fullExpr(noLambda: true) , Body = block() , Pos = pos };
+                case "for":
+                {
+                    next();
+                    string name = identifier("for의 변수 이름");
+                    if (!atKeyword("in"))
+                        throw error(peek().Pos , "for 변수 뒤에는 in이 필요합니다. (for x in 목록 { ... })");
+                    next();
+                    return new ForStmt { Variable = name , Source = fullExpr(noLambda: true) , Body = block() , Pos = pos };
+                }
+                case "try":
+                    return tryStatement();
+                case "break":
+                    next();
+                    return new BreakStmt { Pos = pos };
+                case "continue":
+                    next();
+                    return new ContinueStmt { Pos = pos };
+                case "return":
+                    next();
+                    return new ReturnStmt { Value = atTerminator() ? null : fullExpr(noLambda: false) , Pos = pos };
+                case "throw":
+                    next();
+                    return new ThrowStmt { Value = atTerminator() ? null : fullExpr(noLambda: false) , Pos = pos };
+                case "const":
+                    return constDeclaration();
+                case "constexpr":
+                    next();
+                    return declaration(constexpr: true);
+                case "else":
+                    throw error(pos , "else 앞에 if 블록이 없습니다.");
+                case "catch":
+                case "finally":
+                    throw error(pos , $"{t.Text} 앞에 try 블록이 없습니다.");
+                case "in":
+                    throw error(pos , "in은 for에서만 씁니다.");
+            }
+            if (t.Text == "auto" || t.Text == "void" || isTypeKeyword(t.Text))
+                return declaration(constexpr: false);
+        }
+        if (t.Kind == TokenKind.LBrace)
+            return block();
+        if (t.Kind == TokenKind.Identifier && looksLikeTypedDeclaration())
+            return declaration(constexpr: false);
+        // 식 문장 또는 대입
+        var target = fullExpr(noLambda: false);
+        var op = peek().Kind switch {
+            TokenKind.Assign => (BinaryOp?)null,
+            TokenKind.PlusAssign => BinaryOp.Add,
+            TokenKind.MinusAssign => BinaryOp.Sub,
+            TokenKind.StarAssign => BinaryOp.Mul,
+            TokenKind.SlashAssign => BinaryOp.Div,
+            TokenKind.PercentAssign => BinaryOp.Rem,
+            TokenKind.AmpAssign => BinaryOp.And,
+            TokenKind.PipeAssign => BinaryOp.Or,
+            TokenKind.CaretAssign => BinaryOp.Xor,
+            TokenKind.LessLessAssign => BinaryOp.Shl,
+            TokenKind.GreaterGreaterAssign => BinaryOp.Shr,
+            TokenKind.QuestionQuestionAssign => BinaryOp.Coalesce,
+            _ => (BinaryOp?)(BinaryOp)(-1)
+        };
+        if (op is BinaryOp o && (int)o == -1)
+            return new ExprStmt { Expr = target , Pos = pos };
+        var assignTok = next();
+        if (atTerminator())
+            throw error(assignTok.Pos , "대입할 값이 없습니다. (2.0에는 변수 삭제 'x ='가 없습니다)");
+        if (target is LiteralExpr)
+            throw error(pos , "상수에는 대입할수 없습니다. (1.x의 '5 = x' 대신 'const x = 5'를 쓰세요)");
+        var value = fullExpr(noLambda: false);
+        return new AssignStmt { Target = target , Op = op , Value = value , Pos = pos };
+    }
+
+    static bool isTypeKeyword(string word) => word is "sbyte" or "byte" or "short" or "ushort" or "int" or "uint"
+        or "long" or "ulong" or "float" or "double" or "decimal" or "char" or "bool" or "string" or "object";
+
+    // 식별자로 시작하는 문장이 List<int> xs = ... 같은 선언인지
+    bool looksLikeTypedDeclaration()
+    {
+        // 제네릭(<), 배열([]), null 가능(?) 표시가 있는 타입만 (그냥 'Foo bar'는 함수 호출)
+        var second = peek(1);
+        if (second.Kind != TokenKind.Less && second.Kind != TokenKind.Question
+            && !(second.Kind == TokenKind.LBracket && !second.SpaceBefore && peek(2).Kind == TokenKind.RBracket))
+            return false;
+        int save = index;
+        int diags = diagnostics.Count;
+        try
+        {
+            if (!tryType(out _))
+                return false;
+            if (!at(TokenKind.Identifier))
+                return false;
+            var after = peek(1).Kind;
+            return after is TokenKind.Assign or TokenKind.Comma or TokenKind.LBrace or TokenKind.NewLine or TokenKind.RBrace or TokenKind.End;
+        }
+        finally
+        {
+            index = save;
+            diagnostics.RemoveRange(diags , diagnostics.Count - diags);
+        }
+    }
+
+    Stmt constDeclaration()
+    {
+        var pos = next().Pos;
+        TypeSyntax? type = null;
+        int save = index;
+        if (tryType(out var t) && at(TokenKind.Identifier))
+            type = t;
+        else
+            index = save;
+        string name = identifier("상수 이름");
+        expect(TokenKind.Assign , "'='");
+        var value = fullExpr(noLambda: false);
+        return new VarDeclStmt { Type = type , Auto = type is null , Const = true , Name = name , Init = value , Pos = pos };
+    }
+
+    Stmt declaration(bool constexpr)
+    {
+        var pos = peek().Pos;
+        TypeSyntax? type;
+        bool auto = false;
+        if (atKeyword("auto"))
+        {
+            next();
+            type = null;
+            auto = true;
+        }
+        else if (!tryType(out type))
+            throw error(pos , "타입이 필요합니다.");
+        var nameTok = peek();
+        string name = identifier(constexpr ? "함수 이름" : "이름");
+        if (at(TokenKind.Comma) || at(TokenKind.LBrace))
+        {
+            var ps = new List<Param>();
+            while (accept(TokenKind.Comma))
+            {
+                var ppos = peek().Pos;
+                int save = index;
+                if (tryType(out var ptype) && at(TokenKind.Identifier))
+                    ps.Add(new Param { Type = ptype , Name = next().Text , Pos = ppos });
+                else
+                {
+                    index = save;
+                    ps.Add(new Param { Name = identifier("매개변수 이름") , Pos = ppos });
+                }
+            }
+            if (!at(TokenKind.LBrace))
+                throw error(peek().Pos , "함수 본문의 여는 중괄호({)가 필요합니다.");
+            var body = block();
+            return new FuncDecl { ReturnType = type , Constexpr = constexpr , Name = name , Params = ps , Body = body , Pos = pos };
+        }
+        if (constexpr)
+            throw error(nameTok.Pos , "constexpr은 함수에만 쓸수 있습니다. 상수는 const로 선언하세요.");
+        if (type is { Name: "void" })
+            throw error(pos , "void는 함수의 반환 타입에만 쓸수 있습니다.");
+        if (accept(TokenKind.Assign))
+        {
+            var init = fullExpr(noLambda: false);
+            return new VarDeclStmt { Type = type , Auto = auto , Name = name , Init = init , Pos = pos };
+        }
+        if (auto)
+            throw error(nameTok.Pos , "auto 변수에는 값이 필요합니다. (auto x = 값)");
+        if (!atTerminator())
+            throw error(peek().Pos , $"선언 뒤에 {peek()}이(가) 있습니다. 값은 '='로 넣습니다.");
+        return new VarDeclStmt { Type = type , Name = name , Pos = pos };
+    }
+
+    Stmt ifStatement()
+    {
+        var pos = next().Pos;
+        var cond = fullExpr(noLambda: true);
+        var then = block();
+        Stmt? otherwise = null;
+        if (acceptAfterNewLines("else"))
+            otherwise = atKeyword("if") ? ifStatement() : block();
+        return new IfStmt { Condition = cond , Then = then , Else = otherwise , Pos = pos };
+    }
+
+    Stmt tryStatement()
+    {
+        var pos = next().Pos;
+        var body = block();
+        string? variable = null;
+        BlockStmt? handler = null, fin = null;
+        if (acceptAfterNewLines("catch"))
+        {
+            if (at(TokenKind.Identifier))
+                variable = next().Text;
+            handler = block();
+        }
+        if (acceptAfterNewLines("finally"))
+            fin = block();
+        if (handler is null && fin is null)
+            throw error(pos , "try 뒤에는 catch나 finally가 필요합니다.");
+        return new TryStmt { Body = body , CatchVariable = variable , Catch = handler , Finally = fin , Pos = pos };
+    }
+
+    List<string> qualifiedName()
+    {
+        var parts = new List<string> { identifier("이름") };
+        while (accept(TokenKind.Dot))
+            parts.Add(identifier("이름"));
+        return parts;
+    }
+
+    // ---------- 타입 ----------
+    bool tryType(out TypeSyntax type)
+    {
+        int save = index;
+        type = null!;
+        var t = peek();
+        string name;
+        var args = new List<TypeSyntax>();
+        if (t.Kind == TokenKind.Keyword && (isTypeKeyword(t.Text) || t.Text == "void"))
+        {
+            next();
+            name = t.Text;
+        }
+        else if (t.Kind == TokenKind.Identifier)
+        {
+            next();
+            name = t.Text;
+            while (at(TokenKind.Dot) && peek(1).Kind == TokenKind.Identifier)
+            {
+                next();
+                name += "." + next().Text;
+            }
+            if (at(TokenKind.Less))
+            {
+                next();
+                while (true)
+                {
+                    if (!tryType(out var arg))
+                    {
+                        index = save;
+                        return false;
+                    }
+                    args.Add(arg);
+                    if (accept(TokenKind.Comma))
+                        continue;
+                    if (at(TokenKind.GreaterGreater))
+                    {
+                        // List<List<int>> 의 >> 를 > 두개로 나눔
+                        var gg = peek();
+                        tokens[index] = new Token(TokenKind.Greater , ">" , gg.Pos , gg.SpaceBefore);
+                        tokens.Insert(index + 1 , new Token(TokenKind.Greater , ">" , new SourcePos(gg.Pos.Line , gg.Pos.Column + 1) , false));
+                    }
+                    if (accept(TokenKind.Greater))
+                        break;
+                    index = save;
+                    return false;
+                }
+            }
+        }
+        else
+            return false;
+        bool nullable = false;
+        int rank = 0;
+        while (true)
+        {
+            if (at(TokenKind.Question) && rank == 0 && !nullable)
+            {
+                next();
+                nullable = true;
+                continue;
+            }
+            if (at(TokenKind.LBracket) && peek(1).Kind == TokenKind.RBracket)
+            {
+                next();
+                next();
+                rank++;
+                continue;
+            }
+            break;
+        }
+        type = new TypeSyntax { Name = name , Args = args , Nullable = nullable , ArrayRank = rank , Pos = t.Pos };
+        return true;
+    }
+
+    // ---------- 식 ----------
+
+    /// <summary>
+    /// 호출을 포함한 식. 맨 앞이 이름(또는 멤버, 괄호 식)이고 그 뒤에 인자가 시작되면 호출입니다.
+    /// </summary>
+    /// <param name="noLambda">제어문 머리(if, while 등): <c>{</c>는 람다가 아니라 본문</param>
+    Expr fullExpr(bool noLambda)
+    {
+        var t = peek();
+        // 단항 연산자나 상수로 시작하면 호출이 아님
+        bool cast = t.Kind == TokenKind.LParen && peek(1).Kind == TokenKind.Keyword && isTypeKeyword(peek(1).Text);
+        if (!cast && t.Kind is TokenKind.Identifier or TokenKind.ColonColon or TokenKind.LParen)
+        {
+            var head = postfix(noLambda);
+            if (canCall(head) && argStart(noLambda))
+            {
+                var args = new List<Expr>();
+                while (argStart(noLambda))
+                    args.Add(conditional(noLambda));
+                return new CallExpr { Callee = head , Args = args , Pos = head.Pos };
+            }
+            return conditional(noLambda , head);
+        }
+        return conditional(noLambda);
+    }
+
+    static bool canCall(Expr head) => head is NameExpr or MemberExpr or IndexExpr or CallExpr;
+
+    // 다음 토큰이 인자의 시작인지 (연산자는 인자를 시작하지 않음: F -1 은 F - 1)
+    bool argStart(bool noLambda)
+    {
+        var t = peek();
+        return t.Kind switch {
+            TokenKind.Identifier or TokenKind.Integer or TokenKind.Real or TokenKind.String or TokenKind.Char
+                or TokenKind.LParen or TokenKind.Colon or TokenKind.ColonColon or TokenKind.Bang or TokenKind.Tilde => true,
+            TokenKind.LBracket => t.SpaceBefore,
+            TokenKind.LBrace => !noLambda,
+            TokenKind.Keyword => t.Text is "true" or "false" or "null",
+            _ => false
+        };
+    }
+
+    // 조건 연산자 ? : (인자 하나 크기의 식, 이름 뒤에 인자를 붙인 호출은 괄호 안에서만)
+    Expr conditional(bool noLambda , Expr? first = null)
+    {
+        var cond = binary(0 , noLambda , first);
+        if (at(TokenKind.Question))
+        {
+            var q = next();
+            var a = conditional(noLambda);
+            expect(TokenKind.Colon , "조건 연산자의 ':'");
+            var b = conditional(noLambda);
+            return new ConditionalExpr { Condition = cond , WhenTrue = a , WhenFalse = b , Pos = q.Pos };
+        }
+        return cond;
+    }
+
+    static int precedence(TokenKind kind) => kind switch {
+        TokenKind.QuestionQuestion => 1,
+        TokenKind.PipePipe => 2,
+        TokenKind.AmpAmp => 3,
+        TokenKind.Pipe => 4,
+        TokenKind.Caret => 5,
+        TokenKind.Amp => 6,
+        TokenKind.EqualEqual or TokenKind.BangEqual => 7,
+        TokenKind.Less or TokenKind.Greater or TokenKind.LessEqual or TokenKind.GreaterEqual => 8,
+        TokenKind.LessLess or TokenKind.GreaterGreater => 9,
+        TokenKind.Plus or TokenKind.Minus => 10,
+        TokenKind.Star or TokenKind.Slash or TokenKind.Percent => 11,
+        _ => -1
+    };
+
+    static BinaryOp binaryOp(TokenKind kind) => kind switch {
+        TokenKind.QuestionQuestion => BinaryOp.Coalesce,
+        TokenKind.PipePipe => BinaryOp.OrElse,
+        TokenKind.AmpAmp => BinaryOp.AndAlso,
+        TokenKind.Pipe => BinaryOp.Or,
+        TokenKind.Caret => BinaryOp.Xor,
+        TokenKind.Amp => BinaryOp.And,
+        TokenKind.EqualEqual => BinaryOp.Eq,
+        TokenKind.BangEqual => BinaryOp.Ne,
+        TokenKind.Less => BinaryOp.Lt,
+        TokenKind.Greater => BinaryOp.Gt,
+        TokenKind.LessEqual => BinaryOp.Le,
+        TokenKind.GreaterEqual => BinaryOp.Ge,
+        TokenKind.LessLess => BinaryOp.Shl,
+        TokenKind.GreaterGreater => BinaryOp.Shr,
+        TokenKind.Plus => BinaryOp.Add,
+        TokenKind.Minus => BinaryOp.Sub,
+        TokenKind.Star => BinaryOp.Mul,
+        TokenKind.Slash => BinaryOp.Div,
+        TokenKind.Percent => BinaryOp.Rem,
+        _ => throw new InvalidOperationException()
+    };
+
+    Expr binary(int minPrec , bool noLambda , Expr? first = null)
+    {
+        var left = first ?? unary(noLambda);
+        while (true)
+        {
+            var t = peek();
+            int prec = precedence(t.Kind);
+            if (prec < 0 || prec < minPrec)
+                return left;
+            next();
+            if (at(TokenKind.NewLine) || at(TokenKind.End))
+                throw error(t.Pos , $"'{t.Text}' 뒤에 값이 없습니다.");
+            // ?? 는 오른쪽부터 묶음
+            var right = t.Kind == TokenKind.QuestionQuestion ? binary(prec , noLambda) : binary(prec + 1 , noLambda);
+            left = new BinaryExpr { Op = binaryOp(t.Kind) , Left = left , Right = right , Pos = t.Pos };
+        }
+    }
+
+    Expr unary(bool noLambda)
+    {
+        var t = peek();
+        UnaryOp? op = t.Kind switch {
+            TokenKind.Minus => UnaryOp.Negate,
+            TokenKind.Plus => UnaryOp.Plus,
+            TokenKind.Bang => UnaryOp.Not,
+            TokenKind.Tilde => UnaryOp.Complement,
+            _ => null
+        };
+        if (op is UnaryOp u)
+        {
+            next();
+            var operand = unary(noLambda);
+            // -123 은 바로 음수 상수로 (long.MinValue 같은 상수를 쓸수 있도록)
+            if (u == UnaryOp.Negate && operand is LiteralExpr { Kind: LiteralKind.Integer or LiteralKind.Real } lit && !lit.Text.StartsWith("-"))
+                return new LiteralExpr { Kind = lit.Kind , Text = "-" + lit.Text , Suffix = lit.Suffix , Pos = t.Pos };
+            return new UnaryExpr { Op = u , Operand = operand , Pos = t.Pos };
+        }
+        // 형변환 (int)x : 괄호 안이 키워드 타입일 때만
+        if (t.Kind == TokenKind.LParen && peek(1).Kind == TokenKind.Keyword && isTypeKeyword(peek(1).Text))
+        {
+            int save = index;
+            next();
+            if (tryType(out var type) && accept(TokenKind.RParen))
+                return new CastExpr { Type = type , Operand = unary(noLambda) , Pos = t.Pos };
+            index = save;
+        }
+        return postfix(noLambda);
+    }
+
+    Expr postfix(bool noLambda)
+    {
+        var e = primary(noLambda);
+        while (true)
+        {
+            var t = peek();
+            if (t.Kind == TokenKind.Dot)
+            {
+                next();
+                e = new MemberExpr { Target = e , Name = identifier("멤버 이름") , Pos = t.Pos };
+            }
+            else if (t.Kind == TokenKind.QuestionDot)
+            {
+                next();
+                e = new MemberExpr { Target = e , Name = identifier("멤버 이름") , NullConditional = true , Pos = t.Pos };
+            }
+            else if (t.Kind == TokenKind.LBracket && !t.SpaceBefore)
+            {
+                next();
+                var idx = fullExpr(noLambda: false);
+                expect(TokenKind.RBracket , "닫는 대괄호(])");
+                e = new IndexExpr { Target = e , Index = idx , Pos = t.Pos };
+            }
+            else
+                return e;
+        }
+    }
+
+    Expr primary(bool noLambda)
+    {
+        var t = peek();
+        switch (t.Kind)
+        {
+            case TokenKind.Integer:
+                next();
+                return new LiteralExpr { Kind = LiteralKind.Integer , Text = t.Text , Suffix = t.Suffix , Pos = t.Pos };
+            case TokenKind.Real:
+                next();
+                return new LiteralExpr { Kind = LiteralKind.Real , Text = t.Text , Suffix = t.Suffix , Pos = t.Pos };
+            case TokenKind.String:
+                next();
+                return new LiteralExpr { Kind = LiteralKind.String , Text = t.Text , Pos = t.Pos };
+            case TokenKind.Char:
+                next();
+                return new LiteralExpr { Kind = LiteralKind.Char , Text = t.Text , Pos = t.Pos };
+            case TokenKind.Identifier:
+                next();
+                return new NameExpr { Name = t.Text , Pos = t.Pos };
+            case TokenKind.ColonColon:
+                next();
+                return new NameExpr { Name = identifier("이름") , Global = true , Pos = t.Pos };
+            case TokenKind.Keyword when t.Text is "true" or "false":
+                next();
+                return new LiteralExpr { Kind = LiteralKind.Bool , Text = t.Text , Pos = t.Pos };
+            case TokenKind.Keyword when t.Text == "null":
+                next();
+                return new LiteralExpr { Kind = LiteralKind.Null , Text = "null" , Pos = t.Pos };
+            case TokenKind.LParen:
+            {
+                next();
+                var inner = fullExpr(noLambda: false);
+                expect(TokenKind.RParen , "닫는 괄호())");
+                return inner;
+            }
+            case TokenKind.LBracket:
+            {
+                next();
+                var items = new List<Expr>();
+                if (!at(TokenKind.RBracket))
+                {
+                    do
+                        items.Add(fullExpr(noLambda: false));
+                    while (accept(TokenKind.Comma));
+                }
+                expect(TokenKind.RBracket , "닫는 대괄호(])");
+                return new ListExpr { Items = items , Pos = t.Pos };
+            }
+            case TokenKind.Colon:
+            {
+                next();
+                var target = postfixName();
+                return new FuncRefExpr { Target = target , Pos = t.Pos };
+            }
+            case TokenKind.LBrace:
+                if (noLambda)
+                    throw error(t.Pos , "여기서는 람다를 쓸수 없습니다. 조건 안의 람다는 괄호로 감싸세요.");
+                return lambda();
+            case TokenKind.NewLine:
+            case TokenKind.End:
+                throw error(t.Pos , "값이 필요합니다.");
+            case TokenKind.Keyword:
+                throw error(t.Pos , $"'{t.Text}'은(는) 여기에 쓸수 없습니다.");
+            default:
+                throw error(t.Pos , $"{t}은(는) 값이 아닙니다.");
+        }
+    }
+
+    // :F 의 F (이름과 멤버만)
+    Expr postfixName()
+    {
+        var t = peek();
+        Expr e;
+        if (t.Kind == TokenKind.ColonColon)
+        {
+            next();
+            e = new NameExpr { Name = identifier("함수 이름") , Global = true , Pos = t.Pos };
+        }
+        else if (t.Kind == TokenKind.Identifier)
+        {
+            next();
+            e = new NameExpr { Name = t.Text , Pos = t.Pos };
+        }
+        else
+            throw error(t.Pos , "':' 뒤에는 함수 이름이 필요합니다. (:F)");
+        while (at(TokenKind.Dot))
+        {
+            var d = next();
+            e = new MemberExpr { Target = e , Name = identifier("멤버 이름") , Pos = d.Pos };
+        }
+        return e;
+    }
+
+    Expr lambda()
+    {
+        var open = next();
+        var ps = new List<Param>();
+        // 같은 줄에서 => 를 찾으면 매개변수가 있는 람다
+        int depth = 0;
+        bool hasArrow = false;
+        for (int i = 0 ; ; i++)
+        {
+            var k = peek(i).Kind;
+            if (k is TokenKind.End or TokenKind.NewLine)
+                break;
+            if (k is TokenKind.LBrace or TokenKind.LParen or TokenKind.LBracket)
+                depth++;
+            else if (k is TokenKind.RBrace or TokenKind.RParen or TokenKind.RBracket)
+            {
+                if (depth == 0)
+                    break;
+                depth--;
+            }
+            else if (k == TokenKind.Arrow && depth == 0)
+            {
+                hasArrow = true;
+                break;
+            }
+        }
+        if (hasArrow)
+        {
+            if (!at(TokenKind.Arrow))
+            {
+                do
+                {
+                    var ppos = peek().Pos;
+                    int save = index;
+                    if (tryType(out var ptype) && at(TokenKind.Identifier))
+                        ps.Add(new Param { Type = ptype , Name = next().Text , Pos = ppos });
+                    else
+                    {
+                        index = save;
+                        ps.Add(new Param { Name = identifier("람다의 매개변수 이름") , Pos = ppos });
+                    }
+                }
+                while (accept(TokenKind.Comma));
+            }
+            expect(TokenKind.Arrow , "'=>'");
+        }
+        var body = statements(top: false);
+        var close = peek();
+        if (!accept(TokenKind.RBrace))
+            throw error(open.Pos , "람다의 닫는 중괄호(})가 없습니다.");
+        return new LambdaExpr { Params = ps , Body = new BlockStmt { Statements = body , Pos = open.Pos , End = close.Pos } , Pos = open.Pos };
+    }
+}

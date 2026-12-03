@@ -1,0 +1,411 @@
+using System.Globalization;
+using System.Text;
+
+namespace Jyuno.Syntax;
+
+/// <summary>
+/// 소스를 토큰으로 나눕니다.
+/// 줄바꿈은 문장을 나누는 <see cref="TokenKind.NewLine"/>이 되지만, 괄호(<c>( )</c>, <c>[ ]</c>) 안이거나
+/// 줄이 연산자, 쉼표, 여는 괄호로 끝나면 다음 줄에 이어진 것으로 봅니다. <c>;</c>도 문장 구분입니다.
+/// </summary>
+public sealed class Lexer
+{
+    public static readonly HashSet<string> Keywords = new() {
+        "if", "else", "while", "repeat", "for", "in", "break", "continue", "return", "throw",
+        "try", "catch", "finally", "ttl", "using", "import", "namespace", "const", "constexpr",
+        "auto", "void", "true", "false", "null",
+        "sbyte", "byte", "short", "ushort", "int", "uint", "long", "ulong",
+        "float", "double", "decimal", "char", "bool", "string", "object",
+    };
+
+    readonly string src;
+    readonly List<Token> tokens = new();
+    readonly List<Diagnostic> diagnostics;
+    readonly string? file;
+    int pos, line = 1, col = 1;
+    // ( [ { 중첩 (괄호 안의 줄바꿈은 무시, 중괄호 안은 문장 구분)
+    readonly Stack<char> nesting = new();
+
+    Lexer(string source , string? file , List<Diagnostic> diagnostics)
+    {
+        src = source;
+        this.file = file;
+        this.diagnostics = diagnostics;
+    }
+
+    public static List<Token> Tokenize(string source , string? file , List<Diagnostic> diagnostics)
+    {
+        var lexer = new Lexer(source , file , diagnostics);
+        lexer.run();
+        return lexer.tokens;
+    }
+
+    char peek(int offset = 0) => pos + offset < src.Length ? src[pos + offset] : '\0';
+    void advance()
+    {
+        if (src[pos] == '\n')
+        {
+            line++;
+            col = 1;
+        }
+        else
+            col++;
+        pos++;
+    }
+
+    void error(SourcePos at , string message) => diagnostics.Add(new Diagnostic(file , at , message));
+
+    void run()
+    {
+        bool space = true;
+        while (pos < src.Length)
+        {
+            char c = peek();
+            if (c == '\n')
+            {
+                advance();
+                newline();
+                space = true;
+                continue;
+            }
+            if (c == ' ' || c == '\t' || c == '\r' || c == '﻿')
+            {
+                advance();
+                space = true;
+                continue;
+            }
+            if (c == '/' && peek(1) == '/')
+            {
+                while (pos < src.Length && peek() != '\n')
+                    advance();
+                continue;
+            }
+            if (c == '/' && peek(1) == '*')
+            {
+                var start = new SourcePos(line , col);
+                advance(); advance();
+                while (pos < src.Length && !(peek() == '*' && peek(1) == '/'))
+                    advance();
+                if (pos >= src.Length)
+                    error(start , "주석(/*)이 닫히지 않았습니다.");
+                else
+                {
+                    advance(); advance();
+                }
+                space = true;
+                continue;
+            }
+            var at = new SourcePos(line , col);
+            if (c == ';')
+            {
+                advance();
+                add(TokenKind.NewLine , ";" , at , space);
+                space = true;
+                continue;
+            }
+            if (char.IsDigit(c))
+                number(at , space);
+            else if (c == '"')
+                str(at , space);
+            else if (c == '\'')
+                chr(at , space);
+            else if (char.IsLetter(c) || c == '_')
+            {
+                int start = pos;
+                while (pos < src.Length && (char.IsLetterOrDigit(peek()) || peek() == '_'))
+                    advance();
+                string word = src.Substring(start , pos - start);
+                add(Keywords.Contains(word) ? TokenKind.Keyword : TokenKind.Identifier , word , at , space);
+            }
+            else
+                symbol(at , space);
+            space = false;
+        }
+        newline();
+        tokens.Add(new Token(TokenKind.End , "" , new SourcePos(line , col) , true));
+    }
+
+    void add(TokenKind kind , string text , SourcePos at , bool space , string suffix = "")
+    {
+        tokens.Add(new Token(kind , text , at , space) { Suffix = suffix });
+        switch (kind)
+        {
+            case TokenKind.LParen: nesting.Push('('); break;
+            case TokenKind.LBracket: nesting.Push('['); break;
+            case TokenKind.LBrace: nesting.Push('{'); break;
+            case TokenKind.RParen:
+            case TokenKind.RBracket:
+            case TokenKind.RBrace:
+                if (nesting.Count > 0)
+                    nesting.Pop();
+                break;
+        }
+    }
+
+    void newline()
+    {
+        // 괄호 안이면 무시
+        if (nesting.Count > 0 && nesting.Peek() != '{')
+            return;
+        if (tokens.Count == 0)
+            return;
+        var last = tokens[^1];
+        if (last.Kind == TokenKind.NewLine || continues(last.Kind))
+            return;
+        tokens.Add(new Token(TokenKind.NewLine , "\n" , new SourcePos(line - 1 , 0) , true));
+    }
+
+    // 줄이 이 토큰으로 끝나면 다음 줄에 이어짐
+    static bool continues(TokenKind kind) => kind switch {
+        TokenKind.Comma or TokenKind.Dot or TokenKind.QuestionDot or TokenKind.ColonColon or TokenKind.Arrow
+        or TokenKind.Plus or TokenKind.Minus or TokenKind.Star or TokenKind.Slash or TokenKind.Percent
+        or TokenKind.Amp or TokenKind.Pipe or TokenKind.Caret or TokenKind.Tilde or TokenKind.Bang
+        or TokenKind.Less or TokenKind.Greater or TokenKind.LessEqual or TokenKind.GreaterEqual
+        or TokenKind.EqualEqual or TokenKind.BangEqual or TokenKind.AmpAmp or TokenKind.PipePipe
+        or TokenKind.QuestionQuestion or TokenKind.LessLess or TokenKind.GreaterGreater or TokenKind.Question or TokenKind.Colon
+        or TokenKind.Assign or TokenKind.PlusAssign or TokenKind.MinusAssign or TokenKind.StarAssign
+        or TokenKind.SlashAssign or TokenKind.PercentAssign or TokenKind.AmpAssign or TokenKind.PipeAssign
+        or TokenKind.CaretAssign or TokenKind.LessLessAssign or TokenKind.GreaterGreaterAssign
+        or TokenKind.QuestionQuestionAssign or TokenKind.LParen or TokenKind.LBracket => true,
+        _ => false
+    };
+
+    void number(SourcePos at , bool space)
+    {
+        int start = pos;
+        bool real = false;
+        if (peek() == '0' && (peek(1) == 'x' || peek(1) == 'X' || peek(1) == 'b' || peek(1) == 'B'))
+        {
+            bool hex = peek(1) is 'x' or 'X';
+            advance(); advance();
+            int digits = pos;
+            while (pos < src.Length && (hex ? Uri.IsHexDigit(peek()) : peek() is '0' or '1' || peek() == '_'))
+                advance();
+            string body = src.Substring(digits , pos - digits).Replace("_" , "");
+            string suffix = intSuffix();
+            if (body.Length == 0)
+            {
+                error(at , "숫자가 없습니다.");
+                body = "0";
+            }
+            ulong value = 0;
+            bool overflow = false;
+            foreach (char d in body)
+            {
+                ulong digit = (ulong)Convert.ToInt32(d.ToString() , 16);
+                ulong next = unchecked(value * (hex ? 16UL : 2UL) + digit);
+                if ((hex && value > ulong.MaxValue / 16) || (!hex && value > ulong.MaxValue / 2))
+                    overflow = true;
+                value = next;
+            }
+            if (overflow)
+                error(at , $"정수 상수 '{src.Substring(start , pos - start)}'가 너무 큽니다.");
+            add(TokenKind.Integer , value.ToString(CultureInfo.InvariantCulture) , at , space , suffix);
+            return;
+        }
+        while (pos < src.Length && (char.IsDigit(peek()) || peek() == '_'))
+            advance();
+        if (peek() == '.' && char.IsDigit(peek(1)))
+        {
+            real = true;
+            advance();
+            while (pos < src.Length && (char.IsDigit(peek()) || peek() == '_'))
+                advance();
+        }
+        if ((peek() == 'e' || peek() == 'E') && (char.IsDigit(peek(1)) || ((peek(1) == '+' || peek(1) == '-') && char.IsDigit(peek(2)))))
+        {
+            real = true;
+            advance();
+            if (peek() == '+' || peek() == '-')
+                advance();
+            while (pos < src.Length && char.IsDigit(peek()))
+                advance();
+        }
+        string text = src.Substring(start , pos - start).Replace("_" , "");
+        string suf;
+        if (peek() is 'f' or 'F' or 'd' or 'D' or 'm' or 'M')
+        {
+            suf = char.ToLowerInvariant(peek()).ToString();
+            advance();
+            real = true;
+        }
+        else
+        {
+            suf = intSuffix();
+            if (real && suf.Length > 0)
+                error(at , $"실수에는 '{suf}' 접미사를 붙일수 없습니다.");
+        }
+        if (char.IsLetterOrDigit(peek()) || peek() == '_')
+        {
+            int bad = pos;
+            while (pos < src.Length && (char.IsLetterOrDigit(peek()) || peek() == '_'))
+                advance();
+            error(at , $"숫자 뒤에 알수 없는 글자 '{src.Substring(bad , pos - bad)}'가 있습니다.");
+        }
+        add(real ? TokenKind.Real : TokenKind.Integer , text , at , space , suf);
+    }
+
+    string intSuffix()
+    {
+        string s = "";
+        if (peek() is 'u' or 'U')
+        {
+            advance();
+            s = "u";
+            if (peek() is 'l' or 'L')
+            {
+                advance();
+                s = "ul";
+            }
+        }
+        else if (peek() is 'l' or 'L')
+        {
+            advance();
+            s = "l";
+            if (peek() is 'u' or 'U')
+            {
+                advance();
+                s = "ul";
+            }
+        }
+        return s;
+    }
+
+    char escape(SourcePos at)
+    {
+        // 역슬래시는 이미 지남
+        if (pos >= src.Length)
+            return '\\';
+        char e = peek();
+        advance();
+        switch (e)
+        {
+            case 'n': return '\n';
+            case 't': return '\t';
+            case 'r': return '\r';
+            case '0': return '\0';
+            case 'u':
+                if (pos + 4 <= src.Length && ushort.TryParse(src.Substring(pos , 4) , NumberStyles.HexNumber , CultureInfo.InvariantCulture , out ushort code))
+                {
+                    for (int i = 0 ; i < 4 ; i++)
+                        advance();
+                    return (char)code;
+                }
+                error(at , "\\u 뒤에는 16진수 4자리가 필요합니다.");
+                return 'u';
+            default: return e; // \\, \", \' 등은 그 글자
+        }
+    }
+
+    void str(SourcePos at , bool space)
+    {
+        advance();
+        var sb = new StringBuilder();
+        while (true)
+        {
+            if (pos >= src.Length || peek() == '\n')
+            {
+                error(at , "문자열이 닫히지 않았습니다.");
+                break;
+            }
+            char c = peek();
+            advance();
+            if (c == '"')
+                break;
+            if (c == '\\')
+                sb.Append(escape(at));
+            else
+                sb.Append(c);
+        }
+        add(TokenKind.String , sb.ToString() , at , space);
+    }
+
+    void chr(SourcePos at , bool space)
+    {
+        advance();
+        var sb = new StringBuilder();
+        while (true)
+        {
+            if (pos >= src.Length || peek() == '\n')
+            {
+                error(at , "문자 상수가 닫히지 않았습니다.");
+                break;
+            }
+            char c = peek();
+            advance();
+            if (c == '\'')
+                break;
+            sb.Append(c == '\\' ? escape(at) : c);
+        }
+        if (sb.Length != 1)
+            error(at , "문자 상수('a')에는 글자가 하나만 있어야 합니다. 문자열은 큰따옴표(\"...\")로 씁니다.");
+        add(TokenKind.Char , sb.Length > 0 ? sb.ToString(0 , 1) : "\0" , at , space);
+    }
+
+    void symbol(SourcePos at , bool space)
+    {
+        char c = peek();
+        char n = peek(1);
+        char n2 = peek(2);
+        (TokenKind kind, int len) = c switch {
+            '(' => (TokenKind.LParen, 1),
+            ')' => (TokenKind.RParen, 1),
+            '[' => (TokenKind.LBracket, 1),
+            ']' => (TokenKind.RBracket, 1),
+            '{' => (TokenKind.LBrace, 1),
+            '}' => (TokenKind.RBrace, 1),
+            ',' => (TokenKind.Comma, 1),
+            '.' => (TokenKind.Dot, 1),
+            ':' when n == ':' && n2 == ':' => (TokenKind.Colon, 1), // ::: 는 : 와 :: (전역 이름의 함수 값)
+            ':' when n == ':' => (TokenKind.ColonColon, 2),
+            ':' => (TokenKind.Colon, 1),
+            '?' when n == '?' && n2 == '=' => (TokenKind.QuestionQuestionAssign, 3),
+            '?' when n == '?' => (TokenKind.QuestionQuestion, 2),
+            '?' when n == '.' && !char.IsDigit(n2) => (TokenKind.QuestionDot, 2),
+            '?' => (TokenKind.Question, 1),
+            '=' when n == '>' => (TokenKind.Arrow, 2),
+            '=' when n == '=' => (TokenKind.EqualEqual, 2),
+            '=' => (TokenKind.Assign, 1),
+            '+' when n == '=' => (TokenKind.PlusAssign, 2),
+            '+' => (TokenKind.Plus, 1),
+            '-' when n == '=' => (TokenKind.MinusAssign, 2),
+            '-' => (TokenKind.Minus, 1),
+            '*' when n == '=' => (TokenKind.StarAssign, 2),
+            '*' => (TokenKind.Star, 1),
+            '/' when n == '=' => (TokenKind.SlashAssign, 2),
+            '/' => (TokenKind.Slash, 1),
+            '%' when n == '=' => (TokenKind.PercentAssign, 2),
+            '%' => (TokenKind.Percent, 1),
+            '&' when n == '&' => (TokenKind.AmpAmp, 2),
+            '&' when n == '=' => (TokenKind.AmpAssign, 2),
+            '&' => (TokenKind.Amp, 1),
+            '|' when n == '|' => (TokenKind.PipePipe, 2),
+            '|' when n == '=' => (TokenKind.PipeAssign, 2),
+            '|' => (TokenKind.Pipe, 1),
+            '^' when n == '=' => (TokenKind.CaretAssign, 2),
+            '^' => (TokenKind.Caret, 1),
+            '~' => (TokenKind.Tilde, 1),
+            '!' when n == '=' => (TokenKind.BangEqual, 2),
+            '!' => (TokenKind.Bang, 1),
+            '<' when n == '<' && n2 == '=' => (TokenKind.LessLessAssign, 3),
+            '<' when n == '<' => (TokenKind.LessLess, 2),
+            '<' when n == '=' => (TokenKind.LessEqual, 2),
+            '<' => (TokenKind.Less, 1),
+            '>' when n == '>' && n2 == '=' => (TokenKind.GreaterGreaterAssign, 3),
+            '>' when n == '>' => (TokenKind.GreaterGreater, 2),
+            '>' when n == '=' => (TokenKind.GreaterEqual, 2),
+            '>' => (TokenKind.Greater, 1),
+            _ => (TokenKind.End, 0)
+        };
+        if (len == 0)
+        {
+            error(at , $"알수 없는 글자 '{c}'입니다.");
+            advance();
+            return;
+        }
+        string text = src.Substring(pos , len);
+        for (int i = 0 ; i < len ; i++)
+            advance();
+        add(kind , text , at , space);
+    }
+}

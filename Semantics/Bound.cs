@@ -1,0 +1,218 @@
+using System.Reflection;
+using Jyuno.Syntax;
+
+namespace Jyuno.Semantics;
+
+// 이름과 타입이 정해진 트리 (검사기가 만들고, 마무리 단계가 타입을 확정한 뒤 두 실행 엔진이 그대로 씀)
+
+public abstract class BExpr
+{
+    public JType Type = null!;
+    public SourcePos Pos;
+    /// <summary>마무리 단계가 정한 .NET 타입</summary>
+    public Type Clr = null!;
+    /// <summary>마무리 단계를 이미 거침 (같은 노드가 두 곳에 있을 때)</summary>
+    public bool Done;
+}
+
+public sealed class BLiteral : BExpr
+{
+    /// <summary>검사 중: 정수는 BigInteger, 실수는 원문 문자열, 그 외는 값. 마무리 뒤: Clr 타입의 값</summary>
+    public object? Value;
+    public LiteralKind Kind;
+    public string? Suffix;
+}
+
+/// <summary>기본값 (<c>int x</c>처럼 값 없이 선언한 변수)</summary>
+public sealed class BDefault : BExpr { }
+
+public sealed class BVar : BExpr
+{
+    public VariableSymbol Symbol = null!;
+}
+
+public sealed class BProperty : BExpr
+{
+    public PropertySymbol Symbol = null!;
+}
+
+public sealed class BUnary : BExpr
+{
+    public UnaryOp Op;
+    public BExpr Operand = null!;
+}
+
+public sealed class BBinary : BExpr
+{
+    public BinaryOp Op;
+    public BExpr Left = null!, Right = null!;
+    /// <summary>마무리 뒤: 연산하는 타입 (두 피연산자를 이 타입으로 바꿈, 비교는 결과가 bool)</summary>
+    public Type OpType = null!;
+    /// <summary>null 가능 값의 연산 (하나라도 null이면 null, 비교는 false)</summary>
+    public bool Lifted;
+    /// <summary>문자열 이어붙이기</summary>
+    public bool Concat;
+}
+
+public sealed class BConditional : BExpr
+{
+    public BExpr Condition = null!, WhenTrue = null!, WhenFalse = null!;
+}
+
+public enum ConvKind { Identity, Numeric, Box, Unbox, Wrap, Unwrap, Reference, LiftedNumeric, ToInt32Checked }
+
+public sealed class BConvert : BExpr
+{
+    public BExpr Operand = null!;
+    public bool Explicit;
+    public ConvKind Kind;
+}
+
+public enum CallKind { Script, Library, Delegate }
+
+public sealed class BCall : BExpr
+{
+    public CallKind Kind;
+    public FunctionInstance? Function;
+    public LibraryFunctionSymbol? Library;
+    public LibraryOverload? Overload;
+    /// <summary>라이브러리 함수: 고른 오버로드 (제네릭이면 마무리 단계에서 타입을 채움)</summary>
+    public MethodInfo? Method;
+    /// <summary>제네릭 메서드의 타입 인자</summary>
+    public JType[]? TypeArgs;
+    public BExpr? Target;
+    public List<BExpr> Args = new();
+    /// <summary>constexpr 함수를 상수 인자로 부름 (마무리 뒤 미리 계산)</summary>
+    public bool FoldRequired;
+}
+
+/// <summary>함수 값 <c>:F</c></summary>
+public sealed class BFuncValue : BExpr
+{
+    public FunctionInstance? Function;
+    public MethodInfo? Method;
+    public LibraryFunctionSymbol? Library;
+    public LibraryOverload? Overload;
+    public JType[]? TypeArgs;
+}
+
+public sealed class BLambda : BExpr
+{
+    public BodyInfo Body = null!;
+    public List<VariableSymbol> Params = new();
+    public JType Return = null!;
+    public BBlock Block = null!;
+}
+
+public sealed class BMember : BExpr
+{
+    public BExpr Target = null!;
+    public string Name = "";
+    public bool NullConditional;
+    /// <summary>마무리 뒤: 읽을 프로퍼티</summary>
+    public PropertyInfo? Property;
+}
+
+public sealed class BIndex : BExpr
+{
+    public BExpr Target = null!, Index = null!;
+}
+
+public sealed class BList : BExpr
+{
+    public JType Element = null!;
+    public List<BExpr> Items = new();
+}
+
+/// <summary>오류 처리 중 다시 계산하지 않도록 둔 자리 (오류가 난 식)</summary>
+public sealed class BError : BExpr { }
+
+// ---------- 문장 ----------
+public abstract class BStmt
+{
+    public int Line;
+}
+
+public sealed class BBlock : BStmt
+{
+    public List<BStmt> Statements = new();
+    /// <summary>이 블록에 선언된 변수 (for 변수, catch 변수 등 블록마다 새로 만드는 변수)</summary>
+    public List<VariableSymbol> Locals = new();
+}
+
+public sealed class BExprStmt : BStmt
+{
+    public BExpr Expr = null!;
+}
+
+public sealed class BAssign : BStmt
+{
+    public BExpr Target = null!;
+    public BExpr Value = null!;
+}
+
+public sealed class BIf : BStmt
+{
+    public BExpr Condition = null!;
+    public BBlock Then = null!;
+    public BStmt? Else;
+}
+
+public sealed class BWhile : BStmt
+{
+    public BExpr Condition = null!;
+    public BBlock Body = null!;
+}
+
+public sealed class BRepeat : BStmt
+{
+    public BExpr Count = null!;
+    public BBlock Body = null!;
+}
+
+public enum ForKind { List, Array, String }
+
+public sealed class BFor : BStmt
+{
+    public VariableSymbol Variable = null!;
+    public BExpr Source = null!;
+    public ForKind Kind;
+    public BBlock Body = null!;
+}
+
+public sealed class BBreak : BStmt { }
+public sealed class BContinue : BStmt { }
+
+public sealed class BReturn : BStmt
+{
+    public BExpr? Value;
+}
+
+public sealed class BThrow : BStmt
+{
+    public BExpr? Value;
+    /// <summary>값 없는 throw: Value(catch 변수)의 오류를 그대로 다시 던짐</summary>
+    public bool Rethrow;
+}
+
+public sealed class BTry : BStmt
+{
+    public BBlock Body = null!;
+    public VariableSymbol? CatchVariable;
+    public BBlock? Catch;
+    public BBlock? Finally;
+}
+
+public sealed class BTtl : BStmt
+{
+    public BExpr Seconds = null!;
+    public BBlock Body = null!;
+}
+
+public sealed class BImport : BStmt
+{
+    /// <summary>컴파일할 때 불러온 파일 (경로가 상수일 때)</summary>
+    public UnitInfo? Unit;
+    /// <summary>실행할 때 계산하는 경로 (경로에 변수를 쓴 경우)</summary>
+    public BExpr? Path;
+}
