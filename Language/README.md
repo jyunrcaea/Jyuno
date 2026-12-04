@@ -268,8 +268,10 @@ Game.Items.Spawn "shield"
 | `Jyuno.Console` | `Write`, `WriteLine`, `ReadLine` | `JyunoLibrary.Console` |
 | `Jyuno.Math` | `Abs`, `Max`, `Min`, `Sign`, `Clamp`, `Sqrt`, `Pow`, 삼각함수, `Log`, `Exp`, `Floor`, `Ceiling`, `Round`, `Truncate`, `PI`, `E`, `Tau` | `JyunoLibrary.Math` |
 | `Jyuno.Random` | `Next`, `NextDouble`, `Secure` | `JyunoLibrary.Random` |
+| `Jyuno` | `Wait` (밀리초) | `JyunoLibrary.Time` |
 
 - 길이는 `s.Length`, `array.Length`, `list.Count`로 읽습니다.
+- `Wait 500`은 0.5초 동안 기다립니다. 실행이 취소되거나 바깥 `ttl`의 시간이 되면 끝까지 기다리지 않고 바로 깨어납니다. 음수는 오류입니다.
 - `Array.Sort`와 `List.Sort`는 안정 정렬이고, 문자열은 서수 비교입니다. 비교 함수 `{ a, b => a < b }`를 넘길 수 있습니다.
 
 ## 10. 아직 없는 것
