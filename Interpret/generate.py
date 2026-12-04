@@ -195,6 +195,30 @@ for n in range(0, MAX + 1):
         w("}")
         w("")
 
+# 실행 문맥을 받는 라이브러리 함수의 함수 값 (부를 때 지금 스레드의 문맥을 넘김)
+for n in range(0, MAX):
+    for kind in ["F", "A"]:
+        if kind == "F":
+            gen = f"<{targs(n, 'R')}>"
+            rtype = "R"
+            inner = f"Func<{', '.join(['ExecContext'] + [f'T{i}' for i in range(1, n + 1)] + ['R'])}>"
+            outer = f"Func<{targs(n, 'R')}>"
+        else:
+            gen = f"<{targs(n)}>" if n > 0 else ""
+            rtype = "void"
+            inner = f"Action<{', '.join(['ExecContext'] + [f'T{i}' for i in range(1, n + 1)])}>"
+            outer = f"Action<{targs(n)}>" if n > 0 else "Action"
+        name = f"ContextBound{kind}{n}"
+        params = ", ".join(f"T{i} a{i}" for i in range(1, n + 1))
+        args = ", ".join(["ExecContext.Of(Program)"] + [f"a{i}" for i in range(1, n + 1)])
+        w(f"sealed class {name}{gen} : ContextBound")
+        w("{")
+        w(f"    {inner} target;")
+        w(f"    public {rtype} Invoke({params}) => target({args});")
+        w(f"    public override Delegate Make(Delegate target) {{ this.target = ({inner})target; return new {outer}(Invoke); }}")
+        w("}")
+        w("")
+
 w("static partial class Arity")
 w("{")
 w("    public static readonly Type[] InvokeFunc = {")
@@ -208,6 +232,12 @@ w("        " + ", ".join(f"typeof(ThunkF{n}<{',' * n}>)" for n in range(0, MAX +
 w("    };")
 w("    public static readonly Type[] ThunkAction = {")
 w("        typeof(ThunkA0), " + ", ".join(f"typeof(ThunkA{n}<{',' * (n - 1)}>)" for n in range(1, MAX + 1)))
+w("    };")
+w("    public static readonly Type[] ContextFunc = {")
+w("        " + ", ".join(f"typeof(ContextBoundF{n}<{',' * n}>)" for n in range(0, MAX)))
+w("    };")
+w("    public static readonly Type[] ContextAction = {")
+w("        typeof(ContextBoundA0), " + ", ".join(f"typeof(ContextBoundA{n}<{',' * (n - 1)}>)" for n in range(1, MAX)))
 w("    };")
 w("}")
 

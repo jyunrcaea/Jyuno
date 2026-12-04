@@ -41,11 +41,20 @@ static class LibraryLoader
     static bool validName(string s) => s.Length > 0 && (char.IsLetter(s[0]) || s[0] == '_') && s.All(c => char.IsLetterOrDigit(c) || c == '_');
 
     /// <summary>정적 클래스의 public static 메서드, 상수, 프로퍼티를 넣음</summary>
-    public static void AddType(NamespaceSymbol root , Type type , bool host)
+    /// <param name="extensions">멤버 호출: 값의 타입 → 그 값에 부를 함수가 있는 네임스페이스</param>
+    public static void AddType(NamespaceSymbol root , Type type , bool host , Dictionary<Type , List<string>> extensions)
     {
         var attr = type.GetCustomAttribute<JyunoNamespaceAttribute>();
         string nsName = attr?.Name ?? type.Name;
         var ns = GetNamespace(root , nsName.Split('.'));
+        foreach (var ext in type.GetCustomAttributes<JyunoExtendsAttribute>())
+        {
+            var key = ExtensionKey(ext.Type);
+            if (!extensions.TryGetValue(key , out var list))
+                extensions[key] = list = new();
+            if (!list.Contains(ns.FullName))
+                list.Add(ns.FullName);
+        }
         bool pureClass = type.GetCustomAttribute<PureAttribute>() is not null;
         foreach (var m in type.GetMethods(BindingFlags.Public | BindingFlags.Static))
         {
@@ -88,6 +97,16 @@ static class LibraryLoader
                 prop.Setter = set.CreateDelegate(typeof(Action<>).MakeGenericType(p.PropertyType));
             put(ns , p.Name , prop);
         }
+    }
+
+    /// <summary>멤버 호출을 찾는 타입 (리스트는 List&lt;&gt;, 배열은 Array)</summary>
+    public static Type ExtensionKey(Type t)
+    {
+        if (t.IsArray)
+            return typeof(Array);
+        if (t.IsGenericType)
+            return t.GetGenericTypeDefinition();
+        return t;
     }
 
     static bool supported(MethodInfo m)

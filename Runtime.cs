@@ -40,8 +40,11 @@ public sealed class JyunoLibrary
     public static JyunoLibrary Random { get; } = new("Random" , typeof(RandomLibrary));
     /// <summary>Jyuno.Wait (밀리초 동안 기다림. 취소와 ttl의 시간이 되면 바로 깨어남)</summary>
     public static JyunoLibrary Time { get; } = new("Time" , typeof(TimeLibrary));
-    /// <summary>Jyuno.Thread (실험)</summary>
-    public static JyunoLibrary Thread { get; } = new("Thread" , typeof(ThreadLibrary));
+    /// <summary>
+    /// 스레드: <c>Jyuno.Thread { }</c>와 <c>Jyuno.Threading</c> (t.Run, t.Pause, t.Resume, t.Stop, t.Join, t.State).
+    /// 스크립트가 OS 스레드를 만들므로 <see cref="Default"/>에 없습니다. 메인 스레드에서만 API를 부를수 있는 호스트는 넣지 마세요.
+    /// </summary>
+    public static JyunoLibrary Thread { get; } = new("Thread" , typeof(ThreadLibrary) , typeof(ThreadingLibrary));
     /// <summary>Console, Math, Random, Time</summary>
     public static JyunoLibrary Default { get; } = new("Default" , typeof(ConsoleLibrary) , typeof(MathLibrary) , typeof(RandomLibrary) , typeof(TimeLibrary));
 
@@ -56,11 +59,13 @@ public sealed class JyunoLibrary
 public sealed class Runtime
 {
     internal readonly NamespaceSymbol Root = new() { Name = "" };
+    /// <summary>멤버 호출(<c>x.F</c>): 값의 타입 → 함수를 찾을 네임스페이스 (<see cref="JyunoExtendsAttribute"/>)</summary>
+    internal readonly Dictionary<Type , List<string>> Extensions = new();
 
     public Runtime()
     {
         foreach (var t in JyunoLibrary.Essentials)
-            LibraryLoader.AddType(Root , t , host: false);
+            LibraryLoader.AddType(Root , t , host: false , Extensions);
     }
 
     /// <summary>Console.Write가 쓰는 곳 (기본값 <see cref="System.Console.Out"/>)</summary>
@@ -69,6 +74,8 @@ public sealed class Runtime
     public TextReader In { get; set; } = System.Console.In;
     /// <summary>함수 호출 깊이의 상한 (넘으면 <see cref="JyunoLimitException"/>)</summary>
     public int CallDepthLimit { get; set; } = 1000;
+    /// <summary>스크립트가 한번에 실행할수 있는 스레드 수 (<see cref="JyunoLibrary.Thread"/>, 넘으면 <see cref="JyunoLimitException"/>)</summary>
+    public int MaxThreads { get; set; } = 16;
     /// <summary>import를 어디까지 허용할지 (기본값 <see cref="ImportPolicy.Disabled"/>)</summary>
     public ImportPolicy Import { get; set; } = ImportPolicy.Disabled;
     /// <summary>문자열로 넘긴 코드의 import가 상대 경로를 찾는 기준 디렉토리 (null이면 현재 디렉토리)</summary>
@@ -83,7 +90,7 @@ public sealed class Runtime
     {
         foreach (var lib in libraries)
             foreach (var t in lib.Types)
-                LibraryLoader.AddType(Root , t , host: false);
+                LibraryLoader.AddType(Root , t , host: false , Extensions);
         return this;
     }
 
@@ -93,7 +100,7 @@ public sealed class Runtime
     /// </summary>
     public Runtime AddType(Type staticClass)
     {
-        LibraryLoader.AddType(Root , staticClass , host: true);
+        LibraryLoader.AddType(Root , staticClass , host: true , Extensions);
         return this;
     }
 
@@ -177,18 +184,31 @@ public sealed class Script
         ctx.Begin(token);
         foreach (var g in program.Globals)
             g.Cell?.Reset();
+        return Finish(ctx , () => Execute(program , ctx , () => {
+            ctx.Executed.Add(unit);
+            return program.Backend.RunUnit(unit);
+        }));
+    }
+
+    /// <summary>
+    /// 메인이 끝나면 남은 스레드는 중지 (yield 밖을 실행중이면 yield에 오거나 끝날 때까지 기다림).
+    /// 메인이 오류 없이 끝났는데 Join하지 않은 스레드가 오류로 끝났으면 그 오류를 던짐 (메인의 오류가 먼저)
+    /// </summary>
+    internal static object? Finish(ExecContext ctx , Func<object?> main)
+    {
+        object? result;
         try
         {
-            return Execute(program , ctx , () => {
-                ctx.Executed.Add(unit);
-                return program.Backend.RunUnit(unit);
-            });
+            result = main();
         }
-        finally
+        catch
         {
-            // 메인이 끝나면 남은 스레드는 중지 (yield 밖을 실행중이면 yield에 오거나 끝날 때까지 기다림)
             ctx.FinishThreads();
+            throw;
         }
+        if (ctx.FinishThreads() is Exception failure)
+            Errors.Throw(failure);
+        return result;
     }
 
     internal static object? Execute(ScriptProgram program , ExecContext ctx , Func<object?> run)
@@ -278,9 +298,9 @@ public sealed class ReplSession
         count++;
         var ctx = program.Context;
         ctx.Begin(token , fresh: false);
-        return Script.Execute(program , ctx , () => {
+        return Script.Finish(ctx , () => Script.Execute(program , ctx , () => {
             ctx.Executed.Add(unit);
             return program.Backend.RunUnit(unit);
-        });
+        }));
     }
 }

@@ -32,12 +32,98 @@ sealed partial class Checker
                 var callee = rawValue(sym , call.Callee , c);
                 return invokeDelegate(callee , call.Args , c , call.Pos);
             }
+            case null when call.Callee is MemberExpr { NullConditional: false } m:
+            {
+                // 멤버 호출: x.F a b는 값의 타입에 묶인 네임스페이스의 F x a b
+                var target = bindExpr(m.Target , c);
+                if (extension(target , m.Name) is LibraryFunctionSymbol ext)
+                    return callLibrary(ext , withReceiver(target , call.Args) , c , call.Pos , expected);
+                var callee = bindMember(target , m.Name , false , c , m.Pos);
+                return invokeDelegate(callee , call.Args , c , call.Pos);
+            }
             default:
             {
                 var callee = bindExpr(call.Callee , c);
                 return invokeDelegate(callee , call.Args , c , call.Pos);
             }
         }
+    }
+
+    // ---------- 멤버 호출 (x.F) ----------
+
+    static IReadOnlyList<Expr> withReceiver(BExpr receiver , IReadOnlyList<Expr> args)
+    {
+        var list = new List<Expr>(args.Count + 1) { new PreboundExpr { Bound = receiver , Pos = receiver.Pos } };
+        list.AddRange(args);
+        return list;
+    }
+
+    /// <summary>
+    /// 값의 타입에 묶인 네임스페이스(<see cref="Library.JyunoExtendsAttribute"/>)에서 첫 매개변수로 이 값을 받는 함수 <paramref name="name"/>.
+    /// 여러 네임스페이스에 있으면 오버로드를 합침 (먼저 넣은 라이브러리가 앞). 없으면 null
+    /// </summary>
+    LibraryFunctionSymbol? extension(BExpr receiver , string name)
+    {
+        var t = receiver.Type.Find();
+        if (receiver is BError || t is TypeVar or NullableType or FuncType || Unifier.IsVoid(t))
+            return null;
+        var extensions = program.Runtime.Extensions;
+        if (extensions.Count == 0)
+            return null;
+        LibraryFunctionSymbol? result = null;
+        foreach (var key in extensionKeys(t))
+        {
+            if (!extensions.TryGetValue(key , out var namespaces))
+                continue;
+            foreach (var nsName in namespaces)
+            {
+                if (findNamespace(nsName)?.Members.TryGetValue(name , out var sym) != true || sym is not LibraryFunctionSymbol lf)
+                    continue;
+                foreach (var o in lf.Overloads)
+                {
+                    if (o.Variadic || o.Parameters.Length == 0 || match(o.Parameters[0].ParameterType , t , new()) < 0)
+                        continue;
+                    result ??= new LibraryFunctionSymbol { Name = lf.Name , FullName = lf.FullName };
+                    result.Overloads.Add(o);
+                }
+            }
+        }
+        return result;
+    }
+
+    // 값의 타입과 그 부모 타입 (호스트의 .NET 클래스)
+    static IEnumerable<Type> extensionKeys(JType t)
+    {
+        switch (t)
+        {
+            case ListType:
+                yield return typeof(List<>);
+                break;
+            case ArrayType:
+                yield return typeof(Array);
+                break;
+            case ClrType ct:
+                for (var x = ct.Type ; x is not null && x != typeof(object) ; x = x.BaseType)
+                    yield return Library.LibraryLoader.ExtensionKey(x);
+                foreach (var i in ct.Type.GetInterfaces())
+                    yield return Library.LibraryLoader.ExtensionKey(i);
+                break;
+            default:
+                yield return t.Clr;
+                break;
+        }
+    }
+
+    NamespaceSymbol? findNamespace(string fullName)
+    {
+        NamespaceSymbol? ns = program.Root;
+        foreach (var part in fullName.Split('.'))
+        {
+            ns = ns.Members.TryGetValue(part , out var s) ? s as NamespaceSymbol : null;
+            if (ns is null)
+                return null;
+        }
+        return ns;
     }
 
     // 변수의 값 그대로 (함수가 담겨 있어도 호출하지 않음)
@@ -502,4 +588,10 @@ sealed partial class Checker
         node.Type = new FuncType(types , ret);
         return node;
     }
+}
+
+/// <summary>이미 검사한 식 (멤버 호출의 받는 값을 인자 자리에 넣을 때)</summary>
+sealed class PreboundExpr : Expr
+{
+    public required BExpr Bound { get; init; }
 }

@@ -94,7 +94,7 @@ sealed partial class Checker
                 {
                     target = bindExpr(l.Target , c);
                     var tt = target.Type.Find();
-                    if (tt is TypeVar || tt is NullableType || Unifier.IsValueType(tt))
+                    if (tt is TypeVar || Unifier.IsValueType(Unifier.Underlying(tt)))
                         error(c , l.Target.Pos , $"lock의 대상은 참조 타입(리스트, 배열, 문자열, object 등)이어야 합니다. ('{tt.Show()}')");
                 }
                 return new BLock { Target = target , Body = bindBlock(l.Body , c) };

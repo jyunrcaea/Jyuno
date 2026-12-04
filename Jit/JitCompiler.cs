@@ -2,6 +2,7 @@ using System.Linq.Expressions;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using Jyuno.Execution;
+using Jyuno.Interpret;
 using Jyuno.Semantics;
 using Jyuno.Syntax;
 using E = System.Linq.Expressions.Expression;
@@ -15,8 +16,6 @@ namespace Jyuno.Jit;
 sealed class JitCompiler : Backend
 {
     readonly ScriptProgram program;
-    readonly ExecContext ctx;
-    readonly E ctxE;
     readonly Dictionary<FunctionInstance , object> boxes = new();
     readonly Dictionary<UnitInfo , Func<object?>> units = new();
     readonly Dictionary<MethodInfo , Delegate> methods = new();
@@ -24,8 +23,6 @@ sealed class JitCompiler : Backend
     public JitCompiler(ScriptProgram program , ExecContext ctx)
     {
         this.program = program;
-        this.ctx = ctx;
-        ctxE = E.Constant(ctx);
     }
 
     // ================= 실행 =================
@@ -41,19 +38,29 @@ sealed class JitCompiler : Backend
                 units[unit] = run;
             }
         }
-        ctx.Unit = unit;
+        ExecContext.Of(program).Unit = unit;
         return run();
     }
 
+    /// <summary>import: 한번만 실행 (여러 스레드가 함께 import하면 한쪽이 다 실행할 때까지 기다림)</summary>
     public void RunImport(UnitInfo unit)
     {
-        if (!ctx.Executed.Add(unit))
-            return;
-        int line = ctx.Line;
-        var saved = ctx.Unit;
-        RunUnit(unit);
-        ctx.Line = line;
-        ctx.Unit = saved;
+        var ctx = ExecContext.Of(program);
+        var gate = ctx.EnterLock(program.ImportLock);
+        try
+        {
+            if (!ctx.Executed.Add(unit))
+                return;
+            int line = ctx.Line;
+            var saved = ctx.Unit;
+            RunUnit(unit);
+            ctx.Line = line;
+            ctx.Unit = saved;
+        }
+        finally
+        {
+            ctx.ExitLock(gate);
+        }
     }
 
     public void RunImportPath(string path , UnitInfo importer) => RunImport(program.ImportAtRunTime(path , importer));
@@ -637,7 +644,7 @@ sealed class JitCompiler : Backend
                 throw new NotSupportedException("실행 문맥을 받는 호스트 함수는 함수 값으로 쓸수 없습니다.");
             return o.Target.GetType() == delegateType ? o.Target : Delegate.CreateDelegate(delegateType , o.Target.Target , o.Target.Method);
         }
-        return o.NeedsContext ? Delegate.CreateDelegate(delegateType , ctx , m) : m.CreateDelegate(delegateType);
+        return o.NeedsContext ? ContextBound.Create(m , delegateType , program) : m.CreateDelegate(delegateType);
     }
 
     E lambda(BLambda l , Body outer)

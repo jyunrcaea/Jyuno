@@ -17,6 +17,7 @@ public sealed class ExecContext
         Out = runtime.Out;
         In = runtime.In;
         CallDepthLimit = runtime.CallDepthLimit;
+        MaxThreads = runtime.MaxThreads;
     }
 
     public Runtime Runtime { get; }
@@ -24,6 +25,7 @@ public sealed class ExecContext
     public TextReader In { get; internal set; }
     internal CancellationToken Token;
     internal int CallDepthLimit;
+    internal int MaxThreads;
     Random? rng;
     internal Random Rng => rng ??= new Random();
 
@@ -38,8 +40,8 @@ public sealed class ExecContext
     // constexpr 계산의 남은 단계 (음수면 제한 없음)
     internal long Fuel = -1;
 
-    // import로 이미 실행한 파일
-    internal readonly HashSet<UnitInfo> Executed = new();
+    // import로 이미 실행한 파일 (스레드의 문맥은 메인과 같은 집합을 씀, 프로그램의 ImportLock 안에서 고침)
+    internal HashSet<UnitInfo> Executed = new();
     internal ScriptProgram Program = null!;
     internal ExecutionMode Mode;
 
@@ -61,10 +63,13 @@ public sealed class ExecContext
 
     internal void Begin(CancellationToken token , bool fresh = true)
     {
+        // 호스트가 부른 스크립트 함수가 시작한 스레드가 남았으면 먼저 정리
+        FinishThreads();
         Token = token;
         Out = Runtime.Out;
         In = Runtime.In;
         CallDepthLimit = Runtime.CallDepthLimit;
+        MaxThreads = Runtime.MaxThreads;
         ttls.Clear();
         nearest = long.MaxValue;
         if (fresh)
@@ -191,14 +196,22 @@ public sealed class ExecContext
         c.Out = Out;
         c.In = In;
         c.CallDepthLimit = CallDepthLimit;
+        c.MaxThreads = MaxThreads;
+        c.Executed = Executed;
         c.outSynchronized = true;
         c.updateChecks();
         return c;
     }
 
-    /// <summary>메인 실행이 끝남: 남은 스레드에 중지를 요청하고 끝나길 기다림</summary>
-    internal void FinishThreads()
+    /// <summary>
+    /// 메인 실행이 끝남: 남은 스레드에 중지를 요청하고 끝나길 기다림 (yield 밖을 실행중이면 yield에 오거나 끝날 때까지).
+    /// 오류로 끝났는데 아무도 Join하지 않은 스레드가 있으면 처음 것의 오류
+    /// </summary>
+    internal Exception? FinishThreads()
     {
+        Exception? failure = null;
+        if (Threads.Count == 0)   // 스레드를 쓰지 않은 실행 (잠금 없이 빠르게)
+            return null;
         while (true)
         {
             JyunoThread[] list;
@@ -208,11 +221,14 @@ public sealed class ExecContext
                 Threads.Clear();
             }
             if (list.Length == 0)
-                return;
+                return failure;
             foreach (var t in list)
                 t.Stop();
             foreach (var t in list)
+            {
                 t.WaitEnd();
+                failure ??= t.UnobservedError;
+            }
         }
     }
 

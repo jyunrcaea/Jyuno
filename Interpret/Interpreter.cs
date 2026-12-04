@@ -26,7 +26,9 @@ sealed class Interpreter : Backend
 
     // ================= 실행 =================
 
-    public override object? RunUnit(UnitInfo unit)
+    public override object? RunUnit(UnitInfo unit) => runUnit(ExecContext.Of(program) , unit);
+
+    object? runUnit(ExecContext ctx , UnitInfo unit)
     {
         var code = UnitCode(unit);
         var frame = new Frame<object?>(code.SlotCount , ctx);
@@ -36,16 +38,24 @@ sealed class Interpreter : Backend
         return frame.Ret;
     }
 
-    /// <summary>import: 한번만 실행</summary>
-    public void RunImport(UnitInfo unit)
+    /// <summary>import: 한번만 실행 (여러 스레드가 함께 import하면 한쪽이 다 실행할 때까지 기다림)</summary>
+    public void RunImport(ExecContext ctx , UnitInfo unit)
     {
-        if (!ctx.Executed.Add(unit))
-            return;
-        int line = ctx.Line;
-        var saved = ctx.Unit;
-        RunUnit(unit);
-        ctx.Line = line;
-        ctx.Unit = saved;
+        var gate = ctx.EnterLock(program.ImportLock);
+        try
+        {
+            if (!ctx.Executed.Add(unit))
+                return;
+            int line = ctx.Line;
+            var saved = ctx.Unit;
+            runUnit(ctx , unit);
+            ctx.Line = line;
+            ctx.Unit = saved;
+        }
+        finally
+        {
+            ctx.ExitLock(gate);
+        }
     }
 
     public override Delegate GetDelegate(FunctionInstance inst)
@@ -563,7 +573,7 @@ sealed class Interpreter : Backend
                 throw new NotSupportedException("실행 문맥을 받는 호스트 함수는 함수 값으로 쓸수 없습니다.");
             return o.Target.GetType() == delegateType ? o.Target : Delegate.CreateDelegate(delegateType , o.Target.Target , o.Target.Method);
         }
-        return o.NeedsContext ? Delegate.CreateDelegate(delegateType , ctx , m) : m.CreateDelegate(delegateType);
+        return o.NeedsContext ? ContextBound.Create(m , delegateType , program) : m.CreateDelegate(delegateType);
     }
 
     Node lambda(BLambda l , Body body)

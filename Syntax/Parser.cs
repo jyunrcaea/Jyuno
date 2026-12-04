@@ -467,10 +467,12 @@ public sealed class Parser
         var t = peek();
         // 단항 연산자나 상수로 시작하면 호출이 아님
         bool cast = t.Kind == TokenKind.LParen && peek(1).Kind == TokenKind.Keyword && isTypeKeyword(peek(1).Text);
-        if (!cast && t.Kind is TokenKind.Identifier or TokenKind.ColonColon or TokenKind.LParen)
+        // 문자열, 문자, 리스트 상수는 멤버 호출만 ("a,b".Split ",")
+        bool literal = t.Kind is TokenKind.String or TokenKind.Char || t.Kind == TokenKind.LBracket;
+        if (!cast && (t.Kind is TokenKind.Identifier or TokenKind.ColonColon or TokenKind.LParen || literal))
         {
             var head = postfix(noLambda);
-            if (canCall(head) && argStart(noLambda))
+            if ((literal ? head is MemberExpr : canCall(head)) && argStart(noLambda))
             {
                 var args = new List<Expr>();
                 while (argStart(noLambda))
