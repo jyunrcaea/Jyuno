@@ -169,10 +169,10 @@ dotnet test Jyuno.Tests
 `Jyuno.Tests/Scripts`의 `.uno` 파일은 두 방식으로 실행해서 같은 이름의 `.out`과 비교합니다.
 
 ## 릴리즈
-``v1.2.3`` 형식의 태그를 푸시하면 GitHub Actions가 테스트 후 NuGet에 배포하고 GitHub 릴리즈를 만듭니다. (``v2.0.0-preview.1`` 처럼 ``-``가 붙으면 프리릴리즈)
+``v1.2.3`` 형식의 태그를 푸시하면 GitHub Actions가 테스트 후 NuGet에 배포하고 GitHub 릴리즈를 만듭니다. (``v2.0.0-preview.2`` 처럼 ``-``가 붙으면 프리릴리즈)
 ```
-git tag v2.0.0-preview.1
-git push origin v2.0.0-preview.1
+git tag v2.0.0-preview.2
+git push origin v2.0.0-preview.2
 ```
 태그를 푸시하는 대신 Actions 탭의 ``Release`` 워크플로우를 직접 실행(``Run workflow``)하고 버전을 입력해도 됩니다. (선택한 브랜치의 커밋에 ``v(버전)`` 태그와 릴리즈를 만듭니다)
 NuGet 배포는 API 키 대신 [Trusted Publishing](https://learn.microsoft.com/nuget/nuget-org/trusted-publishing)을 사용합니다.  
