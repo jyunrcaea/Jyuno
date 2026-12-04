@@ -1,0 +1,67 @@
+using System.Runtime.ExceptionServices;
+
+namespace Jyuno.Execution;
+
+public static class Errors
+{
+    /// <summary>오류 메시지 (스크립트가 보는 모양, 두 실행 엔진이 같음)</summary>
+    public static string Describe(Exception e) => e switch {
+        HostException h => Describe(h.InnerException!),
+        JyunoException j => j.Message,
+        DivideByZeroException => "0으로 나눌수 없습니다.",
+        IndexOutOfRangeException or ArgumentOutOfRangeException => "인덱스가 범위를 벗어났습니다.",
+        NullReferenceException => "null을 처리할수 없습니다.",
+        InvalidCastException => "값의 타입을 바꿀수 없습니다.",
+        OverflowException => "값이 타입의 범위를 벗어났습니다.",
+        FormatException => "문자열의 형식이 올바르지 않습니다.",
+        InvalidOperationException when e.TargetSite?.DeclaringType is { IsGenericType: true } t && t.GetGenericTypeDefinition() == typeof(Nullable<>)
+            => "null인 값을 썼습니다.",
+        _ => e.Message
+    };
+
+    /// <summary>스크립트의 catch로 잡을수 있는 예외인지</summary>
+    public static bool Catchable(Exception e) => e switch {
+        JyunoLimitException => false,
+        JyunoException => true,
+        OperationCanceledException or TtlExpiredException or HostException => false,
+        OutOfMemoryException or InsufficientExecutionStackException or ThreadAbortException => false,
+        _ => true
+    };
+
+    /// <summary>호스트 함수가 던진 예외 (JyunoException, 취소, ttl은 그대로 지나감)</summary>
+    public static Exception WrapHost(Exception e) => e switch {
+        JyunoException or OperationCanceledException or TtlExpiredException or HostException => e,
+        _ => new HostException(e)
+    };
+
+    /// <summary>실행 밖으로 나가는 예외를 프로그램에 보일 모양으로</summary>
+    internal static Exception Finish(Exception e , ExecContext ctx)
+    {
+        ctx.Capture(e);
+        int line = e.Data[ExecContext.LineKey] is int l ? l : -1;
+        string? file = e.Data[ExecContext.FileKey] as string;
+        switch (e)
+        {
+            case HostException h:
+                return h.InnerException!;
+            case OperationCanceledException:
+                return e;
+            case JyunoException j:
+                if (j.Line < 0)
+                {
+                    j.Line = line;
+                    j.File = file;
+                }
+                return j;
+            case TtlExpiredException:
+                return new JyunoException("ttl의 시간이 지났습니다.") { Line = line , File = file };
+            default:
+                return new JyunoException(Describe(e) , e) { Line = line , File = file };
+        }
+    }
+
+    internal static void Throw(Exception e)
+    {
+        ExceptionDispatchInfo.Capture(e).Throw();
+    }
+}

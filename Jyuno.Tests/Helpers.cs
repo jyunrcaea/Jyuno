@@ -1,0 +1,87 @@
+namespace Jyuno.Tests;
+
+/// <summary>스크립트를 두 실행 방식(Interpret, JIT)으로 돌려서 결과가 같은지 확인하는 도우미</summary>
+static class J
+{
+    public static readonly ExecutionMode[] Modes = { ExecutionMode.Interpret , ExecutionMode.Jit };
+
+    public static TheoryData<ExecutionMode> ModeData => new() { ExecutionMode.Interpret , ExecutionMode.Jit };
+
+    public static Runtime NewRuntime(TextWriter? output = null , string input = "")
+    {
+        var rt = new Runtime().AddLibrary(JyunoLibrary.Default);
+        rt.Out = output ?? new StringWriter();
+        rt.In = new StringReader(input);
+        return rt;
+    }
+
+    public static string Normalize(string s) => s.Replace("\r\n" , "\n");
+
+    public static (string output, object? result) Run(string code , ExecutionMode mode , Action<Runtime>? setup = null , string? file = null , string input = "")
+    {
+        var sw = new StringWriter();
+        var rt = NewRuntime(sw , input);
+        setup?.Invoke(rt);
+        var result = rt.Compile(code , file , mode).Run();
+        return (Normalize(sw.ToString()), result);
+    }
+
+    /// <summary>두 방식의 출력과 결과가 같으면 그 출력</summary>
+    public static string Output(string code , Action<Runtime>? setup = null , string? file = null , string input = "")
+    {
+        var a = Run(code , ExecutionMode.Interpret , setup , file , input);
+        var b = Run(code , ExecutionMode.Jit , setup , file , input);
+        Assert.Equal(a.output , b.output);
+        Assert.Equal(a.result , b.result);
+        return a.output;
+    }
+
+    public static void Prints(string expected , string code , Action<Runtime>? setup = null) =>
+        Assert.Equal(Normalize(expected) , Output(code , setup));
+
+    /// <summary>한 줄씩 출력한 것 (줄 끝 없이 이어붙임)</summary>
+    public static void Lines(string code , params string[] lines) =>
+        Assert.Equal(string.Concat(lines.Select(l => l + "\n")) , Output(code));
+
+    public static object? Result(string code , Action<Runtime>? setup = null)
+    {
+        var a = Run(code , ExecutionMode.Interpret , setup);
+        var b = Run(code , ExecutionMode.Jit , setup);
+        Assert.Equal(a.result , b.result);
+        Assert.Equal(a.output , b.output);
+        return a.result;
+    }
+
+    public static JyunoCompileException CompileError(string code , Action<Runtime>? setup = null)
+    {
+        var rt = NewRuntime();
+        setup?.Invoke(rt);
+        return Assert.Throws<JyunoCompileException>(() => rt.Compile(code));
+    }
+
+    /// <summary>컴파일 오류 메시지에 이 글이 들어있음</summary>
+    public static void CompileErrorContains(string code , string text)
+    {
+        var e = CompileError(code);
+        Assert.Contains(text , e.Message);
+    }
+
+    /// <summary>두 방식 모두 같은 예외 (메시지와 줄도 같음)</summary>
+    public static TException Throws<TException>(string code , Action<Runtime>? setup = null) where TException : Exception
+    {
+        TException? first = null;
+        foreach (var mode in Modes)
+        {
+            var e = Assert.Throws<TException>(() => Run(code , mode , setup));
+            if (first is null)
+                first = e;
+            else
+            {
+                Assert.Equal(first.Message , e.Message);
+                if (first is JyunoException a && e is JyunoException b)
+                    Assert.Equal(a.Line , b.Line);
+            }
+        }
+        return first!;
+    }
+}

@@ -3,7 +3,6 @@
   <PropertyGroup>
     <!-- net11.0은 라이브러리의 net11.0 빌드를, net10.0은 netstandard2.1 빌드를 테스트함 (.NET 10에서는 net11.0 빌드를 쓸수 없으므로) -->
     <TargetFrameworks>net11.0;net10.0</TargetFrameworks>
-    <!-- 두 타겟의 테스트를 동시에 돌리면 CPU를 나눠 써서, 다른 스레드에서 실행하는 테스트가 Windows CI에서 10초 제한에 걸림 (한 타겟씩 차례로) -->
     <TestTfmsInParallel>false</TestTfmsInParallel>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
@@ -25,9 +24,9 @@
     <Using Include="Xunit" />
   </ItemGroup>
 
-  <!-- 차등 테스트(DifferentialTests)의 스크립트 -->
+  <!-- 두 실행 방식으로 돌려서 출력을 비교하는 스크립트 (Scripts/이름.uno와 기대 출력 Scripts/이름.out) -->
   <ItemGroup>
-    <None Include="Differential\**\*.jyuno" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="Scripts\**\*" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
 </Project>

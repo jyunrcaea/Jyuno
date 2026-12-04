@@ -1,0 +1,281 @@
+using Jyuno.Syntax;
+
+namespace Jyuno.Semantics;
+
+sealed partial class Checker
+{
+    static string opText(BinaryOp op) => op switch {
+        BinaryOp.Add => "+", BinaryOp.Sub => "-", BinaryOp.Mul => "*", BinaryOp.Div => "/", BinaryOp.Rem => "%",
+        BinaryOp.Shl => "<<", BinaryOp.Shr => ">>", BinaryOp.Lt => "<", BinaryOp.Gt => ">", BinaryOp.Le => "<=",
+        BinaryOp.Ge => ">=", BinaryOp.Eq => "==", BinaryOp.Ne => "!=", BinaryOp.And => "&", BinaryOp.Or => "|",
+        BinaryOp.Xor => "^", BinaryOp.AndAlso => "&&", BinaryOp.OrElse => "||", BinaryOp.Coalesce => "??", _ => "?"
+    };
+
+    BExpr bindUnary(UnaryExpr u , Ctx c)
+    {
+        if (u.Op == UnaryOp.Not)
+            return new BUnary { Op = u.Op , Operand = condition(u.Operand , c) , Type = PrimType.Bool };
+        var x = bindExpr(u.Operand , c);
+        var t = x.Type.Find();
+        var inner = Unifier.Underlying(t);
+        bool lifted = t is NullableType;
+        if (inner is TypeVar v)
+        {
+            var kind = u.Op == UnaryOp.Complement ? VarKind.Integral : VarKind.Numeric;
+            if (!Unifier.Unify(v , new TypeVar(kind)))
+                error(c , u.Pos , $"'{v.Show()}'에는 이 연산자를 쓸수 없습니다.");
+            return new BUnary { Op = u.Op , Operand = x , Type = t };
+        }
+        if (inner is PrimType p && Unifier.PromoteUnary(p) is PrimType r)
+        {
+            if (u.Op == UnaryOp.Negate && p.Kind == Prim.ULong)
+                error(c , u.Pos , "ulong에는 단항 -를 쓸수 없습니다.");
+            else if (u.Op == UnaryOp.Complement && !r.IsIntegral)
+                error(c , u.Pos , $"'{p.Show()}'에는 ~를 쓸수 없습니다.");
+            if (u.Op == UnaryOp.Negate && r.Kind == Prim.UInt)
+                r = PrimType.Long;
+            return new BUnary { Op = u.Op , Operand = x , Type = lifted ? new NullableType(r) : r };
+        }
+        if (x is not BError)
+            error(c , u.Pos , $"'{t.Show()}'에는 이 연산자를 쓸수 없습니다.");
+        return new BUnary { Op = u.Op , Operand = x , Type = t };
+    }
+
+    BExpr bindBinary(BinaryExpr b , Ctx c)
+    {
+        switch (b.Op)
+        {
+            case BinaryOp.AndAlso:
+            case BinaryOp.OrElse:
+            {
+                var left = condition(b.Left , c);
+                // a != null && a.X: 오른쪽에서는 a가 null이 아님
+                var (wt, wf) = nullChecks(b.Left , c);
+                var right = condition(b.Right , narrowExpr(c , b.Op == BinaryOp.AndAlso ? wt : wf));
+                return new BBinary { Op = b.Op , Left = left , Right = right , Type = PrimType.Bool , Pos = b.Pos };
+            }
+            case BinaryOp.Coalesce:
+                return bindCoalesce(bindExpr(b.Left , c) , bindExpr(b.Right , c) , c , b.Pos);
+        }
+        var l = bindExpr(b.Left , c);
+        var r = bindExpr(b.Right , c);
+        return binaryOp(b.Op , l , r , c , b.Pos);
+    }
+
+    static bool isNullLiteral(BExpr e) => e is BLiteral { Kind: LiteralKind.Null };
+
+    BExpr binaryOp(BinaryOp op , BExpr l , BExpr r , Ctx c , SourcePos pos)
+    {
+        var node = new BBinary { Op = op , Left = l , Right = r , Pos = pos };
+        if (l is BError || r is BError)
+        {
+            node.Type = op is BinaryOp.Lt or BinaryOp.Gt or BinaryOp.Le or BinaryOp.Ge or BinaryOp.Eq or BinaryOp.Ne ? PrimType.Bool : new TypeVar();
+            return node;
+        }
+        if (Unifier.IsVoid(l.Type) || Unifier.IsVoid(r.Type))
+        {
+            string hint = Unifier.IsVoid(l.Type) && l is BCall && op is BinaryOp.Sub or BinaryOp.Add
+                ? " (인자 자리의 음수는 F (-1) 처럼 괄호로 감싸세요. 'F -1'은 'F - 1'입니다)" : "";
+            error(c , pos , "반환값이 없는 함수의 결과에는 연산자를 쓸수 없습니다." + hint);
+            node.Type = new TypeVar();
+            return node;
+        }
+        var lt = l.Type.Find();
+        var rt = r.Type.Find();
+        switch (op)
+        {
+            case BinaryOp.Add when Unifier.IsString(lt) || Unifier.IsString(rt):
+                node.Type = PrimType.String;
+                return node;
+            case BinaryOp.Add:
+            case BinaryOp.Sub:
+            case BinaryOp.Mul:
+            case BinaryOp.Div:
+            case BinaryOp.Rem:
+                node.Type = numeric(op , l , r , c , pos);
+                return node;
+            case BinaryOp.Lt:
+            case BinaryOp.Gt:
+            case BinaryOp.Le:
+            case BinaryOp.Ge:
+                numeric(op , l , r , c , pos);
+                node.Type = PrimType.Bool;
+                return node;
+            case BinaryOp.Eq:
+            case BinaryOp.Ne:
+                equality(l , r , c , pos);
+                node.Type = PrimType.Bool;
+                return node;
+            case BinaryOp.And:
+            case BinaryOp.Or:
+            case BinaryOp.Xor:
+                if (Unifier.IsBool(lt) || Unifier.IsBool(rt) || Unifier.Underlying(lt) is PrimType { Kind: Prim.Bool } || Unifier.Underlying(rt) is PrimType { Kind: Prim.Bool })
+                {
+                    node.Left = coerce(l , Unifier.Underlying(lt) is PrimType { Kind: Prim.Bool } && lt is NullableType ? lt : PrimType.Bool , c , pos , $"'{opText(op)}'의 왼쪽");
+                    node.Right = coerce(r , Unifier.Underlying(rt) is PrimType { Kind: Prim.Bool } && rt is NullableType ? rt : PrimType.Bool , c , pos , $"'{opText(op)}'의 오른쪽");
+                    node.Type = lt is NullableType || rt is NullableType ? new NullableType(PrimType.Bool) : PrimType.Bool;
+                    return node;
+                }
+                node.Type = numeric(op , l , r , c , pos , integral: true);
+                return node;
+            case BinaryOp.Shl:
+            case BinaryOp.Shr:
+            {
+                var lu = Unifier.Underlying(lt);
+                if (lu is TypeVar lv)
+                {
+                    if (!Unifier.Unify(lv , new TypeVar(VarKind.Integral)))
+                        error(c , pos , "비트 이동의 왼쪽은 정수여야 합니다.");
+                    node.Type = lt;
+                }
+                else if (lu is PrimType p && p.IsIntegral || lu is PrimType { Kind: Prim.Char })
+                {
+                    var promoted = Unifier.PromoteUnary((PrimType)lu)!;
+                    node.Type = lt is NullableType ? new NullableType(promoted) : promoted;
+                }
+                else
+                {
+                    error(c , pos , $"'{lt.Show()}'에는 비트 이동을 쓸수 없습니다.");
+                    node.Type = lt;
+                }
+                node.Right = coerce(r , PrimType.Int , c , pos , "비트 이동의 칸 수");
+                return node;
+            }
+        }
+        error(c , pos , "알수 없는 연산자입니다.");
+        node.Type = new TypeVar();
+        return node;
+    }
+
+    /// <summary>숫자 연산: 정해지지 않은 쪽은 상대 타입을 따르고, 둘 다 정해졌으면 C#의 숫자 승격</summary>
+    JType numeric(BinaryOp op , BExpr l , BExpr r , Ctx c , SourcePos pos , bool integral = false)
+    {
+        var lt = l.Type.Find();
+        var rt = r.Type.Find();
+        bool lifted = lt is NullableType || rt is NullableType;
+        var lu = Unifier.Underlying(lt);
+        var ru = Unifier.Underlying(rt);
+        var want = integral ? VarKind.Integral : VarKind.Numeric;
+        if (lu is TypeVar lv && ru is TypeVar rv)
+        {
+            if (!Unifier.Unify(lv , new TypeVar(want)) || !Unifier.Unify(lv , rv))
+            {
+                error(c , pos , $"'{lt.Show()}'와(과) '{rt.Show()}'에는 '{opText(op)}'를 쓸수 없습니다.");
+                return lt;
+            }
+            return lifted ? new NullableType(lv) : lv;
+        }
+        if (lu is TypeVar v1)
+        {
+            if (!(ru is PrimType p1 && (p1.IsNumeric || p1.Kind == Prim.Char)) || !Unifier.Unify(v1 , ru))
+            {
+                error(c , pos , mismatch(op , lt , rt , v1));
+                return ru;
+            }
+            lu = ru;
+        }
+        else if (ru is TypeVar v2)
+        {
+            if (!(lu is PrimType p2 && (p2.IsNumeric || p2.Kind == Prim.Char)) || !Unifier.Unify(v2 , lu))
+            {
+                error(c , pos , mismatch(op , rt , lt , v2));
+                return lu;
+            }
+            ru = lu;
+        }
+        if (lu is PrimType a && ru is PrimType b && Unifier.Promote(a , b) is PrimType p)
+        {
+            if (integral && !p.IsIntegral)
+            {
+                error(c , pos , $"'{a.Show()}'와(과) '{b.Show()}'에는 '{opText(op)}'를 쓸수 없습니다. (정수만)");
+                return p;
+            }
+            return lifted ? new NullableType(p) : p;
+        }
+        error(c , pos , $"'{lt.Show()}'와(과) '{rt.Show()}'에는 '{opText(op)}'를 쓸수 없습니다."
+            + (lu is PrimType { Kind: Prim.ULong } || ru is PrimType { Kind: Prim.ULong } ? " (ulong과 부호 있는 정수는 섞을수 없습니다. 형변환하세요)" : ""));
+        return lu;
+    }
+
+    static string mismatch(BinaryOp op , JType varSide , JType other , TypeVar v) =>
+        v.Kind == VarKind.RealLit && Unifier.Underlying(other) is PrimType { IsIntegral: true }
+            ? $"실수와 '{other.Show()}'에는 '{opText(op)}'를 쓸수 없습니다. 실수 쪽을 형변환하거나 '{other.Show()}' 쪽을 실수 타입으로 바꾸세요."
+            : $"'{varSide.Show()}'와(과) '{other.Show()}'에는 '{opText(op)}'를 쓸수 없습니다.";
+
+    void equality(BExpr l , BExpr r , Ctx c , SourcePos pos)
+    {
+        // null과의 비교는 상대 타입을 바꾸지 않음
+        if (isNullLiteral(l) || isNullLiteral(r))
+            return;
+        var lt = l.Type.Find();
+        var rt = r.Type.Find();
+        var lu = Unifier.Underlying(lt);
+        var ru = Unifier.Underlying(rt);
+        if (lu is TypeVar || ru is TypeVar)
+        {
+            if (lu is TypeVar lv && ru is TypeVar rv)
+            {
+                if (!Unifier.Unify(lv , rv))
+                    error(c , pos , $"'{lt.Show()}'와(과) '{rt.Show()}'는 비교할수 없습니다.");
+                return;
+            }
+            var (v, other) = lu is TypeVar x ? (x, ru) : ((TypeVar)ru, lu);
+            if (other is PrimType { Kind: Prim.Object })
+                return;
+            if (!Unifier.Unify(v , other))
+                error(c , pos , $"'{lt.Show()}'와(과) '{rt.Show()}'는 비교할수 없습니다.");
+            return;
+        }
+        if (Unifier.IsObject(lu) || Unifier.IsObject(ru))
+            return;
+        if (lu is PrimType a && ru is PrimType b)
+        {
+            if (a == b)
+                return;
+            if (Unifier.Promote(a , b) is not null)
+                return;
+            error(c , pos , $"'{lt.Show()}'와(과) '{rt.Show()}'는 비교할수 없습니다.");
+            return;
+        }
+        if (!Unifier.SameType(lu , ru) && !Unifier.Unify(lu , ru))
+            error(c , pos , $"'{lt.Show()}'와(과) '{rt.Show()}'는 비교할수 없습니다.");
+    }
+
+    BExpr bindCoalesce(BExpr l , BExpr r , Ctx c , SourcePos pos)
+    {
+        var node = new BBinary { Op = BinaryOp.Coalesce , Left = l , Right = r , Pos = pos };
+        var lt = l.Type.Find();
+        JType? inner = lt is NullableType n ? n.Inner : lt is TypeVar { Nullable: true } ? nonNull(l.Type) : null;
+        if (inner is not null)
+        {
+            lt = l.Type.Find();
+            var rt = r.Type.Find();
+            if (rt is NullableType || rt is TypeVar { Nullable: true })
+            {
+                node.Right = coerce(r , lt , c , pos , "'??'의 오른쪽");
+                node.Type = lt;
+            }
+            else
+            {
+                node.Right = coerce(r , inner , c , pos , "'??'의 오른쪽");
+                node.Type = inner;
+            }
+            return node;
+        }
+        if (lt is TypeVar)
+        {
+            error(c , pos , "'??'의 왼쪽은 null 가능 타입(T?)이어야 합니다. 타입을 적어 주세요.");
+            node.Type = r.Type;
+            return node;
+        }
+        if (Unifier.IsValueType(lt))
+        {
+            error(c , pos , $"'??'의 왼쪽 '{lt.Show()}'은(는) null이 될수 없습니다.");
+            node.Type = lt;
+            return node;
+        }
+        node.Right = coerce(r , lt , c , pos , "'??'의 오른쪽");
+        node.Type = lt;
+        return node;
+    }
+}

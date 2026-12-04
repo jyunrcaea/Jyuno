@@ -1,0 +1,1203 @@
+#nullable disable
+using Jyuno.Execution;
+using Jyuno.Semantics;
+
+namespace Jyuno.Interpret;
+
+// Interpret 엔진의 실행 트리. 마무리된 트리(BExpr/BStmt)를 타입별 노드로 한번 바꿔 두고(클로저 컴파일),
+// 실행할 때는 노드의 Eval/Exec만 부릅니다. IL을 만들지 않으므로(Emit 없음) AOT 환경에서도 돕니다.
+
+/// <summary>함수 한번 호출의 지역 변수 (변수마다 Cell, 람다는 Cell을 붙잡음)</summary>
+class Frame
+{
+    public readonly Cell[] Slots;
+    public readonly ExecContext Ctx;
+    static readonly Cell[] none = Array.Empty<Cell>();
+    public Frame(int slots , ExecContext ctx)
+    {
+        Slots = slots == 0 ? none : new Cell[slots];
+        Ctx = ctx;
+    }
+}
+
+sealed class Frame<R> : Frame
+{
+    public R Ret;
+    public Frame(int slots , ExecContext ctx) : base(slots , ctx) { }
+}
+
+abstract class Node
+{
+    /// <summary>값을 object로 (미리 계산과 호스트용)</summary>
+    public abstract object Box(Frame f);
+    /// <summary>값을 버리고 실행만</summary>
+    public abstract void Run(Frame f);
+}
+
+abstract class Node<T> : Node
+{
+    public abstract T Eval(Frame f);
+    public override object Box(Frame f) => Eval(f);
+    public override void Run(Frame f) => Eval(f);
+}
+
+enum Flow : byte { Normal, Break, Continue, Return }
+
+abstract class SNode
+{
+    public int Line;
+    public abstract Flow Exec(Frame f);
+}
+
+abstract class CellMaker
+{
+    public abstract Cell New();
+    public static CellMaker For(Type t) => (CellMaker)Activator.CreateInstance(typeof(CellMaker<>).MakeGenericType(t));
+}
+
+sealed class CellMaker<T> : CellMaker
+{
+    public override Cell New() => new Cell<T>();
+}
+
+/// <summary>컴파일한 함수 본문 (함수 인스턴스, 람다, 파일 최상위)</summary>
+sealed class FunctionCode
+{
+    public string Name;
+    public UnitInfo Unit;
+    public int SlotCount;
+    /// <summary>첫 매개변수의 자리 (앞에는 람다가 붙잡은 변수)</summary>
+    public int FirstParam;
+    public SNode Body;
+    public int[] LocalSlots = Array.Empty<int>();
+    public CellMaker[] LocalMakers = Array.Empty<CellMaker>();
+
+    public void InitLocals(Frame f)
+    {
+        var slots = f.Slots;
+        for (int i = 0 ; i < LocalSlots.Length ; i++)
+            slots[LocalSlots[i]] = LocalMakers[i].New();
+    }
+}
+
+/// <summary>스크립트 함수/람다를 .NET 델리게이트로 만든 것의 대상</summary>
+abstract class Thunk : IScriptFunction
+{
+    public FunctionCode Code;
+    public ExecContext Ctx;
+    public Cell[] Captured;
+    public string Name => Code.Name;
+
+    protected void Prepare(Frame f)
+    {
+        if (Captured is not null)
+            Array.Copy(Captured , f.Slots , Captured.Length);
+        Code.InitLocals(f);
+    }
+
+    protected void Run(Frame f)
+    {
+        var ctx = Ctx;
+        int line = ctx.Line;
+        var unit = ctx.Unit;
+        ctx.Enter();
+        try
+        {
+            ctx.Unit = Code.Unit;
+            Code.Body.Exec(f);
+        }
+        finally
+        {
+            ctx.Exit();
+        }
+        ctx.Line = line;
+        ctx.Unit = unit;
+    }
+
+    public abstract Delegate Make();
+    public Thunk Clone() => (Thunk)MemberwiseClone();
+}
+
+// ================= 값 =================
+
+sealed class Const<T> : Node<T>
+{
+    readonly T value;
+    public Const(object value) => this.value = (T)value;
+    public override T Eval(Frame f) => value;
+}
+
+sealed class DefaultValue<T> : Node<T>
+{
+    public override T Eval(Frame f) => Values.Default<T>();
+}
+
+sealed class Local<T> : Node<T>
+{
+    readonly int slot;
+    public Local(int slot) => this.slot = slot;
+    public override T Eval(Frame f) => ((Cell<T>)f.Slots[slot]).Value;
+}
+
+sealed class Global<T> : Node<T>
+{
+    readonly Cell<T> cell;
+    public Global(Cell cell) => this.cell = (Cell<T>)cell;
+    public override T Eval(Frame f) => cell.Value;
+}
+
+sealed class PropertyGet<T> : Node<T>
+{
+    readonly Func<T> getter;
+    public PropertyGet(Delegate getter) => this.getter = (Func<T>)getter;
+    public override T Eval(Frame f)
+    {
+        try
+        {
+            return getter();
+        }
+        catch (Exception e)
+        {
+            throw Errors.WrapHost(e);
+        }
+    }
+}
+
+// ================= 연산자 =================
+
+sealed class Binary<T, R> : Node<R>
+{
+    readonly Node<T> l, r;
+    readonly Func<T , T , R> op;
+    public Binary(Node l , Node r , Delegate op)
+    {
+        this.l = (Node<T>)l;
+        this.r = (Node<T>)r;
+        this.op = (Func<T , T , R>)op;
+    }
+    public override R Eval(Frame f) => op(l.Eval(f) , r.Eval(f));
+}
+
+sealed class LiftedBinary<T, R> : Node<R?> where T : struct where R : struct
+{
+    readonly Node<T?> l, r;
+    readonly Func<T , T , R> op;
+    public LiftedBinary(Node l , Node r , Delegate op)
+    {
+        this.l = (Node<T?>)l;
+        this.r = (Node<T?>)r;
+        this.op = (Func<T , T , R>)op;
+    }
+    public override R? Eval(Frame f)
+    {
+        var a = l.Eval(f);
+        var b = r.Eval(f);
+        return a.HasValue && b.HasValue ? op(a.GetValueOrDefault() , b.GetValueOrDefault()) : null;
+    }
+}
+
+/// <summary>null 가능 값의 비교 (하나라도 null이면 false)</summary>
+sealed class LiftedCompare<T> : Node<bool> where T : struct
+{
+    readonly Node<T?> l, r;
+    readonly Func<T , T , bool> op;
+    public LiftedCompare(Node l , Node r , Delegate op)
+    {
+        this.l = (Node<T?>)l;
+        this.r = (Node<T?>)r;
+        this.op = (Func<T , T , bool>)op;
+    }
+    public override bool Eval(Frame f)
+    {
+        var a = l.Eval(f);
+        var b = r.Eval(f);
+        return a.HasValue && b.HasValue && op(a.GetValueOrDefault() , b.GetValueOrDefault());
+    }
+}
+
+/// <summary>null 가능 값의 == (둘 다 null이면 같음)</summary>
+sealed class LiftedEquals<T> : Node<bool> where T : struct
+{
+    readonly Node<T?> l, r;
+    readonly Func<T , T , bool> eq;
+    readonly bool negate;
+    public LiftedEquals(Node l , Node r , Delegate eq , bool negate)
+    {
+        this.l = (Node<T?>)l;
+        this.r = (Node<T?>)r;
+        this.eq = (Func<T , T , bool>)eq;
+        this.negate = negate;
+    }
+    public override bool Eval(Frame f)
+    {
+        var a = l.Eval(f);
+        var b = r.Eval(f);
+        bool same = a.HasValue ? b.HasValue && eq(a.GetValueOrDefault() , b.GetValueOrDefault()) : !b.HasValue;
+        return same != negate;
+    }
+}
+
+sealed class Shift<T> : Node<T>
+{
+    readonly Node<T> l;
+    readonly Node<int> r;
+    readonly Func<T , int , T> op;
+    public Shift(Node l , Node r , Delegate op)
+    {
+        this.l = (Node<T>)l;
+        this.r = (Node<int>)r;
+        this.op = (Func<T , int , T>)op;
+    }
+    public override T Eval(Frame f) => op(l.Eval(f) , r.Eval(f));
+}
+
+sealed class LiftedShift<T> : Node<T?> where T : struct
+{
+    readonly Node<T?> l;
+    readonly Node<int?> r;
+    readonly Func<T , int , T> op;
+    public LiftedShift(Node l , Node r , Delegate op)
+    {
+        this.l = (Node<T?>)l;
+        this.r = (Node<int?>)r;
+        this.op = (Func<T , int , T>)op;
+    }
+    public override T? Eval(Frame f)
+    {
+        var a = l.Eval(f);
+        var b = r.Eval(f);
+        return a.HasValue && b.HasValue ? op(a.GetValueOrDefault() , b.GetValueOrDefault()) : null;
+    }
+}
+
+sealed class Unary<T> : Node<T>
+{
+    readonly Node<T> x;
+    readonly Func<T , T> op;
+    public Unary(Node x , Delegate op)
+    {
+        this.x = (Node<T>)x;
+        this.op = (Func<T , T>)op;
+    }
+    public override T Eval(Frame f) => op(x.Eval(f));
+}
+
+sealed class LiftedUnary<T> : Node<T?> where T : struct
+{
+    readonly Node<T?> x;
+    readonly Func<T , T> op;
+    public LiftedUnary(Node x , Delegate op)
+    {
+        this.x = (Node<T?>)x;
+        this.op = (Func<T , T>)op;
+    }
+    public override T? Eval(Frame f)
+    {
+        var v = x.Eval(f);
+        return v.HasValue ? op(v.GetValueOrDefault()) : null;
+    }
+}
+
+sealed class Not : Node<bool>
+{
+    readonly Node<bool> x;
+    public Not(Node x) => this.x = (Node<bool>)x;
+    public override bool Eval(Frame f) => !x.Eval(f);
+}
+
+sealed class AndAlso : Node<bool>
+{
+    readonly Node<bool> l, r;
+    public AndAlso(Node l , Node r)
+    {
+        this.l = (Node<bool>)l;
+        this.r = (Node<bool>)r;
+    }
+    public override bool Eval(Frame f) => l.Eval(f) && r.Eval(f);
+}
+
+sealed class OrElse : Node<bool>
+{
+    readonly Node<bool> l, r;
+    public OrElse(Node l , Node r)
+    {
+        this.l = (Node<bool>)l;
+        this.r = (Node<bool>)r;
+    }
+    public override bool Eval(Frame f) => l.Eval(f) || r.Eval(f);
+}
+
+sealed class ConcatStrings : Node<string>
+{
+    readonly Node<string> l, r;
+    public ConcatStrings(Node l , Node r)
+    {
+        this.l = (Node<string>)l;
+        this.r = (Node<string>)r;
+    }
+    public override string Eval(Frame f) => Values.ConcatStrings(l.Eval(f) , r.Eval(f));
+}
+
+sealed class ConcatObjects : Node<string>
+{
+    readonly Node<object> l, r;
+    public ConcatObjects(Node l , Node r)
+    {
+        this.l = (Node<object>)l;
+        this.r = (Node<object>)r;
+    }
+    public override string Eval(Frame f) => Values.Concat(l.Eval(f) , r.Eval(f));
+}
+
+sealed class ObjectEquals : Node<bool>
+{
+    readonly Node<object> l, r;
+    readonly bool negate;
+    public ObjectEquals(Node l , Node r , bool negate)
+    {
+        this.l = (Node<object>)l;
+        this.r = (Node<object>)r;
+        this.negate = negate;
+    }
+    public override bool Eval(Frame f) => Values.ObjectEquals(l.Eval(f) , r.Eval(f)) != negate;
+}
+
+sealed class StringEquals : Node<bool>
+{
+    readonly Node<string> l, r;
+    readonly bool negate;
+    public StringEquals(Node l , Node r , bool negate)
+    {
+        this.l = (Node<string>)l;
+        this.r = (Node<string>)r;
+        this.negate = negate;
+    }
+    public override bool Eval(Frame f) => Values.StringEquals(l.Eval(f) , r.Eval(f)) != negate;
+}
+
+sealed class CoalesceValue<T> : Node<T> where T : struct
+{
+    readonly Node<T?> l;
+    readonly Node<T> r;
+    public CoalesceValue(Node l , Node r)
+    {
+        this.l = (Node<T?>)l;
+        this.r = (Node<T>)r;
+    }
+    public override T Eval(Frame f)
+    {
+        var v = l.Eval(f);
+        return v.HasValue ? v.GetValueOrDefault() : r.Eval(f);
+    }
+}
+
+sealed class CoalesceNullable<T> : Node<T?> where T : struct
+{
+    readonly Node<T?> l, r;
+    public CoalesceNullable(Node l , Node r)
+    {
+        this.l = (Node<T?>)l;
+        this.r = (Node<T?>)r;
+    }
+    public override T? Eval(Frame f)
+    {
+        var v = l.Eval(f);
+        return v.HasValue ? v : r.Eval(f);
+    }
+}
+
+sealed class CoalesceRef<T> : Node<T> where T : class
+{
+    readonly Node<T> l, r;
+    public CoalesceRef(Node l , Node r)
+    {
+        this.l = (Node<T>)l;
+        this.r = (Node<T>)r;
+    }
+    public override T Eval(Frame f) => l.Eval(f) ?? r.Eval(f);
+}
+
+sealed class Conditional<T> : Node<T>
+{
+    readonly Node<bool> c;
+    readonly Node<T> a, b;
+    public Conditional(Node c , Node a , Node b)
+    {
+        this.c = (Node<bool>)c;
+        this.a = (Node<T>)a;
+        this.b = (Node<T>)b;
+    }
+    public override T Eval(Frame f) => c.Eval(f) ? a.Eval(f) : b.Eval(f);
+}
+
+// ================= 변환 =================
+
+sealed class NumConv<S, T> : Node<T>
+{
+    readonly Node<S> x;
+    readonly Func<S , T> conv;
+    public NumConv(Node x , Delegate conv)
+    {
+        this.x = (Node<S>)x;
+        this.conv = (Func<S , T>)conv;
+    }
+    public override T Eval(Frame f) => conv(x.Eval(f));
+}
+
+sealed class LiftedConv<S, T> : Node<T?> where S : struct where T : struct
+{
+    readonly Node<S?> x;
+    readonly Func<S , T> conv;
+    public LiftedConv(Node x , Delegate conv)
+    {
+        this.x = (Node<S?>)x;
+        this.conv = (Func<S , T>)conv;
+    }
+    public override T? Eval(Frame f)
+    {
+        var v = x.Eval(f);
+        return v.HasValue ? conv(v.GetValueOrDefault()) : null;
+    }
+}
+
+sealed class BoxNode<S> : Node<object>
+{
+    readonly Node<S> x;
+    public BoxNode(Node x) => this.x = (Node<S>)x;
+    public override object Eval(Frame f) => x.Eval(f);
+}
+
+/// <summary>object에서 꺼냄 (값 타입은 언박싱, 참조 타입은 형변환)</summary>
+sealed class CastNode<T> : Node<T>
+{
+    readonly Node<object> x;
+    public CastNode(Node x) => this.x = (Node<object>)x;
+    public override T Eval(Frame f) => (T)x.Eval(f);
+}
+
+sealed class Upcast<S, T> : Node<T>
+{
+    readonly Node<S> x;
+    public Upcast(Node x) => this.x = (Node<S>)x;
+    public override T Eval(Frame f) => (T)(object)x.Eval(f);
+}
+
+sealed class Wrap<T> : Node<T?> where T : struct
+{
+    readonly Node<T> x;
+    public Wrap(Node x) => this.x = (Node<T>)x;
+    public override T? Eval(Frame f) => x.Eval(f);
+}
+
+sealed class Unwrap<T> : Node<T> where T : struct
+{
+    readonly Node<T?> x;
+    public Unwrap(Node x) => this.x = (Node<T?>)x;
+    public override T Eval(Frame f) => Values.Unwrap(x.Eval(f));
+}
+
+sealed class ToIndex<S> : Node<int>
+{
+    readonly Node<S> x;
+    readonly Func<S , int> conv;
+    public ToIndex(Node x , Delegate conv)
+    {
+        this.x = (Node<S>)x;
+        this.conv = (Func<S , int>)conv;
+    }
+    public override int Eval(Frame f) => conv(x.Eval(f));
+}
+
+// ================= 호출과 함수 값 =================
+
+abstract class ArgInit
+{
+    public abstract void Init(Frame caller , Cell[] slots , int slot);
+}
+
+sealed class ArgInit<T> : ArgInit
+{
+    readonly Node<T> arg;
+    public ArgInit(Node arg) => this.arg = (Node<T>)arg;
+    public override void Init(Frame caller , Cell[] slots , int slot) => slots[slot] = new Cell<T> { Value = arg.Eval(caller) };
+}
+
+sealed class CallScript<R> : Node<R>
+{
+    readonly Interpreter interp;
+    readonly FunctionInstance inst;
+    readonly ArgInit[] args;
+    FunctionCode code;
+    public CallScript(Interpreter interp , FunctionInstance inst , ArgInit[] args)
+    {
+        this.interp = interp;
+        this.inst = inst;
+        this.args = args;
+    }
+    public override R Eval(Frame f)
+    {
+        var code = this.code ??= interp.Code(inst);
+        var callee = new Frame<R>(code.SlotCount , f.Ctx);
+        var slots = callee.Slots;
+        for (int i = 0 ; i < args.Length ; i++)
+            args[i].Init(f , slots , i);
+        code.InitLocals(callee);
+        var ctx = f.Ctx;
+        int line = ctx.Line;
+        var unit = ctx.Unit;
+        ctx.Enter();
+        try
+        {
+            ctx.Unit = code.Unit;
+            code.Body.Exec(callee);
+        }
+        finally
+        {
+            ctx.Exit();
+        }
+        ctx.Line = line;
+        ctx.Unit = unit;
+        return callee.Ret;
+    }
+}
+
+sealed class InvokeVariadic : Node<object>
+{
+    readonly Func<object[] , object> fn;
+    readonly Node[] args;
+    public InvokeVariadic(Delegate fn , Node[] args)
+    {
+        this.fn = (Func<object[] , object>)fn;
+        this.args = args;
+    }
+    public override object Eval(Frame f)
+    {
+        var values = new object[args.Length];
+        for (int i = 0 ; i < args.Length ; i++)
+            values[i] = args[i].Box(f);
+        var ctx = f.Ctx;
+        int line = ctx.Line;
+        var unit = ctx.Unit;
+        object r;
+        try
+        {
+            r = fn(values);
+        }
+        catch (Exception e)
+        {
+            throw Errors.WrapHost(e);
+        }
+        ctx.Line = line;
+        ctx.Unit = unit;
+        return r;
+    }
+}
+
+/// <summary>람다: 지금 프레임의 Cell을 붙잡은 델리게이트를 만듦</summary>
+sealed class MakeLambda<D> : Node<D> where D : class
+{
+    readonly Thunk prototype;
+    readonly int[] captures;
+    public MakeLambda(Thunk prototype , int[] captures)
+    {
+        this.prototype = prototype;
+        this.captures = captures;
+    }
+    public override D Eval(Frame f)
+    {
+        var t = prototype.Clone();
+        if (captures.Length > 0)
+        {
+            var cells = new Cell[captures.Length];
+            for (int i = 0 ; i < cells.Length ; i++)
+                cells[i] = f.Slots[captures[i]];
+            t.Captured = cells;
+        }
+        return (D)(object)t.Make();
+    }
+}
+
+sealed class ScriptFunctionValue<D> : Node<D> where D : class
+{
+    readonly Interpreter interp;
+    readonly FunctionInstance inst;
+    D cached;
+    public ScriptFunctionValue(Interpreter interp , FunctionInstance inst)
+    {
+        this.interp = interp;
+        this.inst = inst;
+    }
+    public override D Eval(Frame f) => cached ??= (D)(object)interp.GetDelegate(inst);
+}
+
+// ================= 멤버와 인덱스 =================
+
+sealed class Getter<S, R> : Node<R>
+{
+    readonly Node<S> x;
+    readonly Func<S , R> get;
+    public Getter(Node x , Delegate get)
+    {
+        this.x = (Node<S>)x;
+        this.get = (Func<S , R>)get;
+    }
+    public override R Eval(Frame f) => get(x.Eval(f));
+}
+
+sealed class NullCondValue<S, R> : Node<R?> where S : class where R : struct
+{
+    readonly Node<S> x;
+    readonly Func<S , R> get;
+    public NullCondValue(Node x , Delegate get)
+    {
+        this.x = (Node<S>)x;
+        this.get = (Func<S , R>)get;
+    }
+    public override R? Eval(Frame f)
+    {
+        var v = x.Eval(f);
+        return v is null ? null : get(v);
+    }
+}
+
+sealed class NullCondRef<S, R> : Node<R> where S : class where R : class
+{
+    readonly Node<S> x;
+    readonly Func<S , R> get;
+    public NullCondRef(Node x , Delegate get)
+    {
+        this.x = (Node<S>)x;
+        this.get = (Func<S , R>)get;
+    }
+    public override R Eval(Frame f)
+    {
+        var v = x.Eval(f);
+        return v is null ? null : get(v);
+    }
+}
+
+sealed class HasValue<T> : Node<bool> where T : struct
+{
+    readonly Node<T?> x;
+    public HasValue(Node x) => this.x = (Node<T?>)x;
+    public override bool Eval(Frame f) => x.Eval(f).HasValue;
+}
+
+sealed class ListGet<T> : Node<T>
+{
+    readonly Node<List<T>> list;
+    readonly Node<int> index;
+    public ListGet(Node list , Node index)
+    {
+        this.list = (Node<List<T>>)list;
+        this.index = (Node<int>)index;
+    }
+    public override T Eval(Frame f) => list.Eval(f)[index.Eval(f)];
+}
+
+sealed class ArrayGet<T> : Node<T>
+{
+    readonly Node<T[]> array;
+    readonly Node<int> index;
+    public ArrayGet(Node array , Node index)
+    {
+        this.array = (Node<T[]>)array;
+        this.index = (Node<int>)index;
+    }
+    public override T Eval(Frame f) => array.Eval(f)[index.Eval(f)];
+}
+
+sealed class StringGet : Node<char>
+{
+    readonly Node<string> s;
+    readonly Node<int> index;
+    public StringGet(Node s , Node index)
+    {
+        this.s = (Node<string>)s;
+        this.index = (Node<int>)index;
+    }
+    public override char Eval(Frame f) => s.Eval(f)[index.Eval(f)];
+}
+
+sealed class ListLiteral<T> : Node<List<T>>
+{
+    readonly Node<T>[] items;
+    public ListLiteral(Node[] items) => this.items = items.Cast<Node<T>>().ToArray();
+    public override List<T> Eval(Frame f)
+    {
+        var list = new List<T>(items.Length);
+        foreach (var item in items)
+            list.Add(item.Eval(f));
+        return list;
+    }
+}
+
+// ================= 문장 =================
+
+sealed class Block : SNode
+{
+    readonly SNode[] statements;
+    public Block(SNode[] statements) => this.statements = statements;
+    public override Flow Exec(Frame f)
+    {
+        var ctx = f.Ctx;
+        foreach (var s in statements)
+        {
+            ctx.Line = s.Line;
+            var r = s.Exec(f);
+            if (r != Flow.Normal)
+                return r;
+        }
+        return Flow.Normal;
+    }
+}
+
+/// <summary>블록마다 새로 만드는 변수 (for, catch의 변수는 반복마다 새 Cell이라서 람다가 따로 붙잡음)</summary>
+sealed class ScopedBlock : SNode
+{
+    readonly int[] slots;
+    readonly CellMaker[] makers;
+    readonly SNode body;
+    public ScopedBlock(int[] slots , CellMaker[] makers , SNode body)
+    {
+        this.slots = slots;
+        this.makers = makers;
+        this.body = body;
+    }
+    public override Flow Exec(Frame f)
+    {
+        for (int i = 0 ; i < slots.Length ; i++)
+            f.Slots[slots[i]] = makers[i].New();
+        return body.Exec(f);
+    }
+}
+
+sealed class ExprStmt : SNode
+{
+    readonly Node x;
+    public ExprStmt(Node x) => this.x = x;
+    public override Flow Exec(Frame f)
+    {
+        x.Run(f);
+        return Flow.Normal;
+    }
+}
+
+sealed class AssignLocal<T> : SNode
+{
+    readonly int slot;
+    readonly Node<T> value;
+    public AssignLocal(int slot , Node value)
+    {
+        this.slot = slot;
+        this.value = (Node<T>)value;
+    }
+    public override Flow Exec(Frame f)
+    {
+        ((Cell<T>)f.Slots[slot]).Value = value.Eval(f);
+        return Flow.Normal;
+    }
+}
+
+/// <summary>복합 대입의 대상(리스트, 인덱스)을 한번만 계산해 둠</summary>
+sealed class SetTemp<T> : SNode
+{
+    readonly int slot;
+    readonly Node<T> value;
+    public SetTemp(int slot , Node value)
+    {
+        this.slot = slot;
+        this.value = (Node<T>)value;
+    }
+    public override Flow Exec(Frame f)
+    {
+        f.Slots[slot] = new Cell<T> { Value = value.Eval(f) };
+        return Flow.Normal;
+    }
+}
+
+sealed class AssignGlobal<T> : SNode
+{
+    readonly Cell<T> cell;
+    readonly Node<T> value;
+    public AssignGlobal(Cell cell , Node value)
+    {
+        this.cell = (Cell<T>)cell;
+        this.value = (Node<T>)value;
+    }
+    public override Flow Exec(Frame f)
+    {
+        cell.Value = value.Eval(f);
+        return Flow.Normal;
+    }
+}
+
+sealed class AssignProperty<T> : SNode
+{
+    readonly Action<T> setter;
+    readonly Node<T> value;
+    public AssignProperty(Delegate setter , Node value)
+    {
+        this.setter = (Action<T>)setter;
+        this.value = (Node<T>)value;
+    }
+    public override Flow Exec(Frame f)
+    {
+        var v = value.Eval(f);
+        try
+        {
+            setter(v);
+        }
+        catch (Exception e)
+        {
+            throw Errors.WrapHost(e);
+        }
+        return Flow.Normal;
+    }
+}
+
+sealed class AssignList<T> : SNode
+{
+    readonly Node<List<T>> list;
+    readonly Node<int> index;
+    readonly Node<T> value;
+    public AssignList(Node list , Node index , Node value)
+    {
+        this.list = (Node<List<T>>)list;
+        this.index = (Node<int>)index;
+        this.value = (Node<T>)value;
+    }
+    public override Flow Exec(Frame f)
+    {
+        var l = list.Eval(f);
+        int i = index.Eval(f);
+        l[i] = value.Eval(f);
+        return Flow.Normal;
+    }
+}
+
+sealed class AssignArray<T> : SNode
+{
+    readonly Node<T[]> array;
+    readonly Node<int> index;
+    readonly Node<T> value;
+    public AssignArray(Node array , Node index , Node value)
+    {
+        this.array = (Node<T[]>)array;
+        this.index = (Node<int>)index;
+        this.value = (Node<T>)value;
+    }
+    public override Flow Exec(Frame f)
+    {
+        var a = array.Eval(f);
+        int i = index.Eval(f);
+        a[i] = value.Eval(f);
+        return Flow.Normal;
+    }
+}
+
+sealed class If : SNode
+{
+    readonly Node<bool> cond;
+    readonly SNode then, otherwise;
+    public If(Node cond , SNode then , SNode otherwise)
+    {
+        this.cond = (Node<bool>)cond;
+        this.then = then;
+        this.otherwise = otherwise;
+    }
+    public override Flow Exec(Frame f)
+    {
+        if (cond.Eval(f))
+            return then.Exec(f);
+        return otherwise is null ? Flow.Normal : otherwise.Exec(f);
+    }
+}
+
+sealed class While : SNode
+{
+    readonly Node<bool> cond;
+    readonly SNode body;
+    public While(Node cond , SNode body)
+    {
+        this.cond = (Node<bool>)cond;
+        this.body = body;
+    }
+    public override Flow Exec(Frame f)
+    {
+        var ctx = f.Ctx;
+        while (true)
+        {
+            ctx.Line = Line;
+            if (!cond.Eval(f))
+                break;
+            ctx.Tick();
+            var r = body.Exec(f);
+            if (r == Flow.Break)
+                break;
+            if (r == Flow.Return)
+                return r;
+        }
+        return Flow.Normal;
+    }
+}
+
+sealed class Repeat : SNode
+{
+    readonly Node<long> count;
+    readonly SNode body;
+    public Repeat(Node count , SNode body)
+    {
+        this.count = (Node<long>)count;
+        this.body = body;
+    }
+    public override Flow Exec(Frame f)
+    {
+        var ctx = f.Ctx;
+        long n = count.Eval(f);
+        for (long i = 0 ; i < n ; i++)
+        {
+            ctx.Tick();
+            var r = body.Exec(f);
+            if (r == Flow.Break)
+                break;
+            if (r == Flow.Return)
+                return r;
+        }
+        return Flow.Normal;
+    }
+}
+
+sealed class ForList<T> : SNode
+{
+    readonly Node<List<T>> source;
+    readonly int slot;
+    readonly SNode body;
+    public ForList(Node source , int slot , SNode body)
+    {
+        this.source = (Node<List<T>>)source;
+        this.slot = slot;
+        this.body = body;
+    }
+    public override Flow Exec(Frame f)
+    {
+        var ctx = f.Ctx;
+        var list = source.Eval(f);
+        for (int i = 0 ; i < list.Count ; i++)
+        {
+            ctx.Tick();
+            f.Slots[slot] = new Cell<T> { Value = list[i] };
+            var r = body.Exec(f);
+            if (r == Flow.Break)
+                break;
+            if (r == Flow.Return)
+                return r;
+        }
+        return Flow.Normal;
+    }
+}
+
+sealed class ForArray<T> : SNode
+{
+    readonly Node<T[]> source;
+    readonly int slot;
+    readonly SNode body;
+    public ForArray(Node source , int slot , SNode body)
+    {
+        this.source = (Node<T[]>)source;
+        this.slot = slot;
+        this.body = body;
+    }
+    public override Flow Exec(Frame f)
+    {
+        var ctx = f.Ctx;
+        var array = source.Eval(f);
+        for (int i = 0 ; i < array.Length ; i++)
+        {
+            ctx.Tick();
+            f.Slots[slot] = new Cell<T> { Value = array[i] };
+            var r = body.Exec(f);
+            if (r == Flow.Break)
+                break;
+            if (r == Flow.Return)
+                return r;
+        }
+        return Flow.Normal;
+    }
+}
+
+sealed class ForString : SNode
+{
+    readonly Node<string> source;
+    readonly int slot;
+    readonly SNode body;
+    public ForString(Node source , int slot , SNode body)
+    {
+        this.source = (Node<string>)source;
+        this.slot = slot;
+        this.body = body;
+    }
+    public override Flow Exec(Frame f)
+    {
+        var ctx = f.Ctx;
+        var s = source.Eval(f);
+        for (int i = 0 ; i < s.Length ; i++)
+        {
+            ctx.Tick();
+            f.Slots[slot] = new Cell<char> { Value = s[i] };
+            var r = body.Exec(f);
+            if (r == Flow.Break)
+                break;
+            if (r == Flow.Return)
+                return r;
+        }
+        return Flow.Normal;
+    }
+}
+
+sealed class Break : SNode
+{
+    public override Flow Exec(Frame f) => Flow.Break;
+}
+
+sealed class Continue : SNode
+{
+    public override Flow Exec(Frame f) => Flow.Continue;
+}
+
+sealed class ReturnValue<R> : SNode
+{
+    readonly Node<R> value;
+    public ReturnValue(Node value) => this.value = (Node<R>)value;
+    public override Flow Exec(Frame f)
+    {
+        ((Frame<R>)f).Ret = value.Eval(f);
+        return Flow.Return;
+    }
+}
+
+sealed class ReturnVoid : SNode
+{
+    public override Flow Exec(Frame f) => Flow.Return;
+}
+
+sealed class Throw : SNode
+{
+    readonly Node<object> value;
+    public Throw(Node value) => this.value = (Node<object>)value;
+    public override Flow Exec(Frame f) => throw f.Ctx.Throw(value.Eval(f));
+}
+
+sealed class Rethrow : SNode
+{
+    readonly Node<JyunoError> error;
+    public Rethrow(Node error) => this.error = (Node<JyunoError>)error;
+    public override Flow Exec(Frame f) => throw ExecContext.Rethrow(error.Eval(f));
+}
+
+sealed class Try : SNode
+{
+    readonly SNode body, handler, final;
+    readonly int slot;
+    readonly UnitInfo unit;
+    public Try(SNode body , SNode handler , int slot , SNode final , UnitInfo unit)
+    {
+        this.body = body;
+        this.handler = handler;
+        this.slot = slot;
+        this.final = final;
+        this.unit = unit;
+    }
+    public override Flow Exec(Frame f)
+    {
+        var ctx = f.Ctx;
+        try
+        {
+            if (handler is null)
+                return body.Exec(f);
+            try
+            {
+                return body.Exec(f);
+            }
+            catch (Exception e) when (ctx.CatchFilter(e))
+            {
+                ctx.Unit = unit;
+                f.Slots[slot] = new Cell<JyunoError> { Value = ctx.ToError(e) };
+                return handler.Exec(f);
+            }
+        }
+        finally
+        {
+            if (final is not null)
+            {
+                ctx.Unit = unit;
+                final.Exec(f);
+            }
+        }
+    }
+}
+
+sealed class Ttl : SNode
+{
+    readonly Node<double> seconds;
+    readonly SNode body;
+    public Ttl(Node seconds , SNode body)
+    {
+        this.seconds = (Node<double>)seconds;
+        this.body = body;
+    }
+    public override Flow Exec(Frame f)
+    {
+        var ctx = f.Ctx;
+        var frame = ctx.PushTtl(seconds.Eval(f));
+        if (frame is null)
+            return Flow.Normal;
+        try
+        {
+            return body.Exec(f);
+        }
+        catch (Exception e) when (ExecContext.IsTtlOf(e , frame))
+        {
+            return Flow.Normal;
+        }
+        finally
+        {
+            ctx.PopTtl(frame);
+        }
+    }
+}
+
+sealed class Import : SNode
+{
+    readonly Interpreter interp;
+    readonly UnitInfo unit;
+    public Import(Interpreter interp , UnitInfo unit)
+    {
+        this.interp = interp;
+        this.unit = unit;
+    }
+    public override Flow Exec(Frame f)
+    {
+        interp.RunImport(unit);
+        return Flow.Normal;
+    }
+}
+
+sealed class ImportPath : SNode
+{
+    readonly Interpreter interp;
+    readonly Node<string> path;
+    readonly UnitInfo importer;
+    public ImportPath(Interpreter interp , Node path , UnitInfo importer)
+    {
+        this.interp = interp;
+        this.path = (Node<string>)path;
+        this.importer = importer;
+    }
+    public override Flow Exec(Frame f)
+    {
+        var unit = f.Ctx.Program.ImportAtRunTime(path.Eval(f) , importer);
+        interp.RunImport(unit);
+        return Flow.Normal;
+    }
+}

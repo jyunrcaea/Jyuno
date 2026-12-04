@@ -1,0 +1,579 @@
+using Jyuno.Syntax;
+
+namespace Jyuno.Semantics;
+
+sealed partial class Checker
+{
+    void bindStatements(IReadOnlyList<Stmt> statements , BBlock block , Ctx c , bool topLevel)
+    {
+        foreach (var stmt in statements)
+        {
+            var b = bindStatement(stmt , c , topLevel);
+            if (b is not null)
+            {
+                b.Line = stmt.Pos.Line;
+                block.Statements.Add(b);
+            }
+        }
+    }
+
+    BBlock bindBlock(BlockStmt block , Ctx c , Action<Ctx , BBlock>? prepare = null)
+    {
+        var inner = c.Copy();
+        inner.Scope = new Scope(c.Scope , c.Body);
+        var b = new BBlock { Line = block.Pos.Line };
+        prepare?.Invoke(inner , b);
+        bindStatements(block.Statements , b , inner , topLevel: false);
+        c.HasValueReturn |= inner.HasValueReturn;
+        return b;
+    }
+
+    BStmt? bindStatement(Stmt stmt , Ctx c , bool topLevel)
+    {
+        switch (stmt)
+        {
+            case UsingStmt:
+                if (!topLevel)
+                    error(c , stmt.Pos , "using은 파일 맨 위에만 쓸수 있습니다.");
+                return null; // 선언 단계에서 처리
+            case FuncDecl:
+            case NamespaceDecl:
+                if (!topLevel)
+                    error(c , stmt.Pos , stmt is FuncDecl ? "함수 안이나 블록 안에는 함수를 선언할수 없습니다. 람다({ x => ... })를 쓰세요." : "네임스페이스는 파일 최상위에만 선언할수 있습니다.");
+                return null;
+            case ImportStmt imp:
+                return bindImport(imp , c);
+            case VarDeclStmt d:
+                return bindVarDecl(d , c , topLevel);
+            case AssignStmt a:
+                return bindAssign(a , c);
+            case ExprStmt e:
+            {
+                int before = errors.Count;
+                var x = bindExpr(e.Expr , c , statement: true);
+                if (x is not BCall && x is not BError && !c.Interactive && errors.Count == before)
+                    error(c , e.Pos , "값만 있는 문장은 쓸수 없습니다. (함수 호출이나 대입만 문장이 됩니다)");
+                return new BExprStmt { Expr = x };
+            }
+            case IfStmt i:
+                return bindIf(i , c);
+            case WhileStmt w:
+            {
+                var cond = condition(w.Condition , c);
+                var loop = c.Copy();
+                loop.Loops++;
+                return new BWhile { Condition = cond , Body = bindBlock(w.Body , loop) };
+            }
+            case RepeatStmt r:
+            {
+                var count = bindExpr(r.Count , c);
+                count = integral(count , c , r.Count.Pos , "repeat의 횟수");
+                var loop = c.Copy();
+                loop.Loops++;
+                return new BRepeat { Count = count , Body = bindBlock(r.Body , loop) };
+            }
+            case ForStmt f:
+                return bindFor(f , c);
+            case TtlStmt t:
+            {
+                if (c.Constexpr)
+                    error(c , t.Pos , "constexpr 함수에서는 ttl을 쓸수 없습니다.");
+                var secs = coerce(bindExpr(t.Seconds , c) , PrimType.Double , c , t.Seconds.Pos , "ttl의 시간(초)");
+                return new BTtl { Seconds = secs , Body = bindBlock(t.Body , c) };
+            }
+            case TryStmt t:
+                return bindTry(t , c);
+            case BreakStmt:
+                if (c.Loops == 0)
+                    error(c , stmt.Pos , "break는 반복문 안에서만 쓸수 있습니다.");
+                else if (c.InFinally)
+                    error(c , stmt.Pos , "finally 블록에서는 break를 쓸수 없습니다.");
+                return new BBreak();
+            case ContinueStmt:
+                if (c.Loops == 0)
+                    error(c , stmt.Pos , "continue는 반복문 안에서만 쓸수 있습니다.");
+                else if (c.InFinally)
+                    error(c , stmt.Pos , "finally 블록에서는 continue를 쓸수 없습니다.");
+                return new BContinue();
+            case ReturnStmt ret:
+                return bindReturn(ret , c);
+            case ThrowStmt th:
+            {
+                if (th.Value is null)
+                {
+                    if (c.CatchVariable is null)
+                    {
+                        error(c , th.Pos , "값 없는 throw는 catch 블록 안에서만 쓸수 있습니다.");
+                        return new BThrow();
+                    }
+                    return new BThrow { Value = new BVar { Symbol = c.CatchVariable , Type = ErrorType.Instance , Pos = th.Pos } , Rethrow = true };
+                }
+                var v = bindExpr(th.Value , c);
+                return new BThrow { Value = coerce(v , PrimType.Object , c , th.Value.Pos , "던질 값") };
+            }
+            case BlockStmt b:
+                return bindBlock(b , c);
+            default:
+                error(c , stmt.Pos , "알수 없는 문장입니다.");
+                return null;
+        }
+    }
+
+    BExpr condition(Expr e , Ctx c)
+    {
+        var x = bindExpr(e , c);
+        return coerce(x , PrimType.Bool , c , e.Pos , "조건");
+    }
+
+    BExpr integral(BExpr x , Ctx c , SourcePos pos , string what)
+    {
+        var t = x.Type.Find();
+        if (t is TypeVar v)
+        {
+            if (!Unifier.Unify(v , new TypeVar(VarKind.Integral)))
+                error(c , pos , $"{what}는 정수여야 합니다.");
+            return x;
+        }
+        if (!Unifier.IsIntegral(t))
+            error(c , pos , $"{what}는 정수여야 합니다. ('{t.Show()}')");
+        return x;
+    }
+
+    // ---------- if와 null 좁히기 ----------
+    BStmt bindIf(IfStmt i , Ctx c)
+    {
+        var cond = condition(i.Condition , c);
+        var (whenTrue, whenFalse) = nullChecks(i.Condition , c);
+        var thenCtx = narrow(c , whenTrue , i.Then);
+        var then = bindBlock(i.Then , thenCtx);
+        c.HasValueReturn |= thenCtx.HasValueReturn;
+        BStmt? otherwise = null;
+        if (i.Else is not null)
+        {
+            var elseCtx = narrow(c , whenFalse , i.Else);
+            otherwise = i.Else is IfStmt ei ? bindIf(ei , elseCtx) : bindBlock((BlockStmt)i.Else , elseCtx);
+            if (otherwise is not null)
+                otherwise.Line = i.Else.Pos.Line;
+            c.HasValueReturn |= elseCtx.HasValueReturn;
+        }
+        return new BIf { Condition = cond , Then = then , Else = otherwise };
+    }
+
+    // 조건이 참/거짓일 때 null이 아닌 변수 (x != null, x == null, a && b)
+    (List<VariableSymbol> whenTrue, List<VariableSymbol> whenFalse) nullChecks(Expr cond , Ctx c)
+    {
+        var t = new List<VariableSymbol>();
+        var f = new List<VariableSymbol>();
+        switch (cond)
+        {
+            case BinaryExpr { Op: BinaryOp.Ne or BinaryOp.Eq } b:
+            {
+                Expr? other = b.Right is LiteralExpr { Kind: LiteralKind.Null } ? b.Left : b.Left is LiteralExpr { Kind: LiteralKind.Null } ? b.Right : null;
+                if (other is NameExpr n && lookup(n.Name , c , n.Global , n.Pos , quiet: true) is VariableSymbol v)
+                    (b.Op == BinaryOp.Ne ? t : f).Add(v);
+                break;
+            }
+            case BinaryExpr { Op: BinaryOp.AndAlso } and:
+                t.AddRange(nullChecks(and.Left , c).whenTrue);
+                t.AddRange(nullChecks(and.Right , c).whenTrue);
+                break;
+            case BinaryExpr { Op: BinaryOp.OrElse } or:
+                f.AddRange(nullChecks(or.Left , c).whenFalse);
+                f.AddRange(nullChecks(or.Right , c).whenFalse);
+                break;
+            case UnaryExpr { Op: UnaryOp.Not } not:
+                var inner = nullChecks(not.Operand , c);
+                t.AddRange(inner.whenFalse);
+                f.AddRange(inner.whenTrue);
+                break;
+        }
+        return (t, f);
+    }
+
+    Ctx narrow(Ctx c , List<VariableSymbol> vars , Stmt body)
+    {
+        if (vars.Count == 0)
+            return c;
+        var n = c.Copy();
+        n.Narrowed = c.Narrowed is null ? new() : new(c.Narrowed);
+        foreach (var v in vars)
+        {
+            if (assigns(body , v.Name))
+                continue;
+            var inner = nonNull(v.Type);
+            if (inner is not null)
+                n.Narrowed[v] = inner;
+        }
+        return n;
+    }
+
+    // null 가능 타입의 안쪽 타입 (아직 변수인데 null이 들어온 적이 있으면 T?로 정함)
+    static JType? nonNull(JType type)
+    {
+        var t = type.Find();
+        if (t is NullableType n)
+            return n.Inner;
+        if (t is TypeVar { Nullable: true } v)
+        {
+            var inner = new TypeVar(v.Kind) { Min = v.Min , Max = v.Max };
+            v.Nullable = false;
+            var kind = v.Kind;
+            v.Kind = VarKind.Any;
+            if (Unifier.Unify(v , new NullableType(inner)))
+                return inner;
+            v.Nullable = true;
+            v.Kind = kind;
+        }
+        return null;
+    }
+
+    static bool assigns(Stmt s , string name) => s switch {
+        AssignStmt a => a.Target is NameExpr n && n.Name == name,
+        VarDeclStmt d => d.Name == name,
+        BlockStmt b => b.Statements.Any(x => assigns(x , name)),
+        IfStmt i => assigns(i.Then , name) || (i.Else is not null && assigns(i.Else , name)),
+        WhileStmt w => assigns(w.Body , name),
+        RepeatStmt r => assigns(r.Body , name),
+        ForStmt f => f.Variable == name || assigns(f.Body , name),
+        TtlStmt t => assigns(t.Body , name),
+        TryStmt t => assigns(t.Body , name) || (t.Catch is not null && assigns(t.Catch , name)) || (t.Finally is not null && assigns(t.Finally , name)),
+        _ => false
+    };
+
+    // ---------- for ----------
+    BStmt bindFor(ForStmt f , Ctx c)
+    {
+        var source = bindExpr(f.Source , c);
+        var t = source.Type.Find();
+        JType element;
+        ForKind kind;
+        switch (t)
+        {
+            case ListType l:
+                element = l.Element;
+                kind = ForKind.List;
+                break;
+            case ArrayType a:
+                element = a.Element;
+                kind = ForKind.Array;
+                break;
+            case PrimType { Kind: Prim.String }:
+                element = PrimType.Char;
+                kind = ForKind.String;
+                break;
+            case TypeVar v:
+                element = new TypeVar();
+                kind = ForKind.List;
+                if (!Unifier.Unify(v , new ListType(element)))
+                    error(c , f.Source.Pos , "for의 대상은 리스트, 배열, 문자열이어야 합니다.");
+                break;
+            default:
+                error(c , f.Source.Pos , $"for의 대상은 리스트, 배열, 문자열이어야 합니다. ('{t.Show()}')");
+                element = PrimType.Object;
+                kind = ForKind.List;
+                break;
+        }
+        if (lookupLocal(f.Variable , c) is not null)
+            error(c , f.Pos , $"'{f.Variable}'은(는) 이미 있는 변수입니다. for 변수는 새 이름이어야 합니다.");
+        VariableSymbol variable = null!;
+        var loop = c.Copy();
+        loop.Loops++;
+        var body = bindBlock(f.Body , loop , (inner , block) => {
+            variable = declareLocal(f.Variable , element , inner , f.Pos , blockScoped: true);
+            block.Locals.Add(variable);
+        });
+        return new BFor { Variable = variable , Source = source , Kind = kind , Body = body };
+    }
+
+    VariableSymbol? lookupLocal(string name , Ctx c)
+    {
+        for (var s = c.Scope ; s is not null ; s = s.Parent)
+            if (s.Vars.TryGetValue(name , out var v))
+                return v;
+        return null;
+    }
+
+    // ---------- try ----------
+    BStmt bindTry(TryStmt t , Ctx c)
+    {
+        var body = bindBlock(t.Body , c);
+        VariableSymbol? catchVar = null;
+        BBlock? handler = null;
+        if (t.Catch is not null)
+        {
+            var cc = c.Copy();
+            handler = bindBlock(t.Catch , cc , (inner , block) => {
+                string name = t.CatchVariable ?? "$error";
+                if (t.CatchVariable is not null && lookupLocal(name , c) is not null)
+                    error(c , t.Catch.Pos , $"'{name}'은(는) 이미 있는 변수입니다.");
+                catchVar = declareLocal(name , ErrorType.Instance , inner , t.Catch.Pos , blockScoped: true);
+                block.Locals.Add(catchVar);
+                inner.CatchVariable = catchVar;
+            });
+            c.HasValueReturn |= cc.HasValueReturn;
+        }
+        BBlock? fin = null;
+        if (t.Finally is not null)
+        {
+            var fc = c.Copy();
+            fc.InFinally = true;
+            fin = bindBlock(t.Finally , fc);
+            if (fc.HasValueReturn)
+                c.HasValueReturn = true;
+        }
+        return new BTry { Body = body , CatchVariable = catchVar , Catch = handler , Finally = fin };
+    }
+
+    // ---------- return ----------
+    BStmt bindReturn(ReturnStmt ret , Ctx c)
+    {
+        if (c.InFinally)
+            error(c , ret.Pos , "finally 블록에서는 return을 쓸수 없습니다.");
+        if (ret.Value is null)
+        {
+            if (c.Body.IsTopLevel)
+                return new BReturn();
+            if (!Unifier.Unify(c.Body.Return , PrimType.Void) && !Unifier.IsVoid(c.Body.Return))
+                error(c , ret.Pos , $"값을 반환해야 합니다. (반환 타입 {c.Body.Return.Find().Show()})");
+            return new BReturn();
+        }
+        var expected = c.Body.Return.Find();
+        var value = bindExpr(ret.Value , c , expected: expected is TypeVar ? null : expected);
+        if (Unifier.IsVoid(value.Type))
+        {
+            error(c , ret.Value.Pos , "반환값이 없는 함수의 결과는 반환할수 없습니다.");
+            return new BReturn();
+        }
+        c.HasValueReturn = true;
+        if (Unifier.IsVoid(c.Body.Return))
+        {
+            error(c , ret.Pos , "void 함수는 값을 반환할수 없습니다.");
+            return new BReturn();
+        }
+        return new BReturn { Value = coerce(value , c.Body.Return , c , ret.Value.Pos , "반환값") };
+    }
+
+    // ---------- import ----------
+    BStmt? bindImport(ImportStmt imp , Ctx c)
+    {
+        if (c.Constexpr)
+        {
+            error(c , imp.Pos , "constexpr 함수에서는 import를 쓸수 없습니다.");
+            return null;
+        }
+        var path = coerce(bindExpr(imp.Path , c) , PrimType.String , c , imp.Path.Pos , "import의 경로");
+        string? constant = program.TryConstantString(path);
+        if (constant is null)
+            return new BImport { Path = path , Importer = c.Unit };
+        UnitInfo? unit;
+        try
+        {
+            unit = program.ImportAtCompileTime(constant , c.Unit , imp.Pos);
+        }
+        catch (JyunoException e)
+        {
+            error(c , imp.Pos , e.Message);
+            return null;
+        }
+        if (unit is null)
+            return null;
+        // 불러온 파일의 최상위 이름을 이 파일에서 쓸수 있게 함 (import 줄 이후)
+        foreach (var (name, sym) in unit.Exports)
+        {
+            if (c.Unit.Root.TryGetValue(name , out var existing) && existing != sym)
+            {
+                if (existing is VariableSymbol { Unit: var u } && u == c.Unit && !c.Unit.Globals.Contains((VariableSymbol)existing))
+                    continue;
+                error(c , imp.Pos , $"불러온 '{name}'이(가) 이 파일의 이름과 겹칩니다.");
+                continue;
+            }
+            c.Unit.Root[name] = sym;
+        }
+        return new BImport { Unit = unit , Importer = c.Unit };
+    }
+
+    // ---------- 선언과 대입 ----------
+    BStmt? bindVarDecl(VarDeclStmt d , Ctx c , bool topLevel)
+    {
+        VariableSymbol v;
+        if (c.Body.IsTopLevel)
+        {
+            // 최상위의 선언은 미리 만든 전역 변수
+            if (c.Unit.Root.TryGetValue(d.Name , out var existing) && existing is VariableSymbol gv
+                && gv.Scope == VarScope.Global && gv.Unit == c.Unit && gv.Pos == d.Pos)
+                v = gv;
+            else
+            {
+                error(c , d.Pos , $"'{d.Name}'은(는) 이미 있는 이름입니다.");
+                return null;
+            }
+        }
+        else
+        {
+            if (lookupLocal(d.Name , c) is not null)
+            {
+                error(c , d.Pos , $"'{d.Name}'은(는) 이미 있는 변수입니다.");
+                return null;
+            }
+            v = declareLocal(d.Name , d.Type is null ? new TypeVar() : resolveType(d.Type , c.Unit) , c , d.Pos);
+            v.Const = d.Const;
+        }
+        if (d.Init is null)
+            return new BAssign { Target = new BVar { Symbol = v , Type = v.Type , Pos = d.Pos } , Value = new BDefault { Type = v.Type , Pos = d.Pos } };
+        var expected = d.Type is null ? null : v.Type;
+        var value = bindExpr(d.Init , c , expected: expected);
+        if (Unifier.IsVoid(value.Type))
+        {
+            error(c , d.Init.Pos , "반환값이 없는 함수의 결과는 대입할수 없습니다.");
+            return null;
+        }
+        if (d.Auto && !d.Const)
+        {
+            // auto는 오른쪽 값의 타입으로 바로 정함
+            Unifier.Resolve(value.Type);
+        }
+        value = coerce(value , v.Type , c , d.Init.Pos , $"'{d.Name}'의 값");
+        if (d.Const)
+        {
+            v.Const = true;
+            v.ConstInit = value;
+            program.Consts.Add(v);
+            return null; // 상수는 쓰이는 곳에 값이 들어감
+        }
+        return new BAssign { Target = new BVar { Symbol = v , Type = v.Type , Pos = d.Pos } , Value = value };
+    }
+
+    BStmt? bindAssign(AssignStmt a , Ctx c)
+    {
+        BExpr target;
+        if (a.Target is NameExpr n)
+        {
+            var sym = lookup(n.Name , c , n.Global , n.Pos , quiet: true);
+            if (sym is null && a.Op is null && !n.Global)
+            {
+                // 첫 대입: 새 변수 (함수 안이면 함수 전체의 지역 변수)
+                var value0 = bindExpr(a.Value , c);
+                if (Unifier.IsVoid(value0.Type))
+                {
+                    error(c , a.Value.Pos , "반환값이 없는 함수의 결과는 대입할수 없습니다.");
+                    return null;
+                }
+                if (c.Constexpr && c.Body.IsTopLevel)
+                    error(c , a.Pos , "constexpr에서는 전역 변수를 쓸수 없습니다.");
+                var v = declareLocal(n.Name , value0.Type , c , n.Pos);
+                return new BAssign { Target = new BVar { Symbol = v , Type = v.Type , Pos = n.Pos } , Value = value0 };
+            }
+            switch (sym)
+            {
+                case VariableSymbol v:
+                    if (v.Const)
+                    {
+                        error(c , a.Pos , $"상수 '{n.Name}'에는 대입할수 없습니다.");
+                        return null;
+                    }
+                    if (c.Constexpr && v.Scope == VarScope.Global)
+                        error(c , a.Pos , "constexpr 함수에서는 전역 변수를 쓸수 없습니다.");
+                    target = new BVar { Symbol = v , Type = v.Type , Pos = n.Pos };
+                    break;
+                case PropertySymbol p:
+                    if (p.Setter is null)
+                    {
+                        error(c , a.Pos , $"'{p.FullName}'은(는) 읽기 전용입니다.");
+                        return null;
+                    }
+                    target = new BProperty { Symbol = p , Type = p.Type , Pos = n.Pos };
+                    break;
+                case null:
+                    error(c , n.Pos , $"'{n.Name}'이(가) 없습니다.");
+                    return null;
+                default:
+                    error(c , n.Pos , $"'{n.Name}'은(는) 변수가 아니라서 대입할수 없습니다.");
+                    return null;
+            }
+        }
+        else if (a.Target is MemberExpr m)
+        {
+            var sym = tryResolveSymbol(m , c);
+            if (sym is PropertySymbol p)
+            {
+                if (p.Setter is null)
+                {
+                    error(c , a.Pos , $"'{p.FullName}'은(는) 읽기 전용입니다.");
+                    return null;
+                }
+                target = new BProperty { Symbol = p , Type = p.Type , Pos = m.Pos };
+            }
+            else if (sym is VariableSymbol v && !v.Const)
+                target = new BVar { Symbol = v , Type = v.Type , Pos = m.Pos };
+            else
+            {
+                error(c , m.Pos , sym is null
+                    ? $"'.{m.Name}'에는 대입할수 없습니다. (2.0에서 점은 멤버 접근이라 'a.b = 3'은 변수 'a.b'를 만들지 않습니다)"
+                    : $"'{m.Name}'에는 대입할수 없습니다.");
+                return null;
+            }
+        }
+        else if (a.Target is IndexExpr ix)
+        {
+            var obj = bindExpr(ix.Target , c);
+            var idx = bindIndexValue(ix.Index , c);
+            var t = obj.Type.Find();
+            JType element;
+            if (t is ListType l)
+                element = l.Element;
+            else if (t is ArrayType arr)
+                element = arr.Element;
+            else
+            {
+                error(c , ix.Pos , t is PrimType { Kind: Prim.String } ? "문자열의 글자는 바꿀수 없습니다." : $"'{t.Show()}'에는 인덱스로 대입할수 없습니다.");
+                return null;
+            }
+            target = new BIndex { Target = obj , Index = idx , Type = element , Pos = ix.Pos };
+        }
+        else
+        {
+            error(c , a.Pos , "대입할수 없는 대상입니다.");
+            return null;
+        }
+
+        BExpr value;
+        if (a.Op is BinaryOp op)
+        {
+            var right = bindExpr(a.Value , c);
+            var current = readAgain(target);
+            if (op == BinaryOp.Coalesce)
+                value = bindCoalesce(current , right , c , a.Pos);
+            else
+                value = binaryOp(op , current , right , c , a.Pos);
+            // 복합 대입: 결과를 대상의 타입으로 (C#처럼 명시적 변환, 단 오른쪽 값은 대상 타입으로 암시적 변환이 되어야 함)
+            var tt = target.Type.Find();
+            var vt = value.Type.Find();
+            if (!Unifier.SameType(tt , vt) && tt is not TypeVar && vt is not TypeVar && !Unifier.Implicit(vt , tt))
+            {
+                var rt = right.Type.Find();
+                if ((rt is TypeVar || Unifier.Implicit(rt , tt)) && Unifier.Explicit(vt , tt))
+                    value = new BConvert { Operand = value , Type = tt , Explicit = true , Pos = a.Pos };
+            }
+        }
+        else
+        {
+            var expected = target.Type.Find();
+            value = bindExpr(a.Value , c , expected: expected is TypeVar ? null : expected);
+        }
+        if (Unifier.IsVoid(value.Type))
+        {
+            error(c , a.Value.Pos , "반환값이 없는 함수의 결과는 대입할수 없습니다.");
+            return null;
+        }
+        value = coerce(value , target.Type , c , a.Value.Pos , "대입할 값");
+        return new BAssign { Target = target , Value = value , Compound = a.Op is not null };
+    }
+
+    // 복합 대입의 현재 값 (대상을 한번 더 읽음)
+    static BExpr readAgain(BExpr target) => target switch {
+        BVar v => new BVar { Symbol = v.Symbol , Type = v.Type , Pos = v.Pos },
+        BProperty p => new BProperty { Symbol = p.Symbol , Type = p.Type , Pos = p.Pos },
+        BIndex i => new BIndex { Target = i.Target , Index = i.Index , Type = i.Type , Pos = i.Pos },
+        _ => target
+    };
+}

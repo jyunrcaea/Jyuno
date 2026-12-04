@@ -1,0 +1,985 @@
+using System.Globalization;
+using System.Numerics;
+using System.Reflection;
+using Jyuno.Execution;
+using Jyuno.Syntax;
+
+namespace Jyuno.Semantics;
+
+/// <summary>
+/// 검사가 끝난 트리의 마무리: 남은 타입 변수를 기본 타입으로 정하고, .NET 타입과 변환을 채우고,
+/// const와 constexpr 호출을 미리 계산합니다. 두 실행 엔진은 이 결과를 그대로 씁니다.
+/// </summary>
+sealed class Finalizer
+{
+    readonly ScriptProgram program;
+    readonly Dictionary<BExpr , BExpr> done = new(RefEq.Instance);
+    readonly Dictionary<BExpr , BExpr> folded = new(RefEq.Instance);
+    UnitInfo? unit;
+    JType returnType = PrimType.Object;
+
+    Finalizer(ScriptProgram program) => this.program = program;
+
+    void error(SourcePos pos , string message) => program.Errors.Add(new Diagnostic(unit?.File , pos , message));
+
+    // ================= 진입점 =================
+
+    public static void Run(ScriptProgram program , UnitInfo? interactive)
+    {
+        var f = new Finalizer(program);
+        foreach (var (read, unit) in program.PlainReads)
+        {
+            if (read.Type.Find() is FuncType && read is BVar or BConvert)
+            {
+                f.unit = unit;
+                string name = read is BVar v ? v.Symbol.Name : ((BVar)((BConvert)read).Operand).Symbol.Name;
+                f.error(read.Pos , $"'{name}'에는 함수가 담겨서 이름만 쓰면 호출인데, 이 자리에서는 아직 타입을 몰라서 값으로 읽었습니다. 값은 ':{name}'로, 호출은 인자와 함께 쓰거나 괄호로 감싸세요.");
+            }
+        }
+        program.PlainReads.Clear();
+        // 1단계: 타입과 변환
+        while (program.PendingInstances.Count > 0 || program.PendingUnits.Count > 0)
+        {
+            var instances = program.PendingInstances.ToList();
+            var units = program.PendingUnits.ToList();
+            program.PendingInstances.Clear();
+            program.PendingUnits.Clear();
+            foreach (var inst in instances)
+                f.instance(inst);
+            foreach (var u in units)
+                f.unitBody(u , u == interactive);
+            foreach (var c in program.Consts)
+                if (c.ConstInit is not null && !c.ConstReady)
+                {
+                    f.unit = c.Unit;
+                    c.Type = f.rt(c.Type);
+                    c.ConstInit = f.X(c.ConstInit);
+                }
+            // 2단계: 미리 계산
+            foreach (var c in program.Consts)
+                f.constValue(c);
+            foreach (var inst in instances)
+            {
+                f.unit = inst.Symbol.Unit;
+                f.foldBlock(inst.Block);
+            }
+            foreach (var u in units)
+            {
+                f.unit = u;
+                f.foldBlock(u.Block);
+            }
+        }
+    }
+
+    /// <summary>함수 인스턴스 하나만 마무리 (미리 계산에 필요할 때)</summary>
+    public static void FinalizeInstance(ScriptProgram program , FunctionInstance inst)
+    {
+        var f = new Finalizer(program);
+        f.instance(inst);
+    }
+
+    /// <summary>import 경로처럼 컴파일할 때 값이 정해져야 하는 식 (정해지지 않으면 null)</summary>
+    public static object? TryConstant(ScriptProgram program , BExpr expr)
+    {
+        if (expr is BLiteral { Value: string s })
+            return s;
+        var f = new Finalizer(program);
+        int errors = program.Errors.Count;
+        var x = f.F(f.X(expr));
+        if (program.Errors.Count > errors)
+            return null;
+        return x is BLiteral lit ? lit.Value : null;
+    }
+
+    // ================= 1단계 =================
+
+    JType rt(JType t)
+    {
+        Unifier.Resolve(t);
+        return t.Find();
+    }
+
+    Type clr(JType t) => rt(t).Clr;
+
+    void instance(FunctionInstance inst)
+    {
+        unit = inst.Symbol.Unit;
+        for (int i = 0 ; i < inst.ParamTypes.Length ; i++)
+            inst.ParamTypes[i] = rt(inst.ParamTypes[i]);
+        inst.ReturnType = rt(inst.ReturnType);
+        foreach (var v in inst.Body.Locals)
+            v.Type = rt(v.Type);
+        returnType = inst.ReturnType;
+        block(inst.Block);
+        if (inst.Symbol.Constexpr && inst.Symbol.DeclaredReturn is null && inst.ReturnType is not (PrimType { Kind: not (Prim.Object or Prim.Void) } or NullableType))
+            error(inst.Symbol.Decl.Pos , $"constexpr 함수는 바꿀수 없는 값(숫자, char, bool, string)만 반환할수 있습니다. ('{inst.ReturnType.Show()}')");
+    }
+
+    void unitBody(UnitInfo u , bool interactive)
+    {
+        unit = u;
+        foreach (var g in u.Globals)
+            g.Type = rt(g.Type);
+        foreach (var v in u.TopLevel.Locals)
+            v.Type = rt(v.Type);
+        returnType = PrimType.Object;
+        block(u.Block);
+        // REPL: 마지막 문장이 값이면 그 값을 돌려줌
+        if (interactive && u.Block.Statements.Count > 0 && u.Block.Statements[^1] is BExprStmt { Expr: var last } es
+            && last.Clr != typeof(void))
+        {
+            u.Block.Statements[^1] = new BReturn { Value = conv(last , PrimType.Object) , Line = es.Line };
+        }
+    }
+
+    void block(BBlock b)
+    {
+        foreach (var v in b.Locals)
+            v.Type = rt(v.Type);
+        for (int i = 0 ; i < b.Statements.Count ; i++)
+            stmt(b.Statements[i]);
+    }
+
+    void stmt(BStmt s)
+    {
+        switch (s)
+        {
+            case BBlock b:
+                block(b);
+                break;
+            case BExprStmt e:
+                e.Expr = X(e.Expr);
+                break;
+            case BAssign a:
+                a.Target = X(a.Target);
+                a.Value = conv(X(a.Value) , a.Target.Type);
+                break;
+            case BIf i:
+                i.Condition = X(i.Condition);
+                block(i.Then);
+                if (i.Else is not null)
+                    stmt(i.Else);
+                break;
+            case BWhile w:
+                w.Condition = X(w.Condition);
+                block(w.Body);
+                break;
+            case BRepeat r:
+                r.Count = conv(X(r.Count) , PrimType.Long);
+                block(r.Body);
+                break;
+            case BFor f:
+                f.Variable.Type = rt(f.Variable.Type);
+                f.Source = X(f.Source);
+                block(f.Body);
+                break;
+            case BReturn ret:
+                if (ret.Value is not null)
+                    ret.Value = conv(X(ret.Value) , returnType);
+                break;
+            case BThrow th:
+                if (th.Value is not null)
+                    th.Value = th.Rethrow ? X(th.Value) : conv(X(th.Value) , PrimType.Object);
+                break;
+            case BTry t:
+                block(t.Body);
+                if (t.CatchVariable is not null)
+                    t.CatchVariable.Type = ErrorType.Instance;
+                if (t.Catch is not null)
+                    block(t.Catch);
+                if (t.Finally is not null)
+                    block(t.Finally);
+                break;
+            case BTtl t:
+                t.Seconds = conv(X(t.Seconds) , PrimType.Double);
+                block(t.Body);
+                break;
+            case BImport imp:
+                if (imp.Path is not null)
+                    imp.Path = X(imp.Path);
+                break;
+        }
+    }
+
+    /// <summary>식 하나 마무리 (같은 노드가 두 곳에 있으면 한번만)</summary>
+    BExpr X(BExpr e)
+    {
+        if (e.Done)
+            return e;
+        if (done.TryGetValue(e , out var r))
+            return r;
+        r = xcore(e);
+        if (r.Clr is null)
+            r.Clr = r.Type is null ? typeof(object) : clr(r.Type);
+        r.Done = true;
+        done[e] = r;
+        done[r] = r;
+        return r;
+    }
+
+    BExpr xcore(BExpr e)
+    {
+        e.Type = e.Type is null ? PrimType.Object : rt(e.Type);
+        switch (e)
+        {
+            case BLiteral lit:
+                return literal(lit);
+            case BDefault:
+            case BVar:
+            case BProperty:
+                e.Clr = e.Type.Clr;
+                return e;
+            case BUnary u:
+                return unary(u);
+            case BBinary b:
+                return binary(b);
+            case BConditional c:
+                c.Condition = X(c.Condition);
+                c.WhenTrue = conv(X(c.WhenTrue) , c.Type);
+                c.WhenFalse = conv(X(c.WhenFalse) , c.Type);
+                c.Clr = c.Type.Clr;
+                return c;
+            case BConvert cv:
+            {
+                var operand = X(cv.Operand);
+                if (cv.Kind == ConvKind.ToInt32Checked)
+                {
+                    if (operand.Clr == typeof(int))
+                        return operand;
+                    if (Unifier.FromClr(operand.Clr) is not PrimType { IsIntegral: true })
+                    {
+                        error(cv.Pos , $"인덱스는 정수여야 합니다. ('{operand.Type.Show()}')");
+                        return operand;
+                    }
+                    cv.Operand = operand;
+                    cv.Clr = typeof(int);
+                    return cv;
+                }
+                if (cv.Explicit && !Unifier.Explicit(operand.Type , cv.Type) && !(operand.Type is NullableType n && Unifier.SameType(n.Inner , cv.Type)))
+                {
+                    error(cv.Pos , $"'{operand.Type.Show()}'을(를) '{cv.Type.Show()}'(으)로 바꿀수 없습니다.");
+                    return operand;
+                }
+                return conv(operand , cv.Type , cv.Pos);
+            }
+            case BCall call:
+                return this.call(call);
+            case BFuncValue fv:
+                return funcValue(fv);
+            case BLambda l:
+            {
+                foreach (var p in l.Params)
+                    p.Type = rt(p.Type);
+                foreach (var v in l.Body.Locals)
+                    v.Type = rt(v.Type);
+                l.Return = rt(l.Return);
+                var saved = returnType;
+                returnType = l.Return;
+                block(l.Block);
+                returnType = saved;
+                l.Clr = l.Type.Clr;
+                return l;
+            }
+            case BMember m:
+                return member(m);
+            case BIndex ix:
+                ix.Target = X(ix.Target);
+                ix.Index = conv(X(ix.Index) , PrimType.Int);
+                ix.Clr = ix.Type.Clr;
+                return ix;
+            case BList list:
+                list.Element = rt(list.Element);
+                for (int i = 0 ; i < list.Items.Count ; i++)
+                    list.Items[i] = conv(X(list.Items[i]) , list.Element);
+                list.Clr = list.Type.Clr;
+                return list;
+            default:
+                e.Clr = typeof(object);
+                return e;
+        }
+    }
+
+    // ---------- 상수 ----------
+    BExpr literal(BLiteral lit)
+    {
+        var t = lit.Type;
+        if (lit.Kind == LiteralKind.Null)
+        {
+            if (t is PrimType { IsValueType: true })
+                error(lit.Pos , $"null을 '{t.Show()}'에 넣을수 없습니다.");
+            lit.Value = null;
+            lit.Clr = t.Clr;
+            return lit;
+        }
+        if (t is NullableType nt)
+        {
+            // 값 상수가 null 가능 타입 자리에 바로 들어감: 안쪽 타입의 상수를 감쌈
+            var inner = new BLiteral { Value = lit.Value , Kind = lit.Kind , Suffix = lit.Suffix , Type = nt.Inner.Find() , Pos = lit.Pos };
+            var x = literal(inner);
+            x.Done = true;
+            return conv(x , t , lit.Pos);
+        }
+        lit.Clr = t.Clr;
+        switch (lit.Kind)
+        {
+            case LiteralKind.Integer:
+            {
+                var v = (BigInteger)lit.Value!;
+                if (t is not PrimType p || !p.IsNumeric)
+                {
+                    if (t is PrimType { Kind: Prim.Object })
+                    {
+                        lit.Value = v <= long.MaxValue ? (object)(long)v : (ulong)v;
+                        return lit;
+                    }
+                    error(lit.Pos , $"정수 상수를 '{t.Show()}'에 넣을수 없습니다.");
+                    return lit;
+                }
+                lit.Value = integer(v , p , lit.Pos);
+                return lit;
+            }
+            case LiteralKind.Real:
+            {
+                string text = (string)lit.Value!;
+                switch (t)
+                {
+                    case PrimType { Kind: Prim.Float }:
+                        lit.Value = float.Parse(text , NumberStyles.Float , CultureInfo.InvariantCulture);
+                        break;
+                    case PrimType { Kind: Prim.Decimal }:
+                        try
+                        {
+                            lit.Value = decimal.Parse(text , NumberStyles.Float , CultureInfo.InvariantCulture);
+                        }
+                        catch (OverflowException)
+                        {
+                            error(lit.Pos , $"실수 상수 {text}이(가) decimal의 범위를 벗어났습니다.");
+                            lit.Value = 0m;
+                        }
+                        break;
+                    case PrimType { Kind: Prim.Double } or PrimType { Kind: Prim.Object }:
+                        lit.Value = double.Parse(text , NumberStyles.Float , CultureInfo.InvariantCulture);
+                        break;
+                    default:
+                        error(lit.Pos , $"실수 상수를 '{t.Show()}'에 넣을수 없습니다.");
+                        break;
+                }
+                return lit;
+            }
+            default:
+                if (t is PrimType { Kind: Prim.Object })
+                    return lit;
+                return lit;
+        }
+    }
+
+    object integer(BigInteger v , PrimType p , SourcePos pos)
+    {
+        bool fits = p.Kind switch {
+            Prim.SByte => v >= sbyte.MinValue && v <= sbyte.MaxValue,
+            Prim.Byte => v >= byte.MinValue && v <= byte.MaxValue,
+            Prim.Short => v >= short.MinValue && v <= short.MaxValue,
+            Prim.UShort => v >= ushort.MinValue && v <= ushort.MaxValue,
+            Prim.Int => v >= int.MinValue && v <= int.MaxValue,
+            Prim.UInt => v >= uint.MinValue && v <= uint.MaxValue,
+            Prim.Long => v >= long.MinValue && v <= long.MaxValue,
+            Prim.ULong => v >= ulong.MinValue && v <= ulong.MaxValue,
+            _ => true
+        };
+        if (!fits)
+        {
+            error(pos , $"상수 {v}이(가) '{p.Show()}'의 범위를 벗어났습니다.");
+            v = 0;
+        }
+        return p.Kind switch {
+            Prim.SByte => (sbyte)v,
+            Prim.Byte => (byte)v,
+            Prim.Short => (short)v,
+            Prim.UShort => (ushort)v,
+            Prim.Int => (int)v,
+            Prim.UInt => (uint)v,
+            Prim.Long => (long)v,
+            Prim.ULong => (ulong)v,
+            Prim.Float => (float)v,
+            Prim.Double => (double)v,
+            Prim.Decimal => (decimal)v,
+            _ => (long)v
+        };
+    }
+
+    // ---------- 변환 ----------
+
+    /// <summary>값을 <paramref name="target"/> 타입으로 (.NET 타입이 같으면 그대로)</summary>
+    BExpr conv(BExpr x , JType target , SourcePos pos = default)
+    {
+        target = rt(target);
+        var t = target.Clr;
+        if (x.Clr == t)
+            return x;
+        if (pos == default)
+            pos = x.Pos;
+        var r = convClr(x , t , pos);
+        r.Type = target;
+        return r;
+    }
+
+    BExpr node(BExpr operand , Type to , ConvKind kind , SourcePos pos) => new BConvert {
+        Operand = operand , Clr = to , Kind = kind , Pos = pos , Type = Unifier.FromClr(to , null) , Done = true
+    };
+
+    static bool isNumeric(Type t) => Unifier.FromClr(t) is PrimType p && (p.IsNumeric || p.Kind == Prim.Char);
+    static Type? nullableInner(Type t) => Nullable.GetUnderlyingType(t);
+
+    BExpr convClr(BExpr x , Type to , SourcePos pos)
+    {
+        var from = x.Clr;
+        if (from == to)
+            return x;
+        if (to == typeof(object))
+            return node(x , to , from.IsValueType ? ConvKind.Box : ConvKind.Reference , pos);
+        if (from == typeof(object))
+            return node(x , to , to.IsValueType ? ConvKind.Unbox : ConvKind.Reference , pos);
+        if (isNumeric(from) && isNumeric(to))
+            return node(x , to , ConvKind.Numeric , pos);
+        if (nullableInner(to) is Type toInner)
+        {
+            if (from == toInner)
+                return node(x , to , ConvKind.Wrap , pos);
+            if (nullableInner(from) is Type fromInner && isNumeric(fromInner) && isNumeric(toInner))
+                return node(x , to , ConvKind.LiftedNumeric , pos);
+            if (isNumeric(from) && isNumeric(toInner))
+                return node(node(x , toInner , ConvKind.Numeric , pos) , to , ConvKind.Wrap , pos);
+        }
+        if (nullableInner(from) is Type inner)
+        {
+            if (inner == to)
+                return node(x , to , ConvKind.Unwrap , pos);
+            if (isNumeric(inner) && isNumeric(to))
+                return node(node(x , inner , ConvKind.Unwrap , pos) , to , ConvKind.Numeric , pos);
+        }
+        if (to.IsAssignableFrom(from))
+            return node(x , to , ConvKind.Reference , pos);
+        error(pos , $"'{Unifier.FromClr(from , null).Show()}'을(를) '{Unifier.FromClr(to , null).Show()}'(으)로 바꿀수 없습니다.");
+        return node(x , to , ConvKind.Reference , pos);
+    }
+
+    // ---------- 연산자 ----------
+    BExpr unary(BUnary u)
+    {
+        u.Operand = X(u.Operand);
+        if (u.Op == UnaryOp.Not)
+        {
+            u.Operand = conv(u.Operand , PrimType.Bool);
+            u.Clr = typeof(bool);
+            return u;
+        }
+        // 결과 타입으로 바꿔서 계산 (byte → int, -uint → long)
+        u.Operand = conv(u.Operand , u.Type);
+        u.Clr = u.Type.Clr;
+        var p = Unifier.Underlying(u.Type) as PrimType;
+        if (p is null || !(p.IsNumeric))
+            error(u.Pos , $"'{u.Type.Show()}'에는 이 연산자를 쓸수 없습니다.");
+        else if (u.Op == UnaryOp.Complement && !p.IsIntegral)
+            error(u.Pos , $"'{u.Type.Show()}'에는 ~를 쓸수 없습니다.");
+        else if (u.Op == UnaryOp.Negate && p.Kind == Prim.ULong)
+            error(u.Pos , "ulong에는 단항 -를 쓸수 없습니다.");
+        return u;
+    }
+
+    static bool isNullLiteral(BExpr e) => e is BLiteral { Kind: LiteralKind.Null };
+
+    BExpr binary(BBinary b)
+    {
+        b.Left = X(b.Left);
+        b.Right = X(b.Right);
+        var lt = b.Left.Type;
+        var rt_ = b.Right.Type;
+        switch (b.Op)
+        {
+            case BinaryOp.AndAlso:
+            case BinaryOp.OrElse:
+                b.Left = conv(b.Left , PrimType.Bool);
+                b.Right = conv(b.Right , PrimType.Bool);
+                b.OpType = typeof(bool);
+                b.Clr = typeof(bool);
+                return b;
+            case BinaryOp.Coalesce:
+            {
+                // 왼쪽은 T? 그대로, 오른쪽은 결과 타입
+                b.Right = conv(b.Right , b.Type);
+                b.OpType = b.Left.Clr;
+                b.Clr = b.Type.Clr;
+                return b;
+            }
+            case BinaryOp.Add when Unifier.IsString(lt) || Unifier.IsString(rt_) || Unifier.Underlying(lt) is PrimType { Kind: Prim.String } || Unifier.Underlying(rt_) is PrimType { Kind: Prim.String }:
+                b.Concat = true;
+                if (b.Left.Clr == typeof(string) && b.Right.Clr == typeof(string))
+                    b.OpType = typeof(string);
+                else
+                {
+                    b.Left = conv(b.Left , PrimType.Object);
+                    b.Right = conv(b.Right , PrimType.Object);
+                    b.OpType = typeof(object);
+                }
+                b.Clr = typeof(string);
+                b.Type = PrimType.String;
+                return b;
+            case BinaryOp.Eq:
+            case BinaryOp.Ne:
+                return equality(b);
+            case BinaryOp.Shl:
+            case BinaryOp.Shr:
+            {
+                var lu = Unifier.Underlying(lt) as PrimType;
+                var promoted = lu is null ? null : Unifier.PromoteUnary(lu);
+                if (promoted is null || !promoted.IsIntegral)
+                {
+                    error(b.Pos , $"'{lt.Show()}'에는 비트 이동을 쓸수 없습니다.");
+                    b.OpType = typeof(long);
+                    b.Clr = b.Type.Clr;
+                    return b;
+                }
+                b.Lifted = lt is NullableType;
+                b.Left = conv(b.Left , b.Lifted ? new NullableType(promoted) : promoted);
+                b.Right = conv(b.Right , b.Right.Type is NullableType ? new NullableType(PrimType.Int) : PrimType.Int);
+                b.Lifted |= b.Right.Type is NullableType;
+                b.OpType = promoted.Clr;
+                b.Type = b.Lifted ? new NullableType(promoted) : promoted;
+                b.Clr = b.Type.Clr;
+                return b;
+            }
+        }
+        // 숫자 (산술, 비교, 비트)
+        var l = Unifier.Underlying(lt) as PrimType;
+        var r = Unifier.Underlying(rt_) as PrimType;
+        bool lifted = lt is NullableType || rt_ is NullableType;
+        bool comparison = b.Op is BinaryOp.Lt or BinaryOp.Gt or BinaryOp.Le or BinaryOp.Ge;
+        if (b.Op is BinaryOp.And or BinaryOp.Or or BinaryOp.Xor && l is { Kind: Prim.Bool } && r is { Kind: Prim.Bool })
+        {
+            if (lifted)
+                error(b.Pos , $"bool?에는 '{opText(b.Op)}'를 쓸수 없습니다. ?? 로 bool을 만든 뒤 쓰세요.");
+            b.OpType = typeof(bool);
+            b.Clr = typeof(bool);
+            b.Type = PrimType.Bool;
+            return b;
+        }
+        var p = l is not null && r is not null ? Unifier.Promote(l , r) : null;
+        if (p is null)
+        {
+            error(b.Pos , $"'{lt.Show()}'와(과) '{rt_.Show()}'에는 '{opText(b.Op)}'를 쓸수 없습니다.");
+            b.OpType = typeof(long);
+            b.Clr = b.Type.Clr;
+            return b;
+        }
+        if (b.Op is BinaryOp.And or BinaryOp.Or or BinaryOp.Xor && !p.IsIntegral)
+            error(b.Pos , $"'{p.Show()}'에는 '{opText(b.Op)}'를 쓸수 없습니다. (정수만)");
+        JType operand = lifted ? new NullableType(p) : p;
+        b.Left = conv(b.Left , operand);
+        b.Right = conv(b.Right , operand);
+        b.Lifted = lifted;
+        b.OpType = p.Clr;
+        b.Type = comparison ? PrimType.Bool : operand;
+        b.Clr = b.Type.Clr;
+        return b;
+    }
+
+    static string opText(BinaryOp op) => op switch {
+        BinaryOp.And => "&", BinaryOp.Or => "|", BinaryOp.Xor => "^", BinaryOp.Add => "+", BinaryOp.Sub => "-",
+        BinaryOp.Mul => "*", BinaryOp.Div => "/", BinaryOp.Rem => "%", BinaryOp.Lt => "<", BinaryOp.Gt => ">",
+        BinaryOp.Le => "<=", BinaryOp.Ge => ">=", _ => op.ToString()
+    };
+
+    BExpr equality(BBinary b)
+    {
+        b.Type = PrimType.Bool;
+        b.Clr = typeof(bool);
+        var lt = b.Left.Type;
+        var rt_ = b.Right.Type;
+        if (isNullLiteral(b.Left) || isNullLiteral(b.Right))
+        {
+            b.Left = conv(b.Left , PrimType.Object);
+            b.Right = conv(b.Right , PrimType.Object);
+            b.OpType = typeof(object);
+            return b;
+        }
+        var l = Unifier.Underlying(lt) as PrimType;
+        var r = Unifier.Underlying(rt_) as PrimType;
+        bool lifted = lt is NullableType || rt_ is NullableType;
+        if (l is not null && r is not null && Unifier.Promote(l , r) is PrimType p)
+        {
+            JType operand = lifted ? new NullableType(p) : p;
+            b.Left = conv(b.Left , operand);
+            b.Right = conv(b.Right , operand);
+            b.Lifted = lifted;
+            b.OpType = p.Clr;
+            return b;
+        }
+        if (l is { Kind: Prim.Bool } && r is { Kind: Prim.Bool })
+        {
+            JType operand = lifted ? new NullableType(PrimType.Bool) : PrimType.Bool;
+            b.Left = conv(b.Left , operand);
+            b.Right = conv(b.Right , operand);
+            b.Lifted = lifted;
+            b.OpType = typeof(bool);
+            return b;
+        }
+        if (l is { Kind: Prim.String } && r is { Kind: Prim.String })
+        {
+            b.OpType = typeof(string);
+            return b;
+        }
+        b.Left = conv(b.Left , PrimType.Object);
+        b.Right = conv(b.Right , PrimType.Object);
+        b.OpType = typeof(object);
+        return b;
+    }
+
+    // ---------- 호출 ----------
+    BExpr call(BCall c)
+    {
+        switch (c.Kind)
+        {
+            case CallKind.Script:
+            {
+                var inst = c.Function!;
+                for (int i = 0 ; i < c.Args.Count ; i++)
+                    c.Args[i] = conv(X(c.Args[i]) , inst.ParamTypes[i]);
+                c.Type = rt(inst.ReturnType);
+                c.Clr = c.Type.Clr;
+                return c;
+            }
+            case CallKind.Library:
+            {
+                var o = c.Overload!;
+                if (o.Variadic)
+                {
+                    for (int i = 0 ; i < c.Args.Count ; i++)
+                        c.Args[i] = conv(X(c.Args[i]) , PrimType.Object);
+                    c.Method = o.Method;
+                    c.Clr = typeof(object);
+                    return c;
+                }
+                var m = o.Method;
+                if (m.IsGenericMethodDefinition)
+                {
+                    var typeArgs = c.TypeArgs!.Select(clr).ToArray();
+                    try
+                    {
+                        m = m.MakeGenericMethod(typeArgs);
+                    }
+                    catch (ArgumentException)
+                    {
+                        error(c.Pos , $"'{c.Library!.FullName}'을(를) ({string.Join(", " , c.TypeArgs!.Select(t => t.Find().Show()))})(으)로 부를수 없습니다.");
+                    }
+                }
+                c.Method = m;
+                var ps = m.GetParameters();
+                int skip = o.NeedsContext ? 1 : 0;
+                for (int i = 0 ; i < c.Args.Count ; i++)
+                {
+                    var x = X(c.Args[i]);
+                    var pt = ps[i + skip].ParameterType;
+                    c.Args[i] = x.Clr == pt ? x : convTo(x , pt);
+                }
+                c.Clr = m.ReturnType;
+                if (c.Type.Clr != c.Clr && c.Clr != typeof(void))
+                {
+                    var r = convClr(withClr(c) , c.Type.Clr , c.Pos);
+                    r.Type = c.Type;
+                    return r;
+                }
+                return c;
+            }
+            default:
+            {
+                c.Target = X(c.Target!);
+                var ft = (FuncType)c.Target.Type;
+                for (int i = 0 ; i < c.Args.Count ; i++)
+                    c.Args[i] = conv(X(c.Args[i]) , ft.Params[i]);
+                c.Type = rt(ft.Return);
+                c.Clr = c.Type.Clr;
+                return c;
+            }
+        }
+    }
+
+    static BExpr withClr(BCall c)
+    {
+        c.Done = true;
+        return c;
+    }
+
+    BExpr convTo(BExpr x , Type t)
+    {
+        var r = convClr(x , t , x.Pos);
+        if (r != x)
+            r.Type = Unifier.FromClr(t , null);
+        return r;
+    }
+
+    BExpr funcValue(BFuncValue fv)
+    {
+        fv.Clr = fv.Type.Clr;
+        if (fv.Library is not null)
+        {
+            var m = fv.Overload!.Method;
+            if (m.IsGenericMethodDefinition)
+                m = m.MakeGenericMethod(fv.TypeArgs!.Select(clr).ToArray());
+            fv.Method = m;
+            // 델리게이트 타입과 메서드의 모양이 같아야 함
+            var ft = (FuncType)fv.Type;
+            var ps = m.GetParameters().Skip(fv.Overload.NeedsContext ? 1 : 0).Select(p => p.ParameterType).ToList();
+            bool same = ps.Count == ft.Params.Count && ps.Zip(ft.Params , (a , b) => a == b.Find().Clr).All(x => x)
+                && (Unifier.IsVoid(ft.Return) ? m.ReturnType == typeof(void) : m.ReturnType == ft.Return.Find().Clr);
+            if (!same)
+                error(fv.Pos , $"'{fv.Library.FullName}'을(를) '{ft.Show()}' 함수 값으로 쓸수 없습니다.");
+            return fv;
+        }
+        if (fv.Function is null)
+        {
+            error(fv.Pos , "함수 값의 타입을 정할수 없습니다. 이 값을 넘기는 자리(변수나 매개변수)에 함수 타입을 적어 주세요.");
+            return fv;
+        }
+        return fv;
+    }
+
+    BExpr member(BMember m)
+    {
+        m.Target = X(m.Target);
+        var tt = m.Target.Clr;
+        var objType = nullableInner(tt) is Type inner && m.NullConditional ? inner : tt;
+        if (m.Name == "Value" && nullableInner(objType) is not null)
+            m.Property = null; // Values.Unwrap
+        else if (objType == typeof(JyunoError))
+            m.Property = typeof(JyunoError).GetProperty(m.Name);
+        else if (objType.IsArray && m.Name == "Length")
+            m.Property = typeof(Array).GetProperty("Length");
+        else
+            m.Property = objType.GetProperty(m.Name);
+        if (m.Property is null && m.Name != "Value")
+            error(m.Pos , $"'{m.Target.Type.Show()}'에는 '{m.Name}'이(가) 없습니다.");
+        m.Clr = m.Type.Clr;
+        return m;
+    }
+
+    // ================= 2단계: 미리 계산 =================
+
+    void constValue(VariableSymbol c)
+    {
+        if (c.ConstReady || c.ConstInit is null)
+            return;
+        if (computing.Contains(c))
+        {
+            unit = c.Unit;
+            error(c.Pos , $"const '{c.Name}'의 값이 자기 자신을 씁니다.");
+            c.ConstReady = true;
+            return;
+        }
+        computing.Add(c);
+        var saved = unit;
+        unit = c.Unit;
+        var x = F(c.ConstInit);
+        computing.Remove(c);
+        if (x is BLiteral lit)
+            c.ConstValue = lit.Value;
+        else
+            error(c.Pos , $"const '{c.Name}'의 값은 컴파일할 때 계산할수 있어야 합니다. (상수, 연산자, constexpr 함수만)");
+        c.ConstReady = true;
+        unit = saved;
+    }
+    readonly HashSet<VariableSymbol> computing = new();
+
+    void foldBlock(BBlock b)
+    {
+        foreach (var s in b.Statements)
+            foldStmt(s);
+    }
+
+    void foldStmt(BStmt s)
+    {
+        switch (s)
+        {
+            case BBlock b:
+                foldBlock(b);
+                break;
+            case BExprStmt e:
+                e.Expr = F(e.Expr);
+                break;
+            case BAssign a:
+                if (a.Target is BIndex ix)
+                {
+                    ix.Target = F(ix.Target);
+                    ix.Index = F(ix.Index);
+                }
+                a.Value = F(a.Value);
+                break;
+            case BIf i:
+                i.Condition = F(i.Condition);
+                foldBlock(i.Then);
+                if (i.Else is not null)
+                    foldStmt(i.Else);
+                break;
+            case BWhile w:
+                w.Condition = F(w.Condition);
+                foldBlock(w.Body);
+                break;
+            case BRepeat r:
+                r.Count = F(r.Count);
+                foldBlock(r.Body);
+                break;
+            case BFor f:
+                f.Source = F(f.Source);
+                foldBlock(f.Body);
+                break;
+            case BReturn ret:
+                if (ret.Value is not null)
+                    ret.Value = F(ret.Value);
+                break;
+            case BThrow th:
+                if (th.Value is not null && !th.Rethrow)
+                    th.Value = F(th.Value);
+                break;
+            case BTry t:
+                foldBlock(t.Body);
+                if (t.Catch is not null)
+                    foldBlock(t.Catch);
+                if (t.Finally is not null)
+                    foldBlock(t.Finally);
+                break;
+            case BTtl t:
+                t.Seconds = F(t.Seconds);
+                foldBlock(t.Body);
+                break;
+            case BImport imp:
+                if (imp.Path is not null)
+                    imp.Path = F(imp.Path);
+                break;
+        }
+    }
+
+    static bool isConst(BExpr e) => e is BLiteral;
+
+    BLiteral lit(object? value , BExpr like) => new() {
+        Value = value , Type = like.Type , Clr = like.Clr , Pos = like.Pos , Done = true ,
+        Kind = value switch {
+            null => LiteralKind.Null, string => LiteralKind.String, char => LiteralKind.Char, bool => LiteralKind.Bool,
+            float or double or decimal => LiteralKind.Real, _ => LiteralKind.Integer
+        }
+    };
+
+    /// <summary>식의 상수 부분을 미리 계산 (계산한 노드는 상수로 바뀜)</summary>
+    BExpr F(BExpr e)
+    {
+        if (folded.TryGetValue(e , out var r))
+            return r;
+        r = fcore(e);
+        folded[e] = r;
+        folded[r] = r;
+        return r;
+    }
+
+    BExpr fcore(BExpr e)
+    {
+        switch (e)
+        {
+            case BVar v when v.Symbol.Const:
+            {
+                var c = v.Symbol;
+                constValue(c);
+                if (!c.ConstReady || c.ConstInit is null)
+                    return e;
+                return lit(c.ConstValue , v);
+            }
+            case BProperty { Symbol.IsConstant: true } p:
+                return lit(p.Symbol.Constant , p);
+            case BUnary u:
+                u.Operand = F(u.Operand);
+                return isConst(u.Operand) ? tryEval(u) : u;
+            case BBinary b:
+                b.Left = F(b.Left);
+                b.Right = F(b.Right);
+                if (b.Op == BinaryOp.AndAlso && b.Left is BLiteral { Value: false } || b.Op == BinaryOp.OrElse && b.Left is BLiteral { Value: true })
+                    return lit(b.Op == BinaryOp.OrElse , b);
+                return isConst(b.Left) && isConst(b.Right) ? tryEval(b) : b;
+            case BConditional c:
+                c.Condition = F(c.Condition);
+                c.WhenTrue = F(c.WhenTrue);
+                c.WhenFalse = F(c.WhenFalse);
+                if (c.Condition is BLiteral { Value: bool cond })
+                    return cond ? c.WhenTrue : c.WhenFalse;
+                return c;
+            case BConvert cv:
+                cv.Operand = F(cv.Operand);
+                return isConst(cv.Operand) ? tryEval(cv) : cv;
+            case BCall call:
+            {
+                if (call.Target is not null)
+                    call.Target = F(call.Target);
+                for (int i = 0 ; i < call.Args.Count ; i++)
+                    call.Args[i] = F(call.Args[i]);
+                if (!call.Args.All(isConst))
+                    return call;
+                if (call.Kind == CallKind.Script && call.Function!.Symbol.Constexpr)
+                {
+                    // constexpr 함수를 상수로 부름: 반드시 컴파일할 때 계산
+                    try
+                    {
+                        var value = Interpret.Interpreter.Fold(program , call.Function , call.Args.Select(a => ((BLiteral)a).Value).ToArray());
+                        return lit(value , call);
+                    }
+                    catch (Exception ex) when (ex is not OutOfMemoryException)
+                    {
+                        error(call.Pos , $"constexpr 함수 '{call.Function.Symbol.Name}'을(를) 컴파일할 때 계산하다 오류가 났습니다: {Errors.Describe(ex)}");
+                        return call;
+                    }
+                }
+                if (call.Kind == CallKind.Library && call.Overload is { Pure: true , Variadic: false , NeedsContext: false } && immutable(call.Clr))
+                    return tryEval(call);
+                return call;
+            }
+            case BMember m:
+                m.Target = F(m.Target);
+                if (isConst(m.Target) && m.Target.Clr == typeof(string) && m.Name == "Length" && m.Target is BLiteral { Value: string s })
+                    return lit(s.Length , m);
+                return m;
+            case BIndex ix:
+                ix.Target = F(ix.Target);
+                ix.Index = F(ix.Index);
+                return ix;
+            case BList list:
+                for (int i = 0 ; i < list.Items.Count ; i++)
+                    list.Items[i] = F(list.Items[i]);
+                return list;
+            case BLambda l:
+                foldBlock(l.Block);
+                return l;
+            default:
+                return e;
+        }
+    }
+
+    static bool immutable(Type t) => t.IsPrimitive || t == typeof(string) || t == typeof(decimal) || Nullable.GetUnderlyingType(t) is Type u && (u.IsPrimitive || u == typeof(decimal));
+
+    // 미리 계산 (요청하지 않은 최적화라서 오류가 나면 실행할 때로 미룸)
+    BExpr tryEval(BExpr e)
+    {
+        if (e.Clr == typeof(void))
+            return e;
+        try
+        {
+            return lit(Interpret.Interpreter.Evaluate(program , e) , e);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException and not JyunoLimitException)
+        {
+            return e;
+        }
+    }
+}
+
+/// <summary>참조로 비교 (netstandard2.1에는 ReferenceEqualityComparer가 없음)</summary>
+sealed class RefEq : IEqualityComparer<object>
+{
+    public static readonly RefEq Instance = new();
+    public new bool Equals(object? x , object? y) => ReferenceEquals(x , y);
+    public int GetHashCode(object obj) => System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(obj);
+}

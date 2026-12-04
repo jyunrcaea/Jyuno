@@ -1,0 +1,209 @@
+using System.Reflection;
+using Jyuno.Execution;
+using Jyuno.Semantics;
+
+namespace Jyuno.Library;
+
+/// <summary>.NET의 정적 클래스와 델리게이트를 스크립트의 네임스페이스에 넣음</summary>
+static class LibraryLoader
+{
+    /// <summary>점으로 나눈 이름의 네임스페이스 (없으면 만듦)</summary>
+    public static NamespaceSymbol GetNamespace(NamespaceSymbol root , IEnumerable<string> parts)
+    {
+        var ns = root;
+        foreach (var part in parts)
+        {
+            if (ns.Members.TryGetValue(part , out var existing))
+            {
+                if (existing is not NamespaceSymbol inner)
+                    throw new ArgumentException($"'{part}'은(는) 이미 네임스페이스가 아닌 이름입니다.");
+                ns = inner;
+                continue;
+            }
+            var created = new NamespaceSymbol { Name = part , Parent = ns , Reserved = ns == root && part == "Jyuno" || ns.Reserved };
+            ns.Members[part] = created;
+            ns = created;
+        }
+        return ns;
+    }
+
+    static (NamespaceSymbol ns, string name) split(NamespaceSymbol root , string fullName)
+    {
+        if (string.IsNullOrWhiteSpace(fullName))
+            throw new ArgumentException("이름이 비었습니다.");
+        var parts = fullName.Split('.');
+        foreach (var p in parts)
+            if (!validName(p))
+                throw new ArgumentException($"'{fullName}'은(는) 쓸수 없는 이름입니다.");
+        return (GetNamespace(root , parts.Take(parts.Length - 1)), parts[^1]);
+    }
+
+    static bool validName(string s) => s.Length > 0 && (char.IsLetter(s[0]) || s[0] == '_') && s.All(c => char.IsLetterOrDigit(c) || c == '_');
+
+    /// <summary>정적 클래스의 public static 메서드, 상수, 프로퍼티를 넣음</summary>
+    public static void AddType(NamespaceSymbol root , Type type , bool host)
+    {
+        var attr = type.GetCustomAttribute<JyunoNamespaceAttribute>();
+        string nsName = attr?.Name ?? type.Name;
+        var ns = GetNamespace(root , nsName.Split('.'));
+        bool pureClass = type.GetCustomAttribute<PureAttribute>() is not null;
+        foreach (var m in type.GetMethods(BindingFlags.Public | BindingFlags.Static))
+        {
+            if (m.IsSpecialName || m.GetCustomAttribute<HiddenAttribute>() is not null)
+                continue;
+            if (!supported(m))
+                continue;
+            var overload = new LibraryOverload {
+                Method = m , Host = host , Pure = pureClass || m.GetCustomAttribute<PureAttribute>() is not null ,
+            };
+            var ps = m.GetParameters();
+            overload.NeedsContext = ps.Length > 0 && ps[0].ParameterType == typeof(ExecContext);
+            addOverload(ns , m.Name , overload);
+        }
+        foreach (var f in type.GetFields(BindingFlags.Public | BindingFlags.Static))
+        {
+            if (Unifier.FromClr(f.FieldType) is null)
+                continue;
+            var prop = new PropertySymbol { Name = f.Name , FullName = ns.FullName + "." + f.Name , Type = Unifier.FromClr(f.FieldType , null) };
+            if (f.IsLiteral || f.IsInitOnly)
+            {
+                prop.IsConstant = f.IsLiteral || pureClass;
+                prop.Constant = f.GetValue(null);
+                prop.Getter = makeConstantGetter(f.FieldType , prop.Constant);
+            }
+            else
+            {
+                prop.Getter = fieldGetter(f);
+                prop.Setter = fieldSetter(f);
+            }
+            put(ns , f.Name , prop);
+        }
+        foreach (var p in type.GetProperties(BindingFlags.Public | BindingFlags.Static))
+        {
+            if (p.GetIndexParameters().Length > 0 || p.GetMethod is null || !p.GetMethod.IsPublic)
+                continue;
+            var prop = new PropertySymbol { Name = p.Name , FullName = ns.FullName + "." + p.Name , Type = Unifier.FromClr(p.PropertyType , null) };
+            prop.Getter = p.GetMethod.CreateDelegate(typeof(Func<>).MakeGenericType(p.PropertyType));
+            if (p.SetMethod is { IsPublic: true } set)
+                prop.Setter = set.CreateDelegate(typeof(Action<>).MakeGenericType(p.PropertyType));
+            put(ns , p.Name , prop);
+        }
+    }
+
+    static bool supported(MethodInfo m)
+    {
+        var ps = m.GetParameters();
+        if (ps.Length > DelegateTypes.MaxParams)
+            return false;
+        foreach (var p in ps)
+            if (p.ParameterType.IsByRef || p.IsOut || p.ParameterType.IsPointer)
+                return false;
+        return !m.ReturnType.IsByRef && !m.ReturnType.IsPointer;
+    }
+
+    static void addOverload(NamespaceSymbol ns , string name , LibraryOverload overload)
+    {
+        if (ns.Members.TryGetValue(name , out var existing))
+        {
+            if (existing is LibraryFunctionSymbol lf)
+            {
+                // 매개변수가 같은 오버로드는 바꿈 (나중에 넣은 것이 남음)
+                lf.Overloads.RemoveAll(o => sameSignature(o , overload));
+                lf.Overloads.Add(overload);
+                return;
+            }
+        }
+        var sym = new LibraryFunctionSymbol { Name = name , FullName = ns.FullName + "." + name };
+        sym.Overloads.Add(overload);
+        put(ns , name , sym);
+    }
+
+    static bool sameSignature(LibraryOverload a , LibraryOverload b)
+    {
+        if (a.Variadic || b.Variadic)
+            return a.Variadic && b.Variadic;
+        var pa = a.Parameters;
+        var pb = b.Parameters;
+        if (pa.Length != pb.Length)
+            return false;
+        if (a.Method.IsGenericMethodDefinition || b.Method.IsGenericMethodDefinition)
+            return false;
+        for (int i = 0 ; i < pa.Length ; i++)
+            if (pa[i].ParameterType != pb[i].ParameterType)
+                return false;
+        return true;
+    }
+
+    static void put(NamespaceSymbol ns , string name , Symbol sym)
+    {
+        if (ns.Members.TryGetValue(name , out var existing) && existing is NamespaceSymbol)
+            throw new ArgumentException($"'{ns.FullName}.{name}'은(는) 이미 네임스페이스입니다.");
+        sym.Name = name;
+        ns.Members[name] = sym;
+    }
+
+    /// <summary>호스트 함수 (델리게이트)</summary>
+    public static void AddFunction(NamespaceSymbol root , string fullName , Delegate function , bool pure)
+    {
+        var (ns, name) = split(root , fullName);
+        var m = function.Method;
+        var ps = m.GetParameters();
+        if (ps.Length > DelegateTypes.MaxParams)
+            throw new ArgumentException($"매개변수는 {DelegateTypes.MaxParams}개까지입니다.");
+        if (!supported(m) || m.ContainsGenericParameters)
+            throw new ArgumentException("ref/out 매개변수나 열린 제네릭 메서드는 넣을수 없습니다.");
+        // Func/Action이 아닌 델리게이트는 같은 모양의 Func/Action으로
+        var types = ps.Select(p => p.ParameterType).ToList();
+        Type delegateType = m.ReturnType == typeof(void)
+            ? (types.Count == 0 ? typeof(Action) : DelegateTypes.Action(types.Count).MakeGenericType(types.ToArray()))
+            : DelegateTypes.Func(types.Count).MakeGenericType(types.Append(m.ReturnType).ToArray());
+        if (function.GetType() != delegateType)
+            function = Delegate.CreateDelegate(delegateType , function.Target , m);
+        var overload = new LibraryOverload {
+            Method = m , Target = function , Host = true , Pure = pure ,
+            NeedsContext = ps.Length > 0 && ps[0].ParameterType == typeof(ExecContext)
+        };
+        addOverload(ns , name , overload);
+    }
+
+    /// <summary>인자를 object?[]로 받는 호스트 함수 (인자 개수와 타입을 검사하지 않음)</summary>
+    public static void AddVariadic(NamespaceSymbol root , string fullName , Func<object?[] , object?> function)
+    {
+        var (ns, name) = split(root , fullName);
+        addOverload(ns , name , new LibraryOverload { Method = function.Method , Target = function , Host = true , Variadic = true });
+    }
+
+    public static void AddProperty<T>(NamespaceSymbol root , string fullName , Func<T> getter , Action<T>? setter)
+    {
+        var (ns, name) = split(root , fullName);
+        put(ns , name , new PropertySymbol { FullName = fullName , Type = Unifier.FromClr(typeof(T) , null) , Getter = getter , Setter = setter });
+    }
+
+    public static void AddConstant<T>(NamespaceSymbol root , string fullName , T value)
+    {
+        var (ns, name) = split(root , fullName);
+        var t = Unifier.FromClr(typeof(T) , null);
+        bool immutable = t is PrimType p && p.Kind != Prim.Object;
+        put(ns , name , new PropertySymbol {
+            FullName = fullName , Type = t , IsConstant = immutable , Constant = value , Getter = (Func<T>)(() => value)
+        });
+    }
+
+    static Delegate makeConstantGetter(Type type , object? value) =>
+        (Delegate)typeof(LibraryLoader).GetMethod(nameof(constantGetter) , BindingFlags.NonPublic | BindingFlags.Static)!
+            .MakeGenericMethod(type).Invoke(null , new[] { value })!;
+
+    static Func<T> constantGetter<T>(T value) => () => value;
+
+    static Delegate fieldGetter(FieldInfo f) =>
+        (Delegate)typeof(LibraryLoader).GetMethod(nameof(fieldGetterOf) , BindingFlags.NonPublic | BindingFlags.Static)!
+            .MakeGenericMethod(f.FieldType).Invoke(null , new object[] { f })!;
+
+    static Func<T> fieldGetterOf<T>(FieldInfo f) => () => (T)f.GetValue(null)!;
+
+    static Delegate fieldSetter(FieldInfo f) =>
+        (Delegate)typeof(LibraryLoader).GetMethod(nameof(fieldSetterOf) , BindingFlags.NonPublic | BindingFlags.Static)!
+            .MakeGenericMethod(f.FieldType).Invoke(null , new object[] { f })!;
+
+    static Action<T> fieldSetterOf<T>(FieldInfo f) => v => f.SetValue(null , v);
+}

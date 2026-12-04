@@ -1,89 +1,369 @@
-using System.Runtime.CompilerServices;
+using Jyuno.Library;
 
 namespace Jyuno.Tests;
 
-public class RuntimeTests
+public class ErrorTests
 {
     [Fact]
-    public void RemovingGlobalFunction_OnlyAffectsThatInterpreter()
+    public void RuntimeErrorHasLine()
     {
-        Runtime runtime = new();
-        Interpreter first = runtime.Create();
-        Interpreter second = runtime.Create();
-
-        Assert.Equal(true, first.ExecuteLine("add ="));
-        Assert.Equal(false, first.ExecuteLine("add ="));
-        Assert.Throws<JyunoException>(() => first.ExecuteLine("add 1 2"));
-
-        Assert.Equal(3L, second.ExecuteLine("add 1 2"));
-        Assert.Equal(3L, runtime.Create().ExecuteLine("add 1 2"));
+        var e = J.Throws<JyunoException>("""
+            x = 0
+            y = 1
+            z = y / x
+            """);
+        Assert.Equal(3 , e.Line);
+        Assert.Equal("0으로 나눌수 없습니다." , e.Message);
     }
 
     [Fact]
-    public void RemovedGlobalName_CanBeReusedAsLocalVariable()
+    public void ErrorLineInsideFunction()
     {
-        Interpreter interpreter = new Runtime().Create();
-        interpreter.ExecuteLine("add =");
-        interpreter.ExecuteLine("add = 5");
-        Assert.Equal(5L, interpreter.ExecuteLine("add"));
-        Assert.Equal(true, interpreter.ExecuteLine("add ="));
-        Assert.Throws<JyunoException>(() => interpreter.ExecuteLine("add"));
+        var e = J.Throws<JyunoException>("""
+            void Fail, long n {
+                if n == 0 {
+                    xs = [1]
+                    Jyuno.Console.WriteLine xs[5]
+                }
+                Fail n - 1
+            }
+            Fail 3
+            """);
+        Assert.Equal(4 , e.Line);
     }
 
     [Fact]
-    public void RemovingVariables_CanBeDisabled()
+    public void UncaughtThrowCarriesValue()
     {
-        Interpreter interpreter = new Runtime().Create();
-        interpreter.EnableRemoveVariable = false;
-        Assert.Throws<JyunoException>(() => interpreter.ExecuteLine("add ="));
+        var e = J.Throws<JyunoThrownException>("throw 7");
+        Assert.Equal(7L , e.Value);
+        Assert.Equal(1 , e.Line);
     }
 
     [Fact]
-    public async Task AddingGlobalsWhileScriptsRun_IsThreadSafe()
+    public void CompileErrorsAreCollected()
     {
-        Runtime runtime = new();
-        using CancellationTokenSource stop = new();
-        int started = 0;
-        Task[] scripts = Enumerable.Range(0, 4).Select(_ => Task.Run(() =>
+        var e = J.CompileError("""
+            x = undefinedName
+            y = alsoUndefined
+            """);
+        Assert.Equal(2 , e.Errors.Count);
+        Assert.Equal(1 , e.Errors[0].Line);
+        Assert.Equal(2 , e.Errors[1].Line);
+        Assert.Throws<JyunoCompileException>(() => J.NewRuntime().Compile("y = 1 +"));
+    }
+
+    [Fact]
+    public void HostExceptionIsNotCatchable()
+    {
+        void setup(Runtime rt) => rt.AddFunction("Boom" , new Action(() => throw new InvalidOperationException("host")));
+        foreach (var mode in J.Modes)
         {
-            Interpreter interpreter = runtime.Create(new[] { "add 1 2" });
-            Interlocked.Increment(ref started);
-            while (!stop.IsCancellationRequested)
-                Assert.Equal(3L, interpreter.ExecuteLine(0));
-        })).ToArray();
-
-        //스크립트가 모두 실행되는 도중에 전역 함수를 추가
-        SpinWait.SpinUntil(() => Volatile.Read(ref started) == scripts.Length);
-        for (int i = 0; i < 20000; i++)
-            runtime.AddFunction($"f{i}", _ => null);
-        stop.Cancel();
-        await Task.WhenAll(scripts);
-    }
-
-    [Fact]
-    public void Dispose_RemovesInterpreterFromRuntime()
-    {
-        Runtime runtime = new();
-        Interpreter interpreter = runtime.Create();
-        Assert.Contains(interpreter, runtime.Interpreters);
-        interpreter.Dispose();
-        Assert.DoesNotContain(interpreter, runtime.Interpreters);
-    }
-
-    [Fact]
-    public void UndisposedInterpreter_CanBeGarbageCollected()
-    {
-        Runtime runtime = new();
-        WeakReference interpreter = CreateAndForget(runtime);
-        for (int i = 0; i < 10 && interpreter.IsAlive; i++)
-        {
-            GC.Collect();
-            GC.WaitForPendingFinalizers();
+            var e = Assert.Throws<InvalidOperationException>(() => J.Run("""
+                try { Boom } catch e { Jyuno.Console.WriteLine "caught" }
+                """ , mode , setup));
+            Assert.Equal("host" , e.Message);
         }
-        Assert.False(interpreter.IsAlive);
-        Assert.Empty(runtime.Interpreters);
     }
 
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    static WeakReference CreateAndForget(Runtime runtime) => new(runtime.Create(new[] { "x = 1" }));
+    [Fact]
+    public void CallDepthLimit()
+    {
+        void setup(Runtime rt) => rt.CallDepthLimit = 50;
+        var e = J.Throws<JyunoLimitException>("""
+            long F, long n { return (F n + 1) + 1 }
+            F 0
+            """ , setup);
+        Assert.Contains("50" , e.Message);
+    }
+
+    [Fact]
+    public void DeepRecursionDoesNotCrash()
+    {
+        void setup(Runtime rt) => rt.CallDepthLimit = 1_000_000;
+        J.Throws<JyunoLimitException>("""
+            long F, long n { return (F n + 1) + 1 }
+            F 0
+            """ , setup);
+    }
+
+    [Fact]
+    public void LimitIsNotCatchable()
+    {
+        void setup(Runtime rt) => rt.CallDepthLimit = 20;
+        J.Throws<JyunoLimitException>("""
+            void F { F }
+            try { F } catch e { }
+            """ , setup);
+    }
+
+    [Theory]
+    [MemberData(nameof(J.ModeData) , MemberType = typeof(J))]
+    public void CancellationStopsInfiniteLoop(ExecutionMode mode)
+    {
+        var script = J.NewRuntime().Compile("while true { }" , null , mode);
+        using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(100));
+        Assert.ThrowsAny<OperationCanceledException>(() => script.Run(cts.Token));
+    }
+
+    [Theory]
+    [MemberData(nameof(J.ModeData) , MemberType = typeof(J))]
+    public void CancellationAlsoStopsFinally(ExecutionMode mode)
+    {
+        var script = J.NewRuntime().Compile("try { while true { } } finally { while true { } }" , null , mode);
+        using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(100));
+        Assert.ThrowsAny<OperationCanceledException>(() => script.Run(cts.Token));
+    }
+}
+
+public class NamespaceTests
+{
+    [Fact]
+    public void NestedNamespacesAndGlobalPrefix()
+    {
+        J.Lines("""
+            namespace Game {
+                namespace Items {
+                    void Spawn, name { ::Jyuno.Console.WriteLine "spawn " + name }
+                }
+                void Start { Items.Spawn "sword" }
+                namespace Jyuno { void Hidden { } }
+                void Log, msg { ::Jyuno.Console.WriteLine msg }
+            }
+            Game.Start
+            Game.Items.Spawn "shield"
+            Game.Log "log"
+            """ , "spawn sword" , "spawn shield" , "log");
+    }
+
+    [Fact]
+    public void ScriptNameShadowsUsing()
+    {
+        J.Lines("""
+            using Jyuno
+            auto Add, x, y { return x * y }
+            Console.WriteLine (Add 3 4)
+            Console.WriteLine (Jyuno.Add 3 4)
+            """ , "12" , "7");
+    }
+
+    [Fact]
+    public void CannotDeclareIntoJyuno()
+    {
+        J.CompileErrorContains("namespace Jyuno { void F { } }" , "Jyuno");
+    }
+
+    [Fact]
+    public void AmbiguousUsingIsError()
+    {
+        J.CompileErrorContains("""
+            using A
+            using B
+            namespace A { void F { } }
+            namespace B { void F { } }
+            F
+            """ , "모두");
+    }
+
+    [Fact]
+    public void UsingMustBeAtTop()
+    {
+        J.CompileErrorContains("x = 1\nusing Jyuno" , "using");
+    }
+}
+
+public class ImportTests
+{
+    static string dir()
+    {
+        var d = Path.Combine(Path.GetTempPath() , "jyuno-tests-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(d);
+        return d;
+    }
+
+    [Fact]
+    public void DisabledByDefault()
+    {
+        var d = dir();
+        File.WriteAllText(Path.Combine(d , "lib.uno") , "x = 1");
+        var e = Assert.Throws<JyunoCompileException>(() => J.NewRuntime().Compile("import \"lib.uno\"" , Path.Combine(d , "main.uno")));
+        Assert.Contains("허용" , e.Message);
+    }
+
+    [Fact]
+    public void ImportRunsOnceAndExportsNames()
+    {
+        var d = dir();
+        File.WriteAllText(Path.Combine(d , "lib.uno") , """
+            Jyuno.Console.WriteLine "loaded"
+            counter = 0
+            void Bump { counter += 1 }
+            """);
+        var output = J.Output("""
+            import "lib.uno"
+            import "lib.uno"
+            Bump
+            Bump
+            Jyuno.Console.WriteLine counter
+            """ , rt => rt.Import = ImportPolicy.Directories(d) , file: Path.Combine(d , "main.uno"));
+        Assert.Equal("loaded\n2\n" , output);
+    }
+
+    [Fact]
+    public void DirectoriesPolicyBlocksOutside()
+    {
+        var d = dir();
+        var inner = Path.Combine(d , "scripts");
+        Directory.CreateDirectory(inner);
+        File.WriteAllText(Path.Combine(d , "secret.uno") , "x = 1");
+        var rt = J.NewRuntime();
+        rt.Import = ImportPolicy.Directories(inner);
+        var e = Assert.Throws<JyunoCompileException>(() => rt.Compile("import \"../secret.uno\"" , Path.Combine(inner , "main.uno")));
+        Assert.Contains("허용" , e.Message);
+        // 이름 앞부분만 같은 디렉토리 (scripts-evil)도 막음
+        var evil = inner + "-evil";
+        Directory.CreateDirectory(evil);
+        File.WriteAllText(Path.Combine(evil , "x.uno") , "x = 1");
+        Assert.Throws<JyunoCompileException>(() => rt.Compile("import \"../scripts-evil/x.uno\"" , Path.Combine(inner , "main.uno")));
+    }
+
+    [Fact]
+    public void CircularImportIsError()
+    {
+        var d = dir();
+        File.WriteAllText(Path.Combine(d , "a.uno") , "import \"b.uno\"");
+        File.WriteAllText(Path.Combine(d , "b.uno") , "import \"a.uno\"");
+        var rt = J.NewRuntime();
+        rt.Import = ImportPolicy.AllowAll;
+        var e = Assert.Throws<JyunoCompileException>(() => rt.CompileFile(Path.Combine(d , "a.uno")));
+        Assert.Contains("순환" , e.Message);
+    }
+
+    [Fact]
+    public void LoaderPolicyAndVariablePath()
+    {
+        var files = new Dictionary<string , string> {
+            ["plugin.uno"] = "Jyuno.Console.WriteLine \"plugin \" + 1",
+        };
+        void setup(Runtime rt)
+        {
+            rt.ImportBase = "/virtual";
+            rt.Import = ImportPolicy.Loader(req => files.TryGetValue(Path.GetFileName(req.FullPath) , out var s) ? s : null);
+        }
+        Assert.Equal("plugin 1\n" , J.Output("""
+            name = "plugin" + ".uno"
+            import name
+            import name
+            """ , setup));
+        foreach (var mode in J.Modes)
+            Assert.Throws<JyunoException>(() => J.Run("""
+                name = "missing.uno"
+                import name
+                """ , mode , setup));
+    }
+
+    [Fact]
+    public void ConstexprPathIsResolvedAtCompileTime()
+    {
+        var d = dir();
+        File.WriteAllText(Path.Combine(d , "math.uno") , "long Square, long x { return x * x }");
+        var output = J.Output("""
+            constexpr string Lib, string name { return name + ".uno" }
+            import (Lib "math")
+            Jyuno.Console.WriteLine (Square 7)
+            """ , rt => rt.Import = ImportPolicy.AllowAll , file: Path.Combine(d , "main.uno"));
+        Assert.Equal("49\n" , output);
+    }
+}
+
+[JyunoNamespace("Game")]
+public static class GameApi
+{
+    public static int Score;
+    public static int Twice(int x) => x * 2;
+    [Pure] public static string Shout(string s) => s.ToUpperInvariant() + "!";
+    public static void Fire(Action<long> callback) => callback(42);
+}
+
+public class HostTests
+{
+    [Fact]
+    public void FunctionsPropertiesConstants()
+    {
+        long stored = 0;
+        void setup(Runtime rt)
+        {
+            rt.AddFunction("Game.Console2.Hello" , new Action<string>(s => rt.Out.WriteLine("hello " + s)));
+            rt.AddType(typeof(GameApi));
+            rt.AddConstant("Game.Version" , 2);
+            rt.AddProperty("Game.Stored" , () => stored , v => stored = v);
+        }
+        Assert.Equal("hello jyuno\n42\nHI!\n2\n6\n42\n" , J.Output("""
+            using Game
+            Console2.Hello "jyuno"
+            Jyuno.Console.WriteLine (Twice 21)
+            Jyuno.Console.WriteLine (Shout "hi")
+            Jyuno.Console.WriteLine Version
+            Stored = 5
+            Jyuno.Console.WriteLine Stored + 1
+            Fire { v => Jyuno.Console.WriteLine v }
+            """ , setup));
+    }
+
+    [Fact]
+    public void VariadicFunction()
+    {
+        Assert.Equal("3\n" , J.Output("Jyuno.Console.WriteLine (Count 1 \"a\" 2.5)" ,
+            rt => rt.AddVariadicFunction("Count" , args => args.Length)));
+    }
+
+    [Theory]
+    [MemberData(nameof(J.ModeData) , MemberType = typeof(J))]
+    public void GetFunctionAndGlobals(ExecutionMode mode)
+    {
+        var script = J.NewRuntime().Compile("""
+            total = 0
+            auto Add3, x, y, z { return x + y + z }
+            void Bump, long n { total += n }
+            """ , null , mode);
+        script.Run();
+        var add = script.GetFunction<Func<int , int , int , int>>("Add3");
+        Assert.Equal(6 , add(1 , 2 , 3));
+        var addD = script.GetFunction<Func<double , double , double , double>>("Add3");
+        Assert.Equal(1.5 , addD(0.5 , 0.5 , 0.5));
+        var bump = script.GetFunction<Action<long>>("Bump");
+        bump(5);
+        bump(6);
+        Assert.Equal(11L , script.GetGlobal("total"));
+        script.SetGlobal("total" , 100L);
+        Assert.Equal(100L , script.GetGlobal("total"));
+    }
+
+    [Theory]
+    [MemberData(nameof(J.ModeData) , MemberType = typeof(J))]
+    public void RunResetsGlobals(ExecutionMode mode)
+    {
+        var script = J.NewRuntime().Compile("count = 0\ncount += 1\nreturn count" , null , mode);
+        Assert.Equal(1L , script.Run());
+        Assert.Equal(1L , script.Run());
+    }
+}
+
+public class ReplTests
+{
+    [Theory]
+    [MemberData(nameof(J.ModeData) , MemberType = typeof(J))]
+    public void SubmissionsSeePreviousNames(ExecutionMode mode)
+    {
+        var sw = new StringWriter();
+        var repl = J.NewRuntime(sw).CreateRepl(mode);
+        Assert.Null(repl.Execute("x = 20"));
+        Assert.Equal(21L , repl.Execute("x + 1"));
+        repl.Execute("auto Sq, v { return v * v }");
+        Assert.Equal(400L , repl.Execute("Sq x"));
+        Assert.Throws<JyunoCompileException>(() => repl.Execute("y = undefined"));
+        Assert.Equal(20L , repl.Execute("x"));
+        repl.Execute("x = \"text\"" is var _ ? "long z = x * 2" : "");
+        Assert.Equal(40L , repl.Execute("z"));
+    }
 }
