@@ -52,7 +52,7 @@ dotnet add package Jyuno --prerelease
 using Jyuno;
 
 var runtime = new Runtime();
-runtime.AddLibrary(JyunoLibrary.Default);           // Console, Math, Random
+runtime.AddLibrary(JyunoLibrary.Default);           // Console, Math, Random, Time(Wait)
 
 Script script = runtime.CompileFile("main.uno");     // 문법, 이름, 타입 오류는 JyunoCompileException
 object? result = script.Run();                       // 최상위의 return 값
@@ -63,7 +63,7 @@ object? result = script.Run();                       // 최상위의 return 값
 
 | 멤버 | |
 |---|---|
-| `AddLibrary(JyunoLibrary...)` | Jyuno의 라이브러리 묶음. `new Runtime()`에는 계산만 하는 묶음(String, Char, Convert, List, Array)과 `Jyuno.Add`/`Jyuno.Sub`만 있고, `JyunoLibrary.Console`, `Math`, `Random`(묶은 것 `Default`)은 넣어야 씁니다. |
+| `AddLibrary(JyunoLibrary...)` | Jyuno의 라이브러리 묶음. `new Runtime()`에는 계산만 하는 묶음(String, Char, Convert, List, Array)과 `Jyuno.Add`/`Jyuno.Sub`만 있고, `JyunoLibrary.Console`, `Math`, `Random`, `Time`(묶은 것 `Default`)은 넣어야 씁니다. |
 | `AddFunction(name, delegate, pure)` | 호스트 함수. `"Game.Spawn"`처럼 점이 있으면 `Game` 네임스페이스에 들어갑니다. 같은 이름에 여러번 넣으면 오버로드가 됩니다. |
 | `AddVariadicFunction(name, Func<object?[], object?>)` | 인자 개수와 타입을 검사하지 않는 함수 |
 | `AddProperty<T>(name, getter, setter)` | 스크립트가 읽고(쓰는) 값 |

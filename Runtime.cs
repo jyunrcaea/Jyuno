@@ -38,8 +38,10 @@ public sealed class JyunoLibrary
     public static JyunoLibrary Math { get; } = new("Math" , typeof(MathLibrary));
     /// <summary>Jyuno.Random (Next, NextDouble, Secure)</summary>
     public static JyunoLibrary Random { get; } = new("Random" , typeof(RandomLibrary));
-    /// <summary>Console, Math, Random</summary>
-    public static JyunoLibrary Default { get; } = new("Default" , typeof(ConsoleLibrary) , typeof(MathLibrary) , typeof(RandomLibrary));
+    /// <summary>Jyuno.Wait (밀리초 동안 기다림. 취소와 ttl의 시간이 되면 바로 깨어남)</summary>
+    public static JyunoLibrary Time { get; } = new("Time" , typeof(TimeLibrary));
+    /// <summary>Console, Math, Random, Time</summary>
+    public static JyunoLibrary Default { get; } = new("Default" , typeof(ConsoleLibrary) , typeof(MathLibrary) , typeof(RandomLibrary) , typeof(TimeLibrary));
 
     internal static readonly Type[] Essentials = {
         typeof(StringLibrary), typeof(CharLibrary), typeof(ConvertLibrary), typeof(ListLibrary), typeof(ArrayLibrary)

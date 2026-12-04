@@ -138,6 +138,39 @@ public sealed class ExecContext
     /// <summary>이 ttl 블록의 시간이 지나서 난 예외인지</summary>
     public static bool IsTtlOf(Exception e , object frame) => e is TtlExpiredException t && t.Frame == frame;
 
+    // ---------- 기다리기 (Jyuno.Wait) ----------
+
+    /// <summary>
+    /// 밀리초 동안 기다림. 취소되면 바로 깨어나서 <see cref="OperationCanceledException"/>,
+    /// 바깥 ttl의 시간이 먼저 오면 그때 깨어나서 그 ttl 블록을 빠져나감 (<see cref="Tick"/>과 같은 처리)
+    /// </summary>
+    internal void Wait(long milliseconds)
+    {
+        if (milliseconds < 0)
+            throw new JyunoException("기다릴 시간은 0 이상이어야 합니다.");
+        Tick();
+        if (milliseconds == 0)
+            return;
+        // 아주 긴 시간은 끝이 없는 것으로 (Stopwatch 눈금으로 바꾸다 넘치지 않게)
+        double span = milliseconds * (double)Stopwatch.Frequency / 1000;
+        long end = span >= long.MaxValue / 4 ? long.MaxValue : Stopwatch.GetTimestamp() + (long)Math.Ceiling(span);
+        while (true)
+        {
+            long now = Stopwatch.GetTimestamp();
+            if (now >= end)
+                return;
+            // 바깥 ttl이 먼저 끝나면 그때 깨어남
+            long until = Math.Min(end , nearest);
+            double ms = Math.Ceiling((until - now) * 1000.0 / Stopwatch.Frequency);
+            int timeout = ms >= int.MaxValue ? int.MaxValue - 1 : Math.Max(1 , (int)ms);
+            if (Token.CanBeCanceled)
+                Token.WaitHandle.WaitOne(timeout);
+            else
+                Thread.Sleep(timeout);
+            Tick();
+        }
+    }
+
     // ---------- 오류 ----------
 
     /// <summary>예외가 처음 지나가는 곳의 위치를 기록 (이미 있으면 그대로)</summary>

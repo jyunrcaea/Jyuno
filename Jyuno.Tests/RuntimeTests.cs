@@ -367,3 +367,72 @@ public class ReplTests
         Assert.Equal(40L , repl.Execute("z"));
     }
 }
+
+public class WaitTests
+{
+    [Theory]
+    [MemberData(nameof(J.ModeData) , MemberType = typeof(J))]
+    public void WaitsAtLeastTheGivenTime(ExecutionMode mode)
+    {
+        var sw = new StringWriter();
+        var script = J.NewRuntime(sw).Compile("""
+            using Jyuno
+            Console.Write "a"
+            Wait 60
+            ms = 20
+            Jyuno.Wait ms
+            Wait 0
+            Console.Write "b"
+            """ , null , mode);
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        script.Run();
+        Assert.True(watch.ElapsedMilliseconds >= 75 , $"{watch.ElapsedMilliseconds}ms");
+        Assert.Equal("ab" , sw.ToString());
+    }
+
+    [Fact]
+    public void NegativeTimeIsCatchableError()
+    {
+        J.Lines("""
+            using Jyuno
+            try {
+                Wait (-1)
+            } catch e {
+                Console.WriteLine e.Message
+            }
+            """ , "기다릴 시간은 0 이상이어야 합니다.");
+    }
+
+    [Fact]
+    public void TtlWakesTheWait()
+    {
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        J.Lines("""
+            using Jyuno
+            ttl 0.05 {
+                Wait 10000
+                Console.WriteLine "끝까지 기다림"
+            }
+            Console.WriteLine "ttl 밖"
+            """ , "ttl 밖");
+        Assert.True(watch.ElapsedMilliseconds < 5000 , $"{watch.ElapsedMilliseconds}ms");
+    }
+
+    [Theory]
+    [MemberData(nameof(J.ModeData) , MemberType = typeof(J))]
+    public void CancellationWakesTheWait(ExecutionMode mode)
+    {
+        var script = J.NewRuntime().Compile("Jyuno.Wait 100000" , null , mode);
+        using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(50));
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        Assert.ThrowsAny<OperationCanceledException>(() => script.Run(cts.Token));
+        Assert.True(watch.ElapsedMilliseconds < 5000 , $"{watch.ElapsedMilliseconds}ms");
+    }
+
+    [Fact]
+    public void OnlyWithTheTimeLibrary()
+    {
+        Assert.Throws<JyunoCompileException>(() => new Runtime().Compile("Jyuno.Wait 1"));
+        new Runtime().AddLibrary(JyunoLibrary.Time).Compile("Jyuno.Wait 1").Run();
+    }
+}

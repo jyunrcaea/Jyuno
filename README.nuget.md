@@ -38,7 +38,7 @@ See the [language document](https://github.com/jyunrcaea/Jyuno/blob/next/Languag
 using Jyuno;
 
 var runtime = new Runtime();
-runtime.AddLibrary(JyunoLibrary.Default);                 // Console, Math, Random
+runtime.AddLibrary(JyunoLibrary.Default);                 // Console, Math, Random, Time (Jyuno.Wait)
 runtime.AddFunction("Game.Spawn" , (string name , int count) => world.Spawn(name , count));
 runtime.AddProperty("Game.Score" , () => score , v => score = v);
 

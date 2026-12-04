@@ -18,6 +18,15 @@ static class ConsoleLibrary
     public static string ReadLine(ExecContext ctx) => ctx.In.ReadLine() ?? "";
 }
 
+[JyunoNamespace("Jyuno")]
+static class TimeLibrary
+{
+    /// <summary>
+    /// 밀리초 동안 기다림. 실행이 취소되거나(Run의 토큰) 바깥 ttl의 시간이 되면 끝까지 기다리지 않고 바로 깨어나서 그 처리를 함
+    /// </summary>
+    public static void Wait(ExecContext ctx , long milliseconds) => ctx.Wait(milliseconds);
+}
+
 [JyunoNamespace("Jyuno.Math")]
 [Pure]
 static class MathLibrary
