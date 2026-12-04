@@ -43,7 +43,7 @@ public sealed class ExecContext
 
     [ThreadStatic] static int depth;
 
-    internal void Begin(CancellationToken token)
+    internal void Begin(CancellationToken token , bool fresh = true)
     {
         Token = token;
         Out = Runtime.Out;
@@ -51,7 +51,8 @@ public sealed class ExecContext
         CallDepthLimit = Runtime.CallDepthLimit;
         ttls.Clear();
         nearest = long.MaxValue;
-        Executed.Clear();
+        if (fresh)
+            Executed.Clear();
         Line = 0;
         updateChecks();
     }
@@ -154,6 +155,20 @@ public sealed class ExecContext
         {
             // Data를 쓸수 없는 예외는 위치 없이
         }
+    }
+
+    /// <summary>스크립트의 catch가 잡는지 (위치를 먼저 기록함, 예외 필터에서 부르므로 finally보다 먼저 돎)</summary>
+    public bool CatchFilter(Exception e)
+    {
+        Capture(e);
+        return Errors.Catchable(e);
+    }
+
+    /// <summary>실행 밖으로 나가는 예외의 위치 기록 (예외 필터용, 항상 true)</summary>
+    public bool CaptureFilter(Exception e)
+    {
+        Capture(e);
+        return true;
     }
 
     internal const string LineKey = "Jyuno.Line";

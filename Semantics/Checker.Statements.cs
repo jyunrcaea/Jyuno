@@ -363,7 +363,7 @@ sealed partial class Checker
         var path = coerce(bindExpr(imp.Path , c) , PrimType.String , c , imp.Path.Pos , "import의 경로");
         string? constant = program.TryConstantString(path);
         if (constant is null)
-            return new BImport { Path = path };
+            return new BImport { Path = path , Importer = c.Unit };
         UnitInfo? unit;
         try
         {
@@ -388,7 +388,7 @@ sealed partial class Checker
             }
             c.Unit.Root[name] = sym;
         }
-        return new BImport { Unit = unit };
+        return new BImport { Unit = unit , Importer = c.Unit };
     }
 
     // ---------- 선언과 대입 ----------
@@ -565,7 +565,7 @@ sealed partial class Checker
             return null;
         }
         value = coerce(value , target.Type , c , a.Value.Pos , "대입할 값");
-        return new BAssign { Target = target , Value = value };
+        return new BAssign { Target = target , Value = value , Compound = a.Op is not null };
     }
 
     // 복합 대입의 현재 값 (대상을 한번 더 읽음)

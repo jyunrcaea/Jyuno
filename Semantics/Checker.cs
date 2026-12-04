@@ -72,6 +72,7 @@ sealed partial class Checker
         }
         declare(unit , unit.Syntax.Statements , program.Root , topLevel: true);
         collectGlobals(unit , unit.Syntax.Statements , c);
+        bindNamespaceConsts(unit , unit.Syntax.Statements , program.Root);
         unit.Block = new BBlock { Line = 1 };
         bindStatements(unit.Syntax.Statements , unit.Block , c , topLevel: true);
         unit.Checking = false;
@@ -157,6 +158,39 @@ sealed partial class Checker
                     break;
             }
             usingsAllowed = false;
+        }
+    }
+
+    // 네임스페이스의 const 값 (상수만 쓸수 있으므로 constexpr 함수처럼 검사)
+    void bindNamespaceConsts(UnitInfo unit , IReadOnlyList<Stmt> statements , NamespaceSymbol ns)
+    {
+        foreach (var stmt in statements)
+        {
+            if (stmt is NamespaceDecl n)
+            {
+                NamespaceSymbol? inner = ns;
+                foreach (var part in n.Name)
+                    inner = inner is not null && inner.Members.TryGetValue(part , out var m) ? m as NamespaceSymbol : null;
+                if (inner is not null)
+                    bindNamespaceConsts(unit , n.Body.Statements , inner);
+            }
+            else if (stmt is VarDeclStmt { Const: true } d && ns != program.Root
+                && ns.Members.TryGetValue(d.Name , out var s) && s is VariableSymbol v && v.Pos == d.Pos && v.ConstInit is null)
+            {
+                var body = new BodyInfo { Unit = unit , Return = PrimType.Object , Constexpr = true , Name = ns.FullName };
+                var scope = new Scope(null , body);
+                var c = new Ctx { Body = body , Scope = scope , BodyScope = scope , Namespace = ns , Unit = unit , Constexpr = true };
+                if (d.Init is null)
+                {
+                    error(unit , d.Pos , $"const '{d.Name}'에는 값이 필요합니다.");
+                    continue;
+                }
+                var value = bindExpr(d.Init , c , expected: d.Type is null ? null : v.Type);
+                if (d.Type is null && !d.Auto)
+                    Unifier.Resolve(value.Type);
+                v.ConstInit = coerce(value , v.Type , c , d.Init.Pos , $"'{d.Name}'의 값");
+                program.Consts.Add(v);
+            }
         }
     }
 
@@ -341,6 +375,23 @@ sealed partial class Checker
             return f.Instances.First(i => i.Checking);
         }
         return createInstance(f , keyTypes , caller , pos);
+    }
+
+    /// <summary>호스트가 정한 함수 타입으로 인스턴스를 만듦</summary>
+    public FunctionInstance? Instantiate(FunctionSymbol f , FuncType type)
+    {
+        if (type.Params.Count != f.DeclaredParams.Length)
+            return null;
+        var body = new BodyInfo { Unit = f.Unit , Return = PrimType.Object , Name = "(host)" };
+        var scope = new Scope(null , body);
+        var c = new Ctx { Body = body , Scope = scope , BodyScope = scope , Namespace = f.Namespace , Unit = f.Unit };
+        for (int i = 0 ; i < type.Params.Count ; i++)
+            if (f.DeclaredParams[i] is JType declared && !Unifier.SameType(declared , type.Params[i]))
+                return null;
+        var inst = getInstance(f , type.Params , c , f.Decl.Pos);
+        if (!Unifier.Unify(inst.ReturnType , type.Return) && !Unifier.SameType(inst.ReturnType , type.Return))
+            return null;
+        return inst;
     }
 
     FunctionInstance createInstance(FunctionSymbol f , JType[] paramTypes , Ctx caller , SourcePos pos)

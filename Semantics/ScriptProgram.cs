@@ -1,0 +1,267 @@
+using Jyuno.Execution;
+using Jyuno.Syntax;
+
+namespace Jyuno.Semantics;
+
+/// <summary>
+/// 컴파일한 스크립트 하나 (처음 파일과 import한 파일, REPL의 조각 모두).
+/// 런타임의 네임스페이스를 복사해서 쓰므로 스크립트가 선언한 이름은 다른 스크립트에 보이지 않습니다.
+/// </summary>
+sealed class ScriptProgram
+{
+    public ScriptProgram(Runtime runtime , ExecutionMode mode)
+    {
+        Runtime = runtime;
+        Mode = mode;
+        Root = runtime.Root.Clone(null);
+        checker = new Checker(this);
+        Context = new ExecContext(runtime) { Program = this , Mode = mode };
+        declarePrelude();
+    }
+
+    public readonly Runtime Runtime;
+    public readonly ExecutionMode Mode;
+    public readonly NamespaceSymbol Root;
+    public readonly ExecContext Context;
+    readonly Checker checker;
+
+    public readonly List<Diagnostic> Errors = new();
+    public readonly List<UnitInfo> PendingUnits = new();
+    public readonly List<FunctionInstance> PendingInstances = new();
+    public readonly List<FunctionInstance> Instances = new();
+    public readonly List<FunctionSymbol> Functions = new();
+    public readonly List<VariableSymbol> Globals = new();
+    public readonly List<VariableSymbol> Consts = new();
+    /// <summary>타입을 모르는 채로 이름만 써서 읽은 변수 (나중에 함수 타입이 되면 오류)</summary>
+    public readonly List<(BExpr read, UnitInfo unit)> PlainReads = new();
+    public bool DeclaringPrelude;
+
+    /// <summary>import한 파일 (전체 경로 → 파일)</summary>
+    readonly Dictionary<string , UnitInfo> files = new(StringComparer.Ordinal);
+    readonly List<string> importing = new();
+
+    /// <summary>실행 엔진 (Interpret 또는 JIT)</summary>
+    public Backend Backend = null!;
+    /// <summary>constexpr 미리 계산에 쓰는 Interpret 엔진 (실행 엔진과 따로)</summary>
+    public Interpret.Interpreter? FoldInterpreter;
+
+    /// <summary>아직 마무리하지 않은 함수 인스턴스를 지금 마무리 (컴파일 중에 미리 계산할 때)</summary>
+    public void EnsureFinalized(FunctionInstance inst)
+    {
+        if (PendingInstances.Remove(inst))
+            Finalizer.FinalizeInstance(this , inst);
+    }
+
+    // ---------- 컴파일 ----------
+
+    void declarePrelude()
+    {
+        const string prelude = """
+            namespace Jyuno {
+                constexpr auto Add, x, y { return x + y }
+                constexpr auto Sub, x, y { return x - y }
+            }
+            """;
+        DeclaringPrelude = true;
+        var unit = parse(prelude , "(Jyuno)");
+        checker.CheckUnit(unit);
+        DeclaringPrelude = false;
+        if (Errors.Count > 0)
+            throw new InvalidOperationException("기본 함수를 컴파일할수 없습니다: " + Errors[0]);
+    }
+
+    UnitInfo parse(string source , string? file , UnitInfo? previous = null)
+    {
+        var syntax = Parser.Parse(source , file , Errors);
+        return new UnitInfo { File = file , Syntax = syntax , Previous = previous };
+    }
+
+    /// <summary>처음 파일 (또는 REPL 조각)을 검사하고 마무리. 오류가 있으면 <see cref="JyunoCompileException"/></summary>
+    public UnitInfo CompileUnit(string source , string? file , bool interactive = false , UnitInfo? previous = null)
+    {
+        var snapshot = new Snapshot(this);
+        try
+        {
+            int before = Errors.Count;
+            var unit = parse(source , file , previous);
+            if (Errors.Count == before)
+            {
+                if (file is not null)
+                    importing.Add(Path.GetFullPath(file));
+                try
+                {
+                    checker.CheckUnit(unit , interactive);
+                }
+                finally
+                {
+                    if (file is not null)
+                        importing.RemoveAt(importing.Count - 1);
+                }
+                resolveGlobals(unit);
+            }
+            if (Errors.Count == before)
+                Finalizer.Run(this , interactive ? unit : null);
+            if (Errors.Count > before)
+            {
+                var errors = Errors.Skip(before).ToList();
+                snapshot.Restore();
+                throw new JyunoCompileException(errors);
+            }
+            if (file is not null)
+                files[Path.GetFullPath(file)] = unit;
+            return unit;
+        }
+        catch (JyunoCompileException)
+        {
+            throw;
+        }
+        catch
+        {
+            snapshot.Restore();
+            throw;
+        }
+    }
+
+    // 파일 단위 추론: 파일 끝까지 타입이 미정인 전역 변수는 기본 타입으로
+    static void resolveGlobals(UnitInfo unit)
+    {
+        foreach (var g in unit.Globals)
+            Unifier.Resolve(g.Type);
+    }
+
+    /// <summary>실패한 컴파일(REPL 조각, 실행 중 import)이 남긴 것을 되돌림</summary>
+    sealed class Snapshot
+    {
+        readonly ScriptProgram p;
+        readonly int instances, functions, globals, consts, plainReads, errors;
+        readonly NamespaceSymbol root;
+        public Snapshot(ScriptProgram p)
+        {
+            this.p = p;
+            instances = p.Instances.Count;
+            functions = p.Functions.Count;
+            globals = p.Globals.Count;
+            consts = p.Consts.Count;
+            plainReads = p.PlainReads.Count;
+            errors = p.Errors.Count;
+            root = p.Root.Clone(null);
+        }
+        public void Restore()
+        {
+            foreach (var f in p.Functions)
+                f.Instances.RemoveAll(i => i.Index >= instances);
+            p.Instances.RemoveRange(instances , p.Instances.Count - instances);
+            p.Functions.RemoveRange(functions , p.Functions.Count - functions);
+            p.Globals.RemoveRange(globals , p.Globals.Count - globals);
+            p.Consts.RemoveRange(consts , p.Consts.Count - consts);
+            p.PlainReads.RemoveRange(plainReads , p.PlainReads.Count - plainReads);
+            p.PendingInstances.Clear();
+            p.PendingUnits.Clear();
+            p.Errors.RemoveRange(errors , p.Errors.Count - errors);
+            root.RestoreInto(p.Root);
+        }
+    }
+
+    // ---------- import ----------
+
+    /// <summary>경로가 컴파일할 때 정해지는 식이면 그 문자열</summary>
+    public string? TryConstantString(BExpr path) => Finalizer.TryConstant(this , path) as string;
+
+    ImportRequest request(string written , UnitInfo importer)
+    {
+        if (string.IsNullOrWhiteSpace(written))
+            throw new JyunoException("import의 경로가 비었습니다.");
+        string baseDir = importer.File is string f
+            ? Path.GetDirectoryName(Path.GetFullPath(f)) ?? Directory.GetCurrentDirectory()
+            : Runtime.ImportBase ?? Directory.GetCurrentDirectory();
+        string full;
+        try
+        {
+            full = Path.GetFullPath(Path.Combine(baseDir , written));
+        }
+        catch (Exception e) when (e is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            throw new JyunoException($"import의 경로 '{written}'이(가) 올바르지 않습니다.");
+        }
+        return new ImportRequest(full , importer.File is null ? null : Path.GetFullPath(importer.File) , written);
+    }
+
+    /// <summary>경로가 상수인 import: 컴파일할 때 불러와 검사 (실행은 그 줄에 왔을 때)</summary>
+    public UnitInfo? ImportAtCompileTime(string written , UnitInfo importer , SourcePos pos)
+    {
+        var req = request(written , importer);
+        if (files.TryGetValue(req.FullPath , out var done))
+            return done;
+        if (importing.Contains(req.FullPath))
+            throw new JyunoException($"순환 import입니다: {string.Join(" → " , importing.Select(Path.GetFileName))} → {Path.GetFileName(req.FullPath)}");
+        string source = Runtime.Import.Load(req);
+        int before = Errors.Count;
+        var unit = parse(source , req.FullPath);
+        if (Errors.Count > before)
+            return null;
+        importing.Add(req.FullPath);
+        try
+        {
+            checker.CheckUnit(unit);
+        }
+        finally
+        {
+            importing.RemoveAt(importing.Count - 1);
+        }
+        resolveGlobals(unit);
+        files[req.FullPath] = unit;
+        return unit;
+    }
+
+    /// <summary>경로에 변수를 쓴 import: 실행 중에 불러와 컴파일 (한번 불러온 파일은 다시 쓰지 않음)</summary>
+    public UnitInfo ImportAtRunTime(string written , UnitInfo importer)
+    {
+        var req = request(written , importer);
+        if (files.TryGetValue(req.FullPath , out var done))
+            return done;
+        if (importing.Contains(req.FullPath))
+            throw new JyunoException($"순환 import입니다: {Path.GetFileName(req.FullPath)}");
+        string source = Runtime.Import.Load(req);
+        return CompileUnit(source , req.FullPath);
+    }
+
+    /// <summary>호스트가 델리게이트 타입으로 달라고 한 함수의 인스턴스 (만들수 없으면 null)</summary>
+    public FunctionInstance? InstantiateForHost(FunctionSymbol f , FuncType type)
+    {
+        var snapshot = new Snapshot(this);
+        int before = Errors.Count;
+        var inst = checker.Instantiate(f , type);
+        if (Errors.Count == before)
+            Finalizer.Run(this , null);
+        if (Errors.Count > before || inst is null)
+        {
+            snapshot.Restore();
+            return null;
+        }
+        return inst;
+    }
+
+    /// <summary>스크립트의 이름 (전역 변수 또는 함수, 점으로 이은 전체 이름도 됨)</summary>
+    public Symbol? FindName(UnitInfo unit , string name)
+    {
+        if (unit.Root.TryGetValue(name , out var s))
+            return s;
+        var parts = name.Split('.');
+        Symbol? current = Root;
+        foreach (var part in parts)
+        {
+            if (current is not NamespaceSymbol ns || !ns.Members.TryGetValue(part , out current))
+                return null;
+        }
+        return current;
+    }
+}
+
+/// <summary>실행 엔진이 할 일</summary>
+abstract class Backend
+{
+    /// <summary>파일의 최상위 코드를 실행 (top-level의 return 값)</summary>
+    public abstract object? RunUnit(UnitInfo unit);
+    /// <summary>스크립트 함수를 델리게이트로 (호스트가 부를수 있음)</summary>
+    public abstract Delegate GetDelegate(FunctionInstance instance);
+}

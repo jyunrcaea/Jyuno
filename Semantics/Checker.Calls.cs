@@ -288,7 +288,7 @@ sealed partial class Checker
             }
             return -1;
         }
-        var pj = Unifier.FromClr(p);
+        var pj = Unifier.FromClr(p , null);
         if (a is TypeVar v)
         {
             if (!Unifier.KindAccepts(v , pj) && !(v.OnFunc is not null && pj is FuncType))

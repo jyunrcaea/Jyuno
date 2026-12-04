@@ -211,7 +211,7 @@ sealed partial class Checker
                 if (c.Narrowed is not null && c.Narrowed.TryGetValue(v , out var narrowed))
                     read = new BConvert { Operand = read , Type = narrowed , Explicit = true , Pos = e.Pos };
                 if (read.Type.Find() is FuncType ft)
-                    return invokeDelegate(read , new List<Expr>() , ft , c , e.Pos);
+                    return invokeDelegate(read , new List<Expr>() , c , e.Pos);
                 if (read.Type.Find() is TypeVar)
                     program.PlainReads.Add((read, c.Unit));
                 return read;

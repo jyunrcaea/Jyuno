@@ -149,6 +149,8 @@ public sealed class BAssign : BStmt
 {
     public BExpr Target = null!;
     public BExpr Value = null!;
+    /// <summary>복합 대입 (+= 등): 값 안에 대상을 다시 읽는 노드가 있음 (인덱스 대상은 한번만 계산해야 함)</summary>
+    public bool Compound;
 }
 
 public sealed class BIf : BStmt
@@ -215,4 +217,6 @@ public sealed class BImport : BStmt
     public UnitInfo? Unit;
     /// <summary>실행할 때 계산하는 경로 (경로에 변수를 쓴 경우)</summary>
     public BExpr? Path;
+    /// <summary>import를 쓴 파일 (상대 경로의 기준)</summary>
+    public UnitInfo Importer = null!;
 }

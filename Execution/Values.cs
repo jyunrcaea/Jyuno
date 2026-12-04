@@ -22,7 +22,7 @@ public static class Values
             case double d: return d.ToString("R" , CultureInfo.InvariantCulture);
             case float f: return f.ToString("R" , CultureInfo.InvariantCulture);
             case IFormattable fmt: return fmt.ToString(null , CultureInfo.InvariantCulture);
-            case Delegate del: return "function " + FunctionName(del);
+            case Delegate: return "function";
             case JyunoError e: return e.Message;
             case IList list:
             {
@@ -39,9 +39,38 @@ public static class Values
         }
     }
 
-    static string FunctionName(Delegate del) => del.Target is IScriptFunction f ? f.Name : del.Method.Name;
-
     public static string Concat(object? left , object? right) => string.Concat(Show(left) , Show(right));
+
+    public static string ConcatStrings(string? left , string? right) => string.Concat(left ?? "null" , right ?? "null");
+
+    /// <summary>T?의 값 (null이면 오류)</summary>
+    public static T Unwrap<T>(T? value) where T : struct =>
+        value.HasValue ? value.GetValueOrDefault() : throw new JyunoException("null인 값을 썼습니다.");
+
+    /// <summary>값 없이 선언한 변수의 처음 값: string은 "", 리스트는 빈 리스트, 배열은 빈 배열, 그 외는 default</summary>
+    public static T Default<T>() => DefaultOf<T>.Make();
+
+    public static object? DefaultBoxed(Type t) =>
+        typeof(Values).GetMethod(nameof(Default))!.MakeGenericMethod(t).Invoke(null , null);
+
+    static class DefaultOf<T>
+    {
+        public static readonly Func<T> Make = create();
+        static Func<T> create()
+        {
+            var t = typeof(T);
+            if (t == typeof(string))
+                return () => (T)(object)"";
+            if (t.IsArray && t.GetArrayRank() == 1)
+            {
+                var empty = (T)(object)System.Array.CreateInstance(t.GetElementType()! , 0);
+                return () => empty;
+            }
+            if (t.IsGenericType && t.GetGenericTypeDefinition() == typeof(List<>))
+                return () => (T)Activator.CreateInstance(t)!;
+            return () => default!;
+        }
+    }
 
     /// <summary>object끼리의 ==: 값으로 비교 (숫자는 같은 타입일 때만 같음)</summary>
     public static bool ObjectEquals(object? left , object? right) => Equals(left , right);
@@ -76,5 +105,5 @@ public sealed class Cell<T> : Cell
     public T Value = default!;
     public override object? Get() => Value;
     public override void Set(object? value) => Value = (T)value!;
-    public override void Reset() => Value = default!;
+    public override void Reset() => Value = Values.Default<T>();
 }

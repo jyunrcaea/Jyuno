@@ -1,0 +1,268 @@
+using Jyuno.Execution;
+using Jyuno.Library;
+using Jyuno.Semantics;
+
+namespace Jyuno;
+
+/// <summary>스크립트를 실행하는 방식</summary>
+public enum ExecutionMode
+{
+    /// <summary>
+    /// 트리를 타입별 노드로 바꿔서 실행합니다. IL을 만들지 않으므로 JIT를 쓸수 없는 곳(iOS, Unity IL2CPP 등)에서도 돌고, 컴파일이 빠릅니다.
+    /// </summary>
+    Interpret,
+    /// <summary>
+    /// 파일과 함수를 .NET의 Expression 트리로 바꾸고 JIT로 컴파일합니다. 처음 컴파일은 느리지만 실행은 빠릅니다.
+    /// 결과는 <see cref="Interpret"/>와 같습니다.
+    /// </summary>
+    Jit,
+}
+
+/// <summary>
+/// Jyuno의 기본 라이브러리 묶음 (<see cref="Runtime.AddLibrary"/>로 넣음).
+/// <c>new Runtime()</c>에는 계산만 하는 묶음(문자열, 문자, 변환, 리스트, 배열)과 <c>Jyuno.Add</c>/<c>Jyuno.Sub</c>만 있습니다.
+/// </summary>
+public sealed class JyunoLibrary
+{
+    JyunoLibrary(string name , params Type[] types)
+    {
+        Name = name;
+        Types = types;
+    }
+    public string Name { get; }
+    internal Type[] Types { get; }
+
+    /// <summary>Jyuno.Console (Write, WriteLine, ReadLine)</summary>
+    public static JyunoLibrary Console { get; } = new("Console" , typeof(ConsoleLibrary));
+    /// <summary>Jyuno.Math (Abs, Max, Pow, Sqrt, PI 등)</summary>
+    public static JyunoLibrary Math { get; } = new("Math" , typeof(MathLibrary));
+    /// <summary>Jyuno.Random (Next, NextDouble, Secure)</summary>
+    public static JyunoLibrary Random { get; } = new("Random" , typeof(RandomLibrary));
+    /// <summary>Console, Math, Random</summary>
+    public static JyunoLibrary Default { get; } = new("Default" , typeof(ConsoleLibrary) , typeof(MathLibrary) , typeof(RandomLibrary));
+
+    internal static readonly Type[] Essentials = {
+        typeof(StringLibrary), typeof(CharLibrary), typeof(ConvertLibrary), typeof(ListLibrary), typeof(ArrayLibrary)
+    };
+}
+
+/// <summary>
+/// 스크립트가 쓸 함수와 값, 실행 설정을 담는 곳. 여기서 <see cref="Compile"/>한 스크립트는 이 런타임의 이름을 씁니다.
+/// </summary>
+public sealed class Runtime
+{
+    internal readonly NamespaceSymbol Root = new() { Name = "" };
+
+    public Runtime()
+    {
+        foreach (var t in JyunoLibrary.Essentials)
+            LibraryLoader.AddType(Root , t , host: false);
+    }
+
+    /// <summary>Console.Write가 쓰는 곳 (기본값 <see cref="System.Console.Out"/>)</summary>
+    public TextWriter Out { get; set; } = System.Console.Out;
+    /// <summary>Console.ReadLine이 읽는 곳 (기본값 <see cref="System.Console.In"/>)</summary>
+    public TextReader In { get; set; } = System.Console.In;
+    /// <summary>함수 호출 깊이의 상한 (넘으면 <see cref="JyunoLimitException"/>)</summary>
+    public int CallDepthLimit { get; set; } = 1000;
+    /// <summary>import를 어디까지 허용할지 (기본값 <see cref="ImportPolicy.Disabled"/>)</summary>
+    public ImportPolicy Import { get; set; } = ImportPolicy.Disabled;
+    /// <summary>문자열로 넘긴 코드의 import가 상대 경로를 찾는 기준 디렉토리 (null이면 현재 디렉토리)</summary>
+    public string? ImportBase { get; set; }
+    /// <summary>실행 방식을 정하지 않고 컴파일할 때 쓰는 방식</summary>
+    public ExecutionMode DefaultMode { get; set; } = ExecutionMode.Interpret;
+
+    // ---------- 이름 넣기 ----------
+
+    /// <summary>Jyuno의 라이브러리 묶음을 넣음</summary>
+    public Runtime AddLibrary(params JyunoLibrary[] libraries)
+    {
+        foreach (var lib in libraries)
+            foreach (var t in lib.Types)
+                LibraryLoader.AddType(Root , t , host: false);
+        return this;
+    }
+
+    /// <summary>
+    /// 정적 클래스의 public static 메서드, 상수, 프로퍼티를 넣음. 네임스페이스는 <see cref="JyunoNamespaceAttribute"/>(없으면 클래스 이름).
+    /// 첫 매개변수가 <see cref="ExecContext"/>인 메서드는 실행 문맥을 받습니다. <see cref="PureAttribute"/>가 붙은 메서드는 미리 계산할수 있습니다.
+    /// </summary>
+    public Runtime AddType(Type staticClass)
+    {
+        LibraryLoader.AddType(Root , staticClass , host: true);
+        return this;
+    }
+
+    /// <summary>
+    /// 함수를 넣음. 이름에 점이 있으면 그 네임스페이스에 들어갑니다 (<c>"Game.Spawn"</c>은 <c>Game</c> 네임스페이스).
+    /// 같은 이름에 여러번 넣으면 오버로드가 됩니다 (매개변수가 같으면 바꿈).
+    /// </summary>
+    /// <param name="pure">같은 인자면 같은 결과이고 밖에 영향이 없음 (상수 인자면 미리 계산, constexpr에서 쓸수 있음)</param>
+    public Runtime AddFunction(string name , Delegate function , bool pure = false)
+    {
+        LibraryLoader.AddFunction(Root , name , function ?? throw new ArgumentNullException(nameof(function)) , pure);
+        return this;
+    }
+
+    /// <summary>인자를 object?[]로 받는 함수 (인자 개수와 타입을 검사하지 않고, 결과는 object?)</summary>
+    public Runtime AddVariadicFunction(string name , Func<object?[] , object?> function)
+    {
+        LibraryLoader.AddVariadic(Root , name , function ?? throw new ArgumentNullException(nameof(function)));
+        return this;
+    }
+
+    /// <summary>스크립트가 읽고(쓰는) 값. setter가 없으면 읽기 전용</summary>
+    public Runtime AddProperty<T>(string name , Func<T> getter , Action<T>? setter = null)
+    {
+        LibraryLoader.AddProperty(Root , name , getter ?? throw new ArgumentNullException(nameof(getter)) , setter);
+        return this;
+    }
+
+    /// <summary>상수 (숫자, 문자열 등은 컴파일할 때 값이 들어감)</summary>
+    public Runtime AddConstant<T>(string name , T value)
+    {
+        LibraryLoader.AddConstant(Root , name , value);
+        return this;
+    }
+
+    // ---------- 컴파일과 실행 ----------
+
+    /// <summary>코드를 컴파일 (문법, 이름, 타입 오류는 <see cref="JyunoCompileException"/>)</summary>
+    /// <param name="file">오류 메시지와 import의 기준이 되는 파일 경로 (없으면 null)</param>
+    public Script Compile(string source , string? file = null , ExecutionMode? mode = null)
+    {
+        var program = new ScriptProgram(this , mode ?? DefaultMode);
+        program.Backend = Script.CreateBackend(program);
+        var unit = program.CompileUnit(source ?? throw new ArgumentNullException(nameof(source)) , file);
+        return new Script(program , unit);
+    }
+
+    /// <summary>파일을 읽어서 컴파일 (이 파일은 <see cref="Import"/> 설정과 관계없이 읽음)</summary>
+    public Script CompileFile(string path , ExecutionMode? mode = null) => Compile(File.ReadAllText(path) , Path.GetFullPath(path) , mode);
+
+    /// <summary>컴파일하고 바로 실행 (최상위의 return 값)</summary>
+    public object? Run(string source , ExecutionMode? mode = null , CancellationToken token = default) => Compile(source , null , mode).Run(token);
+
+    /// <summary>한 줄(조각)씩 실행하는 대화형 세션</summary>
+    public ReplSession CreateRepl(ExecutionMode? mode = null) => new(this , mode ?? DefaultMode);
+}
+
+/// <summary>컴파일한 스크립트. <see cref="Run"/>할 때마다 전역 변수를 처음 상태로 두고 처음부터 실행합니다.</summary>
+/// <remarks>한 Script를 여러 스레드에서 동시에 실행하지 마세요 (전역 변수와 실행 상태를 함께 씀).</remarks>
+public sealed class Script
+{
+    internal Script(ScriptProgram program , UnitInfo unit)
+    {
+        this.program = program;
+        this.unit = unit;
+    }
+
+    readonly ScriptProgram program;
+    readonly UnitInfo unit;
+
+    public ExecutionMode Mode => program.Mode;
+
+    internal static Backend CreateBackend(ScriptProgram program) => program.Mode == ExecutionMode.Jit
+        ? new Jit.JitCompiler(program , program.Context)
+        : new Interpret.Interpreter(program , program.Context);
+
+    /// <summary>실행하고 최상위의 return 값을 돌려줌</summary>
+    public object? Run(CancellationToken token = default)
+    {
+        var ctx = program.Context;
+        ctx.Begin(token);
+        foreach (var g in program.Globals)
+            g.Cell?.Reset();
+        return Execute(program , ctx , () => {
+            ctx.Executed.Add(unit);
+            return program.Backend.RunUnit(unit);
+        });
+    }
+
+    internal static object? Execute(ScriptProgram program , ExecContext ctx , Func<object?> run)
+    {
+        int depth = ExecContext.Depth;
+        try
+        {
+            return run();
+        }
+        catch (Exception e) when (ctx.CaptureFilter(e))
+        {
+            ExecContext.Depth = depth;
+            var finished = Errors.Finish(e , ctx);
+            if (finished == e)
+                throw;
+            Errors.Throw(finished);
+            throw;
+        }
+    }
+
+    /// <summary>전역 변수의 값 (실행한 뒤에 읽음)</summary>
+    public object? GetGlobal(string name) => global(name).Cell?.Get() ?? Values.DefaultBoxed(global(name).Type.Find().Clr);
+
+    /// <summary>전역 변수에 값을 넣음 (타입이 맞아야 함)</summary>
+    public void SetGlobal(string name , object? value)
+    {
+        var v = global(name);
+        lock (v)
+            v.Cell ??= Cell.Create(v.Type.Find().Clr);
+        v.Cell.Set(value);
+    }
+
+    VariableSymbol global(string name) =>
+        program.FindName(unit , name) is VariableSymbol { Scope: VarScope.Global , Const: false } v
+            ? v
+            : throw new ArgumentException($"전역 변수 '{name}'이(가) 없습니다.");
+
+    /// <summary>
+    /// 스크립트 함수를 델리게이트로 (호스트가 콜백으로 부름). 타입을 적지 않은 함수는 <typeparamref name="TDelegate"/>의 타입으로 만듭니다.
+    /// </summary>
+    public TDelegate GetFunction<TDelegate>(string name) where TDelegate : Delegate
+    {
+        if (program.FindName(unit , name) is not FunctionSymbol f)
+            throw new ArgumentException($"함수 '{name}'이(가) 없습니다.");
+        var ft = Unifier.FromClr(typeof(TDelegate) , null) as FuncType
+            ?? throw new ArgumentException("Func<...> 또는 Action<...>이어야 합니다.");
+        var inst = f.Instances.FirstOrDefault(i => i.FuncType.Clr == typeof(TDelegate));
+        if (inst is null)
+        {
+            // 이 타입의 인스턴스를 새로 만듦
+            var r = program.InstantiateForHost(f , ft);
+            inst = r ?? throw new ArgumentException($"함수 '{name}'을(를) {typeof(TDelegate).Name}(으)로 쓸수 없습니다.");
+        }
+        return (TDelegate)program.Backend.GetDelegate(inst);
+    }
+}
+
+/// <summary>
+/// 대화형 실행: 조각(한 줄이나 여러 줄)마다 컴파일하고 실행합니다. 앞 조각의 변수와 함수를 뒤 조각에서 씁니다 (C# Interactive와 같음).
+/// 조각이 끝날 때 타입이 정해지지 않은 변수는 기본 타입(long/double)이 됩니다.
+/// </summary>
+public sealed class ReplSession
+{
+    internal ReplSession(Runtime runtime , ExecutionMode mode)
+    {
+        program = new ScriptProgram(runtime , mode);
+        program.Backend = Script.CreateBackend(program);
+    }
+
+    readonly ScriptProgram program;
+    UnitInfo? last;
+    int count;
+
+    public ExecutionMode Mode => program.Mode;
+
+    /// <summary>조각을 실행. 마지막 문장이 값이면 그 값을 돌려줌 (컴파일 오류면 이 조각은 없던 것이 됨)</summary>
+    public object? Execute(string code , CancellationToken token = default)
+    {
+        var unit = program.CompileUnit(code , null , interactive: true , previous: last);
+        last = unit;
+        count++;
+        var ctx = program.Context;
+        ctx.Begin(token , fresh: false);
+        return Script.Execute(program , ctx , () => {
+            ctx.Executed.Add(unit);
+            return program.Backend.RunUnit(unit);
+        });
+    }
+}

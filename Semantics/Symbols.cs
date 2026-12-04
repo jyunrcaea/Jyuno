@@ -16,12 +16,31 @@ public sealed class NamespaceSymbol : Symbol
     public bool Reserved;
     public string FullName => Parent is null || Parent.Parent is null && Parent.Name == "" ? Name : Parent.FullName + "." + Name;
 
+    /// <summary>복사본이면 원본</summary>
+    public NamespaceSymbol? Original;
+
     public NamespaceSymbol Clone(NamespaceSymbol? parent)
     {
-        var copy = new NamespaceSymbol { Name = Name , Parent = parent , Reserved = Reserved };
+        var copy = new NamespaceSymbol { Name = Name , Parent = parent , Reserved = Reserved , Original = this };
         foreach (var (key, member) in Members)
             copy.Members[key] = member is NamespaceSymbol ns ? ns.Clone(copy) : member;
         return copy;
+    }
+
+    /// <summary>복사해 둔 상태로 원본을 되돌림 (원본 네임스페이스 객체는 그대로 씀)</summary>
+    public void RestoreInto(NamespaceSymbol target)
+    {
+        target.Members.Clear();
+        foreach (var (key, member) in Members)
+        {
+            if (member is NamespaceSymbol ns && ns.Original is NamespaceSymbol original)
+            {
+                ns.RestoreInto(original);
+                target.Members[key] = original;
+            }
+            else
+                target.Members[key] = member;
+        }
     }
 }
 
