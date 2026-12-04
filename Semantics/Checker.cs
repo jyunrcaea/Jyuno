@@ -73,8 +73,16 @@ sealed partial class Checker
         declare(unit , unit.Syntax.Statements , program.Root , topLevel: true);
         collectGlobals(unit , unit.Syntax.Statements , c);
         bindNamespaceConsts(unit , unit.Syntax.Statements , program.Root);
+        resolveUsings(unit);
         unit.Block = new BBlock { Line = 1 };
         bindStatements(unit.Syntax.Statements , unit.Block , c , topLevel: true);
+        // 타입을 모두 적은 함수는 부르지 않아도 검사 (auto 함수는 부르는 곳의 타입으로 검사)
+        foreach (var f in program.Functions.Where(f => f.Unit == unit && !f.Generic && f.Instances.Count == 0).ToList())
+            getInstance(f , Array.Empty<JType>() , c , f.Decl.Pos);
+        resolveUsings(unit);
+        foreach (var (name, pos) in unit.PendingUsings)
+            error(unit , pos , $"네임스페이스 '{string.Join("." , name)}'이(가) 없습니다.");
+        unit.PendingUsings.Clear();
         unit.Checking = false;
         unit.Checked = true;
         program.PendingUnits.Add(unit);
@@ -94,11 +102,7 @@ sealed partial class Checker
                         error(unit , u.Pos , "using은 파일 맨 위(다른 문장보다 앞)에만 쓸수 있습니다.");
                         break;
                     }
-                    var target = findNamespace(u.Name);
-                    if (target is null)
-                        error(unit , u.Pos , $"네임스페이스 '{string.Join("." , u.Name)}'이(가) 없습니다.");
-                    else if (!unit.Usings.Contains(target))
-                        unit.Usings.Add(target);
+                    unit.PendingUsings.Add((u.Name, u.Pos));
                     continue;
                 case FuncDecl f:
                     declareFunction(unit , f , ns , topLevel);
@@ -190,6 +194,19 @@ sealed partial class Checker
                     Unifier.Resolve(value.Type);
                 v.ConstInit = coerce(value , v.Type , c , d.Init.Pos , $"'{d.Name}'의 값");
                 program.Consts.Add(v);
+            }
+        }
+    }
+
+    void resolveUsings(UnitInfo unit)
+    {
+        for (int i = 0 ; i < unit.PendingUsings.Count ; i++)
+        {
+            if (findNamespace(unit.PendingUsings[i].name) is NamespaceSymbol target)
+            {
+                if (!unit.Usings.Contains(target))
+                    unit.Usings.Add(target);
+                unit.PendingUsings.RemoveAt(i--);
             }
         }
     }
@@ -540,6 +557,8 @@ sealed partial class Checker
             return null;
         Symbol? found = null;
         NamespaceSymbol? from = null;
+        if (c.Unit.PendingUsings.Count > 0)
+            resolveUsings(c.Unit);
         foreach (var u in c.Unit.Usings)
         {
             if (u.Members.TryGetValue(name , out var m) && m != found)

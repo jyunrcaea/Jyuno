@@ -227,7 +227,15 @@ sealed partial class Checker
                 // 람다/함수 값: 델리게이트 매개변수에만, 람다는 매개변수 개수도 맞아야 함
                 bool del = DelegateTypes.IsFunc(p) || DelegateTypes.IsAction(p);
                 if (!del)
+                {
+                    // 제네릭 매개변수(List.Add의 T)나 object에는 함수 값을 그대로 넣을수 있음
+                    if (p.IsGenericParameter && (!local.TryGetValue(p , out var bt) || bt.Find() is TypeVar or FuncType) || p == typeof(object))
+                    {
+                        total += 1;
+                        continue;
+                    }
                     return -1;
+                }
                 int count = DelegateTypes.IsFunc(p) ? p.GetGenericArguments().Length - 1 : (p == typeof(Action) ? 0 : p.GetGenericArguments().Length);
                 if (args[i] is LambdaExpr l && l.Params.Count != count)
                     return -1;

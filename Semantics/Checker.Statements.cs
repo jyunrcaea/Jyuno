@@ -49,8 +49,9 @@ sealed partial class Checker
                 return bindAssign(a , c);
             case ExprStmt e:
             {
+                int before = errors.Count;
                 var x = bindExpr(e.Expr , c , statement: true);
-                if (x is not BCall && x is not BError && !c.Interactive)
+                if (x is not BCall && x is not BError && !c.Interactive && errors.Count == before)
                     error(c , e.Pos , "값만 있는 문장은 쓸수 없습니다. (함수 호출이나 대입만 문장이 됩니다)");
                 return new BExprStmt { Expr = x };
             }

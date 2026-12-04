@@ -164,6 +164,8 @@ public sealed class UnitInfo
     /// <summary>이 파일이 선언한 최상위 이름 (import하는 쪽에 넘겨줌)</summary>
     public readonly Dictionary<string , Symbol> Exports = new();
     public readonly List<NamespaceSymbol> Usings = new();
+    /// <summary>아직 없는 네임스페이스의 using (같은 파일의 뒤쪽이나 import한 파일이 선언하면 그때 연결)</summary>
+    public readonly List<(IReadOnlyList<string> name, Syntax.SourcePos pos)> PendingUsings = new();
     public readonly List<VariableSymbol> Globals = new();
     public BodyInfo TopLevel = null!;
     public BBlock Block = null!;

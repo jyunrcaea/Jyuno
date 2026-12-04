@@ -74,7 +74,9 @@ sealed partial class Checker
         }
         if (Unifier.IsVoid(l.Type) || Unifier.IsVoid(r.Type))
         {
-            error(c , pos , "반환값이 없는 함수의 결과에는 연산자를 쓸수 없습니다.");
+            string hint = Unifier.IsVoid(l.Type) && l is BCall && op is BinaryOp.Sub or BinaryOp.Add
+                ? " (인자 자리의 음수는 F (-1) 처럼 괄호로 감싸세요. 'F -1'은 'F - 1'입니다)" : "";
+            error(c , pos , "반환값이 없는 함수의 결과에는 연산자를 쓸수 없습니다." + hint);
             node.Type = new TypeVar();
             return node;
         }

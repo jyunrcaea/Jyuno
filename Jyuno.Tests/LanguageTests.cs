@@ -1,0 +1,516 @@
+namespace Jyuno.Tests;
+
+public class InferenceTests
+{
+    [Fact]
+    public void UntypedVariableFollowsFirstTypedUse()
+    {
+        // y는 int인 x와 더해지면서 int가 됨
+        J.Lines("""
+            int x = 10
+            y = 20
+            Jyuno.Console.WriteLine x + y
+            Jyuno.Console.WriteLine (Jyuno.Convert.ToString y)
+            """ , "30" , "20");
+    }
+
+    [Fact]
+    public void UlongExampleFromSpec()
+    {
+        Assert.Equal(70UL , J.Result("""
+            ulong a = 30
+            b = 40
+            c = a + b
+            return c
+            """));
+    }
+
+    [Fact]
+    public void FreeIntegerDefaultsToLongAndRealToDouble()
+    {
+        Assert.Equal(5L , J.Result("c = 5\nreturn c"));
+        Assert.Equal(1.5 , J.Result("c = 1.5\nreturn c"));
+        Assert.Equal(1.5f , J.Result("auto d = 1.5f\nreturn d"));
+    }
+
+    [Fact]
+    public void ConstantOutOfRangeIsCompileError()
+    {
+        J.CompileErrorContains("byte b = 300" , "범위");
+        // 미정인 변수 y가 byte가 되는데 300은 들어가지 않음
+        J.CompileErrorContains("""
+            y = 300
+            byte z = 1
+            Jyuno.Console.Write z + y
+            """ , "범위");
+    }
+
+    [Fact]
+    public void TypeIsFixedAfterFirstAssignment()
+    {
+        J.CompileError("""
+            y = 20
+            int x = y
+            y = "text"
+            """);
+    }
+
+    [Fact]
+    public void MixingUlongAndSignedNeedsCast()
+    {
+        J.CompileErrorContains("""
+            ulong a = 1
+            long b = 2
+            c = a + b
+            """ , "ulong");
+    }
+
+    [Fact]
+    public void ImplicitWideningOnly()
+    {
+        Assert.Equal(3L , J.Result("int a = 1\nlong b = 2\nreturn a + b"));
+        J.CompileErrorContains("long a = 1\nint b = a" , "형변환");
+        Assert.Equal(1 , J.Result("long a = 1\nint b = (int)a\nreturn b"));
+    }
+
+    [Fact]
+    public void ObjectHoldsAnything()
+    {
+        J.Lines("""
+            using Jyuno
+            object o = 1
+            Console.WriteLine o
+            o = "text"
+            Console.WriteLine o
+            """ , "1" , "text");
+    }
+
+    [Fact]
+    public void IntegerOverflowWraps()
+    {
+        Assert.Equal(int.MinValue , J.Result("int x = 2147483647\nx += 1\nreturn x"));
+        Assert.Equal((byte)4 , J.Result("byte b = 250\nb += 10\nreturn b"));
+    }
+
+    [Fact]
+    public void IntegerDivisionTruncates()
+    {
+        Assert.Equal(3L , J.Result("return 7 / 2"));
+        Assert.Equal(3.5 , J.Result("return 7.0 / 2"));
+        Assert.Equal(-1L , J.Result("return (-7) / 5"));
+    }
+}
+
+public class FunctionTests
+{
+    [Fact]
+    public void AutoFunctionIsInstantiatedPerCall()
+    {
+        J.Lines("""
+            using Jyuno
+            auto Add2, x, y { return x + y }
+            Console.WriteLine (Add2 1 2)
+            Console.WriteLine (Add2 1.5 2)
+            int i = 3
+            Console.WriteLine (Add2 i 4)
+            Console.WriteLine (Add2 "a" "b")
+            """ , "3" , "3.5" , "7" , "ab");
+    }
+
+    [Fact]
+    public void BodyThatDoesNotFitTheArgumentsIsCompileError()
+    {
+        J.CompileError("""
+            auto Neg, x { return !x }
+            y = Neg 1
+            """);
+    }
+
+    [Fact]
+    public void FunctionsAreHoisted()
+    {
+        J.Lines("""
+            Hello
+            void Hello { Jyuno.Console.WriteLine "hi" }
+            """ , "hi");
+    }
+
+    [Fact]
+    public void NameAloneCallsZeroArgumentFunction()
+    {
+        var output = J.Output("""
+            using Jyuno
+            input = Console.ReadLine
+            Console.WriteLine "got " + input
+            rdln = :Console.ReadLine
+            second = rdln
+            Console.WriteLine second
+            """ , input: "first\nsecond\n");
+        Assert.Equal("got first\nsecond\n" , output);
+    }
+
+    [Fact]
+    public void FunctionValueAndCallThroughVariable()
+    {
+        J.Lines("""
+            using Jyuno
+            f = :Add
+            Console.WriteLine (f 3 4)
+            g = :f
+            Console.WriteLine (g 5 6)
+            """ , "7" , "11");
+    }
+
+    [Fact]
+    public void ReadingFunctionVariableBeforeItsTypeIsKnownIsError()
+    {
+        J.CompileErrorContains("""
+            auto Id, x { return x }
+            h = Id
+            """ , "인자");
+    }
+
+    [Fact]
+    public void Recursion()
+    {
+        Assert.Equal(6765L , J.Result("""
+            long Fib, long n {
+                if n < 2 { return n }
+                return (Fib n - 1) + (Fib n - 2)
+            }
+            return Fib 20
+            """));
+    }
+
+    [Fact]
+    public void MissingReturnIsCompileError()
+    {
+        J.CompileErrorContains("""
+            int F, int x {
+                if x > 0 { return 1 }
+            }
+            """ , "return");
+    }
+
+    [Fact]
+    public void ArgumentsAreOperatorExpressions()
+    {
+        J.Lines("""
+            using Jyuno
+            long Twice, long x { return x * 2 }
+            n = 5
+            Console.WriteLine (Twice n - 1)
+            Console.WriteLine (Twice (-1))
+            Console.WriteLine (Twice n) + 1
+            """ , "8" , "-2" , "11");
+    }
+
+    [Fact]
+    public void NegativeArgumentWithoutParenthesesGivesHint()
+    {
+        J.CompileErrorContains("Jyuno.Console.WriteLine -5" , "괄호");
+    }
+
+    [Fact]
+    public void LambdasCaptureVariablesByReference()
+    {
+        J.Lines("""
+            using Jyuno
+            total = 0
+            List.ForEach [1, 2, 3] { p =>
+                total += p
+            }
+            Console.WriteLine total
+            counter = 0
+            inc = { counter += 1 }
+            inc
+            inc
+            Console.WriteLine counter
+            """ , "6" , "2");
+    }
+
+    [Fact]
+    public void LoopVariablesAreFreshPerIteration()
+    {
+        J.Prints("012\n" , """
+            using Jyuno
+            fs = List.New
+            for i in Array.Range 3 {
+                List.Add fs { i }
+            }
+            for f in fs { Console.Write (f) }
+            Console.WriteLine
+            """);
+    }
+
+    [Fact]
+    public void LambdaParameterTypesComeFromTheCallSite()
+    {
+        J.Prints("[kiwi, apple, banana]\n" , """
+            using Jyuno
+            words = ["banana", "kiwi", "apple"]
+            Array.Sort words { a, b => a.Length < b.Length }
+            Console.WriteLine words
+            """);
+    }
+
+    [Fact]
+    public void ScriptFunctionAsComparer()
+    {
+        J.Prints("[b, aa, ccc]\n" , """
+            using Jyuno
+            bool ByLength, string a, string b { return a.Length < b.Length }
+            words = ["ccc", "b", "aa"]
+            Array.Sort words :ByLength
+            Console.WriteLine words
+            """);
+    }
+
+    [Fact]
+    public void LocalAssignmentInFunctionChangesGlobal()
+    {
+        J.Lines("""
+            using Jyuno
+            count = 0
+            void Bump { count += 1 }
+            void Shadow { long count = 100 }
+            Bump
+            Shadow
+            Bump
+            Console.WriteLine count
+            """ , "2");
+    }
+}
+
+public class ConstexprTests
+{
+    [Fact]
+    public void ConstexprCallWithConstantsIsFoldedAtCompileTime()
+    {
+        J.Lines("""
+            using Jyuno
+            constexpr string Concat2, string a, string b { return a + b }
+            const string Full = Concat2 "Park" "JinYoung"
+            Console.WriteLine Full
+            Console.WriteLine (Concat2 Console.ReadLine "!")
+            """ , "ParkJinYoung" , "!");
+    }
+
+    [Fact]
+    public void ConstexprThatFailsIsCompileError()
+    {
+        J.CompileErrorContains("""
+            constexpr long Div, long a, long b { return a / b }
+            x = Div 1 0
+            """ , "constexpr");
+    }
+
+    [Fact]
+    public void ConstexprCannotUseConsoleOrGlobals()
+    {
+        J.CompileErrorContains("""
+            constexpr long F, long a {
+                Jyuno.Console.WriteLine a
+                return a
+            }
+            """ , "constexpr");
+        J.CompileErrorContains("""
+            g = 1
+            constexpr long F, long a { return a + g }
+            """ , "전역");
+    }
+
+    [Fact]
+    public void ConstexprInfiniteLoopIsLimited()
+    {
+        var e = J.CompileError("""
+            constexpr long Loop, long a {
+                while true { a += 1 }
+                return a
+            }
+            x = Loop 1
+            """);
+        Assert.Contains("constexpr" , e.Message);
+    }
+
+    [Fact]
+    public void AddAndSubAreFunctionValues()
+    {
+        J.Lines("""
+            using Jyuno
+            Console.WriteLine (Add 1 2)
+            Console.WriteLine (Sub 5 3)
+            Console.WriteLine (List.Aggregate [1, 2, 3, 4] :Add)
+            """ , "3" , "2" , "10");
+    }
+
+    [Fact]
+    public void ConstMustBeConstant()
+    {
+        J.CompileErrorContains("const string s = Jyuno.Console.ReadLine" , "컴파일할 때");
+    }
+}
+
+public class NullTests
+{
+    [Fact]
+    public void NullableAndNarrowing()
+    {
+        J.Lines("""
+            using Jyuno
+            int? count = null
+            if count != null { Console.WriteLine count + 1 }
+            count = 3
+            if count != null { Console.WriteLine count + 1 }
+            Console.WriteLine (count ?? 0)
+            string? name = null
+            Console.WriteLine name?.Length
+            name ??= "abc"
+            Console.WriteLine name?.Length
+            """ , "4" , "3" , "null" , "3");
+    }
+
+    [Fact]
+    public void NullIntoNonNullableIsCompileError()
+    {
+        J.CompileErrorContains("int x = null" , "null");
+        J.CompileErrorContains("string s = null" , "null");
+    }
+
+    [Fact]
+    public void UntypedNullThenValueBecomesNullable()
+    {
+        Assert.Equal((long?)5 , J.Result("x = null\nx = 5\nreturn x"));
+    }
+
+    [Fact]
+    public void NullableArithmeticIsLifted()
+    {
+        J.Lines("""
+            using Jyuno
+            int? a = null
+            int? b = 2
+            Console.WriteLine a + b
+            Console.WriteLine a == null
+            Console.WriteLine b < 3
+            Console.WriteLine a < 3
+            """ , "null" , "true" , "true" , "false");
+    }
+}
+
+public class ControlFlowTests
+{
+    [Fact]
+    public void LoopsBreakContinue()
+    {
+        J.Prints("1245\nxxx\n" , """
+            using Jyuno
+            i = 0
+            while i < 10 {
+                i += 1
+                if i == 3 { continue }
+                if i == 6 { break }
+                Console.Write i
+            }
+            Console.WriteLine
+            repeat 3 { Console.Write "x" }
+            Console.WriteLine
+            """);
+    }
+
+    [Fact]
+    public void ForOverListArrayString()
+    {
+        J.Prints("123abc\n" , """
+            using Jyuno
+            for x in [1, 2, 3] { Console.Write x }
+            for c in "abc" { Console.Write c }
+            Console.WriteLine
+            """);
+    }
+
+    [Fact]
+    public void TryCatchFinally()
+    {
+        J.Lines("""
+            using Jyuno
+            try {
+                z = 0
+                Console.WriteLine 1 / z
+            } catch e {
+                Console.WriteLine "caught: " + e.Message
+            } finally {
+                Console.WriteLine "finally"
+            }
+            try {
+                throw "boom"
+            } catch e {
+                Console.WriteLine e.Value
+            }
+            """ , "caught: 0으로 나눌수 없습니다." , "finally" , "boom");
+    }
+
+    [Fact]
+    public void ReturnFromInsideTryRunsFinally()
+    {
+        J.Lines("""
+            using Jyuno
+            long F {
+                try {
+                    return 1
+                } finally {
+                    Console.WriteLine "fin"
+                }
+            }
+            Console.WriteLine F
+            """ , "fin" , "1");
+    }
+
+    [Fact]
+    public void ReturnFromCatch()
+    {
+        Assert.Equal(2L , J.Result("""
+            long F {
+                try {
+                    throw 1
+                } catch e {
+                    return 2
+                }
+            }
+            return F
+            """));
+    }
+
+    [Fact]
+    public void RethrowKeepsValue()
+    {
+        J.Lines("""
+            using Jyuno
+            try {
+                try { throw 42 } catch e { throw }
+            } catch e2 {
+                Console.WriteLine e2.Value
+            }
+            """ , "42");
+    }
+
+    [Fact]
+    public void TtlExitsTheBlock()
+    {
+        J.Lines("""
+            using Jyuno
+            n = 0
+            ttl 0.05 {
+                while true { n += 1 }
+            }
+            Console.WriteLine n > 0
+            """ , "true");
+    }
+
+    [Fact]
+    public void BreakOutsideLoopIsError()
+    {
+        J.CompileErrorContains("break" , "반복문");
+        J.CompileErrorContains("while true { try { } finally { break } }" , "finally");
+    }
+}
