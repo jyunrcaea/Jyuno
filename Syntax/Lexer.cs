@@ -179,7 +179,7 @@ public sealed class Lexer
             bool hex = peek(1) is 'x' or 'X';
             advance(); advance();
             int digits = pos;
-            while (pos < src.Length && (hex ? Uri.IsHexDigit(peek()) : peek() is '0' or '1' || peek() == '_'))
+            while (pos < src.Length && ((hex ? Uri.IsHexDigit(peek()) : peek() is '0' or '1') || peek() == '_'))
                 advance();
             string body = src.Substring(digits , pos - digits).Replace("_" , "");
             string suffix = intSuffix();
