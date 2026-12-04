@@ -194,6 +194,14 @@ sealed class Finalizer
                 t.Seconds = conv(X(t.Seconds) , PrimType.Double);
                 block(t.Body);
                 break;
+            case BYield y:
+                block(y.Body);
+                break;
+            case BLock l:
+                if (l.Target is not null)
+                    l.Target = X(l.Target);
+                block(l.Body);
+                break;
             case BImport imp:
                 if (imp.Path is not null)
                     imp.Path = X(imp.Path);
@@ -849,6 +857,14 @@ sealed class Finalizer
             case BTtl t:
                 t.Seconds = F(t.Seconds);
                 foldBlock(t.Body);
+                break;
+            case BYield y:
+                foldBlock(y.Body);
+                break;
+            case BLock l:
+                if (l.Target is not null)
+                    l.Target = F(l.Target);
+                foldBlock(l.Body);
                 break;
             case BImport imp:
                 if (imp.Path is not null)

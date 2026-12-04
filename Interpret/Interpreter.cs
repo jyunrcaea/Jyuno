@@ -72,7 +72,7 @@ sealed class Interpreter : Backend
             thunkType = Arity.ThunkFunc[ps.Count].MakeGenericType(ps.Append(ret.Clr).ToArray());
         var thunk = (Thunk)Activator.CreateInstance(thunkType)!;
         thunk.Code = code;
-        thunk.Ctx = ctx;
+        thunk.Home = ctx;
         return thunk;
     }
 
@@ -143,6 +143,8 @@ sealed class Interpreter : Backend
         public UnitInfo Unit = null!;
         public Type Ret = typeof(object);
         public readonly Dictionary<BExpr , Node> Subst = new(RefEq.Instance);
+        /// <summary>yield 블록 안 (문장마다 확인 지점)</summary>
+        public int Yield;
         public int Add(VariableSymbol v)
         {
             Slots[v] = Count;
@@ -221,7 +223,7 @@ sealed class Interpreter : Backend
             list[i] = stmt(b.Statements[i] , body);
             list[i].Line = b.Statements[i].Line;
         }
-        var result = new Block(list) { Line = b.Line };
+        SNode result = body.Yield > 0 ? new SafeBlock(list) { Line = b.Line } : new Block(list) { Line = b.Line };
         return result;
     }
 
@@ -273,6 +275,15 @@ sealed class Interpreter : Backend
             }
             case BTtl t:
                 return new Ttl(expr(t.Seconds , body) , block(t.Body , body));
+            case BYield y:
+            {
+                body.Yield++;
+                var inner = block(y.Body , body);
+                body.Yield--;
+                return new YieldBlock(inner);
+            }
+            case BLock l:
+                return new LockBlock(l.Target is null ? null : expr(l.Target , body) , block(l.Body , body));
             case BImport imp:
                 return imp.Unit is not null ? new Import(this , imp.Unit) : new ImportPath(this , expr(imp.Path! , body) , imp.Importer);
             default:
@@ -500,7 +511,7 @@ sealed class Interpreter : Backend
                 var m = c.Method!;
                 var ps = m.GetParameters().Select(p => p.ParameterType).ToList();
                 if (o.NeedsContext)
-                    args.Insert(0 , make(typeof(Const<>) , new[] { typeof(ExecContext) } , ctx));
+                    args.Insert(0 , new CurrentContext());
                 var fn = o.Target ?? staticDelegate(m , ps);
                 var target = make(typeof(Const<>) , new[] { fn.GetType() } , fn);
                 return invoke(target , ps , m.ReturnType , args.ToArray() , o.Host);

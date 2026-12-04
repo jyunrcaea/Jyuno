@@ -98,7 +98,8 @@ sealed class JitCompiler : Backend
         foreach (var v in unit.TopLevel.Locals)
             body.Locals.Add(body.Declare(v));
         var code = block(unit.Block , body);
-        var all = E.Block(typeof(object) , body.Locals.Append(body.Result!) ,
+        var all = E.Block(typeof(object) , body.Locals.Append(body.Result!).Append(body.Ctx) ,
+            loadCtx(body) ,
             code ,
             E.Label(body.ReturnLabel) ,
             body.Result!);
@@ -126,6 +127,10 @@ sealed class JitCompiler : Backend
         public readonly Stack<(LabelTarget brk, LabelTarget cont)> Loops = new();
         public readonly Dictionary<BExpr , E> Subst = new(RefEq.Instance);
         public Body? Parent;
+        /// <summary>이 본문을 실행하는 문맥 (들어올 때 지금 스레드의 문맥을 읽어 둠)</summary>
+        public readonly ParameterExpression Ctx = E.Variable(typeof(ExecContext) , "ctx");
+        /// <summary>yield 블록 안 (문장마다 확인 지점)</summary>
+        public int Yield;
 
         public ParameterExpression Declare(VariableSymbol v)
         {
@@ -146,9 +151,12 @@ sealed class JitCompiler : Backend
     static readonly FieldInfo lineField = typeof(ExecContext).GetField("Line" , BindingFlags.NonPublic | BindingFlags.Instance)!;
     static readonly FieldInfo unitField = typeof(ExecContext).GetField("Unit" , BindingFlags.NonPublic | BindingFlags.Instance)!;
 
-    E line => E.Field(ctxE , lineField);
-    E unitE => E.Field(ctxE , unitField);
-    E setLine(int l) => E.Assign(line , E.Constant(l));
+    static E lineOf(Body b) => E.Field(b.Ctx , lineField);
+    static E unitOf(Body b) => E.Field(b.Ctx , unitField);
+    static E setLine(int l , Body b) => E.Assign(lineOf(b) , E.Constant(l));
+
+    static readonly MethodInfo ofMethod = typeof(ExecContext).GetMethod(nameof(ExecContext.Of))!;
+    E loadCtx(Body b) => E.Assign(b.Ctx , E.Call(ofMethod , E.Constant(program , typeof(object))));
 
     /// <summary>함수/람다 본문: 호출 깊이 확인, 줄과 파일 되돌리기, return 라벨</summary>
     E function(Body body , BodyInfo info , BBlock block)
@@ -162,19 +170,20 @@ sealed class JitCompiler : Backend
         bool hasValue = body.Ret != typeof(void);
         var result = body.Result;
         var inner = E.Block(typeof(void) ,
-            E.Assign(unitE , E.Constant(body.Unit , typeof(UnitInfo))) ,
+            E.Assign(unitOf(body) , E.Constant(body.Unit , typeof(UnitInfo))) ,
             code ,
             E.Label(body.ReturnLabel));
-        var vars = new List<ParameterExpression>(body.Locals) { savedLine , savedUnit };
+        var vars = new List<ParameterExpression>(body.Locals) { savedLine , savedUnit , body.Ctx };
         if (result is not null)
             vars.Add(result);
         var list = new List<E> {
-            E.Assign(savedLine , line),
-            E.Assign(savedUnit , unitE),
-            E.Call(ctxE , typeof(ExecContext).GetMethod(nameof(ExecContext.Enter))!),
-            E.TryFinally(inner , E.Call(ctxE , typeof(ExecContext).GetMethod(nameof(ExecContext.Exit))!)),
-            E.Assign(line , savedLine),
-            E.Assign(unitE , savedUnit),
+            loadCtx(body),
+            E.Assign(savedLine , lineOf(body)),
+            E.Assign(savedUnit , unitOf(body)),
+            E.Call(body.Ctx , typeof(ExecContext).GetMethod(nameof(ExecContext.Enter))!),
+            E.TryFinally(inner , E.Call(body.Ctx , typeof(ExecContext).GetMethod(nameof(ExecContext.Exit))!)),
+            E.Assign(lineOf(body) , savedLine),
+            E.Assign(unitOf(body) , savedUnit),
         };
         if (result is not null)
             list.Add(result);
@@ -188,7 +197,9 @@ sealed class JitCompiler : Backend
         var list = new List<E>(b.Statements.Count * 2 + 1);
         foreach (var s in b.Statements)
         {
-            list.Add(setLine(s.Line));
+            list.Add(setLine(s.Line , body));
+            if (body.Yield > 0)
+                list.Add(tick(body));
             list.Add(stmt(s , body));
         }
         if (list.Count == 0)
@@ -221,9 +232,9 @@ sealed class JitCompiler : Backend
                 var inner = block(w.Body , body);
                 body.Loops.Pop();
                 return E.Loop(E.Block(
-                    setLine(w.Line) ,
+                    setLine(w.Line , body) ,
                     E.IfThen(E.Not(expr(w.Condition , body)) , E.Break(brk)) ,
-                    tick() ,
+                    tick(body) ,
                     inner) , brk , cont);
             }
             case BRepeat r:
@@ -245,20 +256,39 @@ sealed class JitCompiler : Backend
             case BThrow th:
                 if (th.Rethrow)
                     return E.Throw(E.Call(typeof(ExecContext).GetMethod(nameof(ExecContext.Rethrow))! , expr(th.Value! , body)));
-                return E.Throw(E.Call(ctxE , typeof(ExecContext).GetMethod(nameof(ExecContext.Throw))! , expr(th.Value! , body)));
+                return E.Throw(E.Call(body.Ctx , typeof(ExecContext).GetMethod(nameof(ExecContext.Throw))! , expr(th.Value! , body)));
             case BTry t:
                 return tryStmt(t , body);
             case BTtl t:
             {
                 var frame = E.Variable(typeof(object) , "ttl");
                 var ex = E.Variable(typeof(Exception) , "e");
-                var push = E.Call(ctxE , typeof(ExecContext).GetMethod(nameof(ExecContext.PushTtl))! , expr(t.Seconds , body));
-                var pop = E.Call(ctxE , typeof(ExecContext).GetMethod(nameof(ExecContext.PopTtl))! , frame);
+                var push = E.Call(body.Ctx , typeof(ExecContext).GetMethod(nameof(ExecContext.PushTtl))! , expr(t.Seconds , body));
+                var pop = E.Call(body.Ctx , typeof(ExecContext).GetMethod(nameof(ExecContext.PopTtl))! , frame);
                 var isTtl = E.Call(typeof(ExecContext).GetMethod(nameof(ExecContext.IsTtlOf))! , ex , frame);
                 return E.Block(new[] { frame } ,
                     E.Assign(frame , push) ,
                     E.IfThen(E.NotEqual(frame , E.Constant(null)) ,
                         E.TryCatchFinally(block(t.Body , body) , pop , E.Catch(ex , E.Empty() , isTtl))));
+            }
+            case BYield y:
+            {
+                body.Yield++;
+                var inner = block(y.Body , body);
+                body.Yield--;
+                return E.Block(
+                    E.Call(body.Ctx , typeof(ExecContext).GetMethod(nameof(ExecContext.EnterYield))!) ,
+                    E.TryFinally(inner , E.Call(body.Ctx , typeof(ExecContext).GetMethod(nameof(ExecContext.ExitYield))!)));
+            }
+            case BLock l:
+            {
+                var o = E.Variable(typeof(object) , "lock");
+                E target = l.Target is null
+                    ? E.Property(body.Ctx , nameof(ExecContext.GlobalLock))
+                    : E.Convert(expr(l.Target , body) , typeof(object));
+                return E.Block(new[] { o } ,
+                    E.Assign(o , E.Call(body.Ctx , typeof(ExecContext).GetMethod(nameof(ExecContext.EnterLock))! , target)) ,
+                    E.TryFinally(block(l.Body , body) , E.Call(body.Ctx , typeof(ExecContext).GetMethod(nameof(ExecContext.ExitLock))! , o)));
             }
             case BImport imp:
                 if (imp.Unit is not null)
@@ -269,7 +299,7 @@ sealed class JitCompiler : Backend
         }
     }
 
-    E tick() => E.Call(ctxE , typeof(ExecContext).GetMethod(nameof(ExecContext.Tick))!);
+    static E tick(Body body) => E.Call(body.Ctx , typeof(ExecContext).GetMethod(nameof(ExecContext.Tick))!);
 
     // 0부터 n-1까지 도는 반복 (repeat, for)
     E counted(Body body , ParameterExpression n , ParameterExpression i , E count , Func<LabelTarget , LabelTarget , E> makeBody , E? setup)
@@ -282,7 +312,7 @@ sealed class JitCompiler : Backend
         var one = i.Type == typeof(int) ? E.Constant(1) : E.Constant(1L);
         var loop = E.Loop(E.Block(
             E.IfThen(E.GreaterThanOrEqual(i , n) , E.Break(brk)) ,
-            tick() ,
+            tick(body) ,
             inner ,
             E.Label(cont) ,
             E.Assign(i , E.Add(i , one))) , brk);
@@ -314,7 +344,7 @@ sealed class JitCompiler : Backend
         body.Loops.Pop();
         var loop = E.Loop(E.Block(
             E.IfThen(E.GreaterThanOrEqual(i , count) , E.Break(brk)) ,
-            tick() ,
+            tick(body) ,
             E.Block(new[] { variable } , E.Assign(variable , element) , inner) ,
             E.Label(cont) ,
             E.Assign(i , E.Add(i , E.Constant(1)))) , brk);
@@ -324,16 +354,16 @@ sealed class JitCompiler : Backend
     E tryStmt(BTry t , Body body)
     {
         var tryBody = block(t.Body , body);
-        var setUnit = E.Assign(unitE , E.Constant(body.Unit , typeof(UnitInfo)));
+        var setUnit = E.Assign(unitOf(body) , E.Constant(body.Unit , typeof(UnitInfo)));
         CatchBlock? handler = null;
         if (t.Catch is not null)
         {
             var ex = E.Variable(typeof(Exception) , "e");
             var errVar = body.Declare(t.CatchVariable!);
-            var filter = E.Call(ctxE , typeof(ExecContext).GetMethod(nameof(ExecContext.CatchFilter))! , ex);
+            var filter = E.Call(body.Ctx , typeof(ExecContext).GetMethod(nameof(ExecContext.CatchFilter))! , ex);
             var handlerBody = E.Block(typeof(void) , new[] { errVar } ,
                 setUnit ,
-                E.Assign(errVar , E.Call(ctxE , typeof(ExecContext).GetMethod(nameof(ExecContext.ToError))! , ex)) ,
+                E.Assign(errVar , E.Call(body.Ctx , typeof(ExecContext).GetMethod(nameof(ExecContext.ToError))! , ex)) ,
                 block(t.Catch , body));
             handler = E.Catch(ex , handlerBody , filter);
         }
@@ -562,7 +592,7 @@ sealed class JitCompiler : Backend
                 if (o.Variadic)
                     return guarded(args , xs => E.Invoke(E.Constant(o.Target) , E.NewArrayInit(typeof(object) , xs)));
                 if (o.NeedsContext)
-                    args.Insert(0 , ctxE);
+                    args.Insert(0 , body.Ctx);
                 var m = c.Method!;
                 if (o.Target is not null)
                     return guarded(args , xs => E.Invoke(E.Constant(o.Target) , xs));

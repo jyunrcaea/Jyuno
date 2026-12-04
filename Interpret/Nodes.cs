@@ -84,7 +84,9 @@ sealed class FunctionCode
 abstract class Thunk : IScriptFunction
 {
     public FunctionCode Code;
-    public ExecContext Ctx;
+    /// <summary>만든 곳의 문맥 (부를 때는 지금 스레드의 문맥을 씀)</summary>
+    public ExecContext Home;
+    protected ExecContext Ctx => ExecContext.Of(Home.Program);
     public Cell[] Captured;
     public string Name => Code.Name;
 
@@ -97,7 +99,7 @@ abstract class Thunk : IScriptFunction
 
     protected void Run(Frame f)
     {
-        var ctx = Ctx;
+        var ctx = f.Ctx;
         int line = ctx.Line;
         var unit = ctx.Unit;
         ctx.Enter();
@@ -125,6 +127,12 @@ sealed class Const<T> : Node<T>
     readonly T value;
     public Const(object value) => this.value = (T)value;
     public override T Eval(Frame f) => value;
+}
+
+/// <summary>지금 실행 문맥 (스레드마다 다름)</summary>
+sealed class CurrentContext : Node<ExecContext>
+{
+    public override ExecContext Eval(Frame f) => f.Ctx;
 }
 
 sealed class DefaultValue<T> : Node<T>
@@ -749,6 +757,69 @@ sealed class Block : SNode
                 return r;
         }
         return Flow.Normal;
+    }
+}
+
+/// <summary>yield 안의 블록: 문장마다 확인 지점</summary>
+sealed class SafeBlock : SNode
+{
+    readonly SNode[] statements;
+    public SafeBlock(SNode[] statements) => this.statements = statements;
+    public override Flow Exec(Frame f)
+    {
+        var ctx = f.Ctx;
+        foreach (var s in statements)
+        {
+            ctx.Line = s.Line;
+            ctx.Tick();
+            var r = s.Exec(f);
+            if (r != Flow.Normal)
+                return r;
+        }
+        return Flow.Normal;
+    }
+}
+
+sealed class YieldBlock : SNode
+{
+    readonly SNode body;
+    public YieldBlock(SNode body) => this.body = body;
+    public override Flow Exec(Frame f)
+    {
+        var ctx = f.Ctx;
+        ctx.EnterYield();
+        try
+        {
+            return body.Exec(f);
+        }
+        finally
+        {
+            ctx.ExitYield();
+        }
+    }
+}
+
+sealed class LockBlock : SNode
+{
+    readonly Node target;
+    readonly SNode body;
+    public LockBlock(Node target , SNode body)
+    {
+        this.target = target;
+        this.body = body;
+    }
+    public override Flow Exec(Frame f)
+    {
+        var ctx = f.Ctx;
+        var o = ctx.EnterLock(target is null ? ctx.GlobalLock : target.Box(f));
+        try
+        {
+            return body.Exec(f);
+        }
+        finally
+        {
+            ctx.ExitLock(o);
+        }
     }
 }
 

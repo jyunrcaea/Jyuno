@@ -312,3 +312,16 @@ static class ArrayLibrary
             items[i] = sorted[i];
     }
 }
+
+[JyunoNamespace("Jyuno.Thread")]
+static class ThreadLibrary
+{
+    /// <summary>스레드를 만듦 (Run으로 시작)</summary>
+    public static JyunoThread New(ExecContext ctx , Action body) => new(ctx , body);
+    public static void Run(JyunoThread t) => t.Run();
+    public static void Pause(JyunoThread t) => t.Pause();
+    public static void Resume(JyunoThread t) => t.Resume();
+    public static void Stop(JyunoThread t) => t.Stop();
+    public static void Join(ExecContext ctx , JyunoThread t) => t.Join(ctx);
+    public static string State(JyunoThread t) => t.State;
+}

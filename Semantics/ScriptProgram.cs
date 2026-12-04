@@ -48,9 +48,14 @@ sealed class ScriptProgram
     /// <summary>아직 마무리하지 않은 함수 인스턴스를 지금 마무리 (컴파일 중에 미리 계산할 때)</summary>
     public void EnsureFinalized(FunctionInstance inst)
     {
-        if (PendingInstances.Remove(inst))
-            Finalizer.FinalizeInstance(this , inst);
+        // 여러 스레드가 처음 부르는 함수를 함께 컴파일할수 있음
+        lock (PendingInstances)
+            if (PendingInstances.Remove(inst))
+                Finalizer.FinalizeInstance(this , inst);
     }
+
+    /// <summary>lock { } (대상 없음)이 쓰는 프로그램 하나의 잠금</summary>
+    public readonly object GlobalLock = new();
 
     // ---------- 컴파일 ----------
 

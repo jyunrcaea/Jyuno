@@ -40,6 +40,8 @@ public sealed class JyunoLibrary
     public static JyunoLibrary Random { get; } = new("Random" , typeof(RandomLibrary));
     /// <summary>Jyuno.Wait (밀리초 동안 기다림. 취소와 ttl의 시간이 되면 바로 깨어남)</summary>
     public static JyunoLibrary Time { get; } = new("Time" , typeof(TimeLibrary));
+    /// <summary>Jyuno.Thread (실험)</summary>
+    public static JyunoLibrary Thread { get; } = new("Thread" , typeof(ThreadLibrary));
     /// <summary>Console, Math, Random, Time</summary>
     public static JyunoLibrary Default { get; } = new("Default" , typeof(ConsoleLibrary) , typeof(MathLibrary) , typeof(RandomLibrary) , typeof(TimeLibrary));
 
@@ -175,27 +177,41 @@ public sealed class Script
         ctx.Begin(token);
         foreach (var g in program.Globals)
             g.Cell?.Reset();
-        return Execute(program , ctx , () => {
-            ctx.Executed.Add(unit);
-            return program.Backend.RunUnit(unit);
-        });
+        try
+        {
+            return Execute(program , ctx , () => {
+                ctx.Executed.Add(unit);
+                return program.Backend.RunUnit(unit);
+            });
+        }
+        finally
+        {
+            // 메인이 끝나면 남은 스레드는 중지 (yield 밖을 실행중이면 yield에 오거나 끝날 때까지 기다림)
+            ctx.FinishThreads();
+        }
     }
 
     internal static object? Execute(ScriptProgram program , ExecContext ctx , Func<object?> run)
     {
-        int depth = ExecContext.Depth;
+        int depth = ctx.Depth;
+        var outer = ExecContext.Current;
+        ExecContext.Current = ctx;
         try
         {
             return run();
         }
         catch (Exception e) when (ctx.CaptureFilter(e))
         {
-            ExecContext.Depth = depth;
+            ctx.Depth = depth;
             var finished = Errors.Finish(e , ctx);
             if (finished == e)
                 throw;
             Errors.Throw(finished);
             throw;
+        }
+        finally
+        {
+            ExecContext.Current = outer;
         }
     }
 

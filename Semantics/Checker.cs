@@ -285,6 +285,12 @@ sealed partial class Checker
                 case TtlStmt t:
                     collectGlobals(unit , t.Body.Statements , c);
                     break;
+                case YieldStmt y:
+                    collectGlobals(unit , y.Body.Statements , c);
+                    break;
+                case LockStmt l:
+                    collectGlobals(unit , l.Body.Statements , c);
+                    break;
                 case TryStmt t:
                     collectGlobals(unit , t.Body.Statements , c);
                     if (t.Catch is not null)
@@ -491,6 +497,8 @@ sealed partial class Checker
         ReturnStmt or ThrowStmt => true,
         IfStmt i => i.Else is not null && alwaysExits(i.Then.Statements) && exits(i.Else),
         BlockStmt b => alwaysExits(b.Statements),
+        YieldStmt y => alwaysExits(y.Body.Statements),
+        LockStmt l => alwaysExits(l.Body.Statements),
         TryStmt t => (alwaysExits(t.Body.Statements) && (t.Catch is null || alwaysExits(t.Catch.Statements)))
                      || (t.Finally is not null && alwaysExits(t.Finally.Statements)),
         WhileStmt w => w.Condition is LiteralExpr { Kind: LiteralKind.Bool, Text: "true" } && !hasBreak(w.Body.Statements),
@@ -519,6 +527,14 @@ sealed partial class Checker
                     break;
                 case TtlStmt tt:
                     if (hasBreak(tt.Body.Statements))
+                        return true;
+                    break;
+                case YieldStmt ys:
+                    if (hasBreak(ys.Body.Statements))
+                        return true;
+                    break;
+                case LockStmt ls:
+                    if (hasBreak(ls.Body.Statements))
                         return true;
                     break;
             }

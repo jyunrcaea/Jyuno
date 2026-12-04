@@ -172,6 +172,12 @@ public sealed class Parser
                 case "ttl":
                     next();
                     return new TtlStmt { Seconds = fullExpr(noLambda: true) , Body = block() , Pos = pos };
+                case "yield":
+                    next();
+                    return new YieldStmt { Body = block() , Pos = pos };
+                case "lock":
+                    next();
+                    return new LockStmt { Target = peek().Kind == TokenKind.LBrace ? null : fullExpr(noLambda: true) , Body = block() , Pos = pos };
                 case "for":
                 {
                     next();
