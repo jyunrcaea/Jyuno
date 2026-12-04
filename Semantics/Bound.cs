@@ -211,6 +211,18 @@ public sealed class BTtl : BStmt
     public BBlock Body = null!;
 }
 
+public sealed class BYield : BStmt
+{
+    public BBlock Body = null!;
+}
+
+public sealed class BLock : BStmt
+{
+    /// <summary>잠글 값 (null이면 프로그램 하나의 잠금)</summary>
+    public BExpr? Target;
+    public BBlock Body = null!;
+}
+
 public sealed class BImport : BStmt
 {
     /// <summary>컴파일할 때 불러온 파일 (경로가 상수일 때)</summary>

@@ -43,8 +43,13 @@ sealed partial class Checker
                 if (resolveFailed)
                     return bad(e);
                 var target = bindExpr(m.Target , c);
+                // 값의 멤버가 먼저, 없으면 멤버 호출 (x.F는 F x)
+                if (!m.NullConditional && memberType(target.Type.Find() , m.Name) is null && extension(target , m.Name) is LibraryFunctionSymbol ext)
+                    return callLibrary(ext , withReceiver(target , Array.Empty<Expr>()) , c , m.Pos , expected);
                 return bindMember(target , m.Name , m.NullConditional , c , m.Pos);
             }
+            case PreboundExpr pre:
+                return pre.Bound;
             case IndexExpr ix:
             {
                 var target = bindExpr(ix.Target , c);
@@ -245,6 +250,11 @@ sealed partial class Checker
             var member = memberType(inner , name);
             if (member is null)
             {
+                if (extension(new BLiteral { Type = inner , Pos = pos } , name) is not null)
+                {
+                    error(c , pos , $"'?.{name}'처럼 null일수 있는 값에는 멤버 호출을 쓸수 없습니다. null을 먼저 확인하세요.");
+                    return bad(new NameExpr { Name = name , Pos = pos });
+                }
                 error(c , pos , $"'{inner.Show()}'에는 '{name}'이(가) 없습니다.");
                 return bad(new NameExpr { Name = name , Pos = pos });
             }

@@ -48,9 +48,18 @@ sealed class ScriptProgram
     /// <summary>아직 마무리하지 않은 함수 인스턴스를 지금 마무리 (컴파일 중에 미리 계산할 때)</summary>
     public void EnsureFinalized(FunctionInstance inst)
     {
-        if (PendingInstances.Remove(inst))
-            Finalizer.FinalizeInstance(this , inst);
+        // 여러 스레드가 처음 부르는 함수를 함께 컴파일할수 있음
+        lock (CompileLock)
+            if (PendingInstances.Remove(inst))
+                Finalizer.FinalizeInstance(this , inst);
     }
+
+    /// <summary>lock { } (대상 없음)이 쓰는 프로그램 하나의 잠금</summary>
+    public readonly object GlobalLock = new();
+    /// <summary>검사와 마무리 (처음 부를 때, 실행 중 import, 호스트가 달라고 한 함수)는 한 스레드씩</summary>
+    public readonly object CompileLock = new();
+    /// <summary>import한 파일의 실행은 한 스레드씩 (다른 스레드가 반쯤 실행한 파일을 보지 않게)</summary>
+    public readonly object ImportLock = new();
 
     // ---------- 컴파일 ----------
 
@@ -78,6 +87,12 @@ sealed class ScriptProgram
 
     /// <summary>처음 파일 (또는 REPL 조각)을 검사하고 마무리. 오류가 있으면 <see cref="JyunoCompileException"/></summary>
     public UnitInfo CompileUnit(string source , string? file , bool interactive = false , UnitInfo? previous = null)
+    {
+        lock (CompileLock)
+            return compileUnit(source , file , interactive , previous);
+    }
+
+    UnitInfo compileUnit(string source , string? file , bool interactive , UnitInfo? previous)
     {
         var snapshot = new Snapshot(this);
         try
@@ -216,6 +231,12 @@ sealed class ScriptProgram
     /// <summary>경로에 변수를 쓴 import: 실행 중에 불러와 컴파일 (한번 불러온 파일은 다시 쓰지 않음)</summary>
     public UnitInfo ImportAtRunTime(string written , UnitInfo importer)
     {
+        lock (CompileLock)
+            return importAtRunTime(written , importer);
+    }
+
+    UnitInfo importAtRunTime(string written , UnitInfo importer)
+    {
         var req = request(written , importer);
         if (files.TryGetValue(req.FullPath , out var done))
             return done;
@@ -227,6 +248,12 @@ sealed class ScriptProgram
 
     /// <summary>호스트가 델리게이트 타입으로 달라고 한 함수의 인스턴스 (만들수 없으면 null)</summary>
     public FunctionInstance? InstantiateForHost(FunctionSymbol f , FuncType type)
+    {
+        lock (CompileLock)
+            return instantiateForHost(f , type);
+    }
+
+    FunctionInstance? instantiateForHost(FunctionSymbol f , FuncType type)
     {
         var snapshot = new Snapshot(this);
         int before = Errors.Count;

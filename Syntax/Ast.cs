@@ -214,6 +214,19 @@ public sealed class TtlStmt : Stmt
     public required BlockStmt Body { get; init; }
 }
 
+/// <summary>yield { ... }: 이 블록을 실행하는 동안(부른 함수 안도) 일시정지와 중지를 받음</summary>
+public sealed class YieldStmt : Stmt
+{
+    public required BlockStmt Body { get; init; }
+}
+
+/// <summary>lock 대상 { ... } 또는 lock { ... } (프로그램 하나의 잠금)</summary>
+public sealed class LockStmt : Stmt
+{
+    public Expr? Target { get; init; }
+    public required BlockStmt Body { get; init; }
+}
+
 public sealed class TryStmt : Stmt
 {
     public required BlockStmt Body { get; init; }

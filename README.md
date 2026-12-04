@@ -20,6 +20,7 @@ Jyuno 스크립트는 프로그램이 넣어준 함수만 쓸수 있으므로, �
 - .NET 기본 자료형 (`int`, `long`, `double`, `string`, `T?` 등)과 타입 추론: 타입을 적지 않아도 되지만, 타입 오류는 실행하기 전에 나옵니다.
 - 함수 선언 `long Mul, int x, long y { ... }`, `auto` 함수, 함수 값 `:F`, 람다 `{ x => x * 2 }`, `constexpr`
 - 실행 방식 두 가지 (Interpret, JIT). 결과는 같고, JIT가 더 빠릅니다.
+- 멤버 호출 `s.Trim`, `xs.Add 4`와 스레드 `Jyuno.Thread { }`, `yield { }`, `lock { }` (프리뷰)
 
 언어 문법은 [Language/README.md](Language/README.md)를 보세요.
 
@@ -63,14 +64,15 @@ object? result = script.Run();                       // 최상위의 return 값
 
 | 멤버 | |
 |---|---|
-| `AddLibrary(JyunoLibrary...)` | Jyuno의 라이브러리 묶음. `new Runtime()`에는 계산만 하는 묶음(String, Char, Convert, List, Array)과 `Jyuno.Add`/`Jyuno.Sub`만 있고, `JyunoLibrary.Console`, `Math`, `Random`, `Time`(묶은 것 `Default`)은 넣어야 씁니다. |
+| `AddLibrary(JyunoLibrary...)` | Jyuno의 라이브러리 묶음. `new Runtime()`에는 계산만 하는 묶음(String, Char, Convert, List, Array)과 `Jyuno.Add`/`Jyuno.Sub`만 있고, `JyunoLibrary.Console`, `Math`, `Random`, `Time`(묶은 것 `Default`)은 넣어야 씁니다. 스레드 `JyunoLibrary.Thread`는 `Default`에 없습니다 (아래). |
 | `AddFunction(name, delegate, pure)` | 호스트 함수. `"Game.Spawn"`처럼 점이 있으면 `Game` 네임스페이스에 들어갑니다. 같은 이름에 여러번 넣으면 오버로드가 됩니다. |
 | `AddVariadicFunction(name, Func<object?[], object?>)` | 인자 개수와 타입을 검사하지 않는 함수 |
 | `AddProperty<T>(name, getter, setter)` | 스크립트가 읽고(쓰는) 값 |
 | `AddConstant<T>(name, value)` | 상수 |
-| `AddType(typeof(정적 클래스))` | 정적 클래스의 public static 메서드, 상수, 프로퍼티. 네임스페이스는 `[JyunoNamespace("Game")]` |
+| `AddType(typeof(정적 클래스))` | 정적 클래스의 public static 메서드, 상수, 프로퍼티. 네임스페이스는 `[JyunoNamespace("Game")]`. `[JyunoExtends(typeof(Player))]`를 붙이면 `Player` 값에 `p.Heal 5`처럼 멤버로 부름 |
 | `Out`, `In` | Console 함수가 쓰는 곳 |
 | `CallDepthLimit` | 함수 호출 깊이의 상한 (기본 1000) |
+| `MaxThreads` | 스크립트가 한번에 실행할수 있는 스레드 수 (기본 16) |
 | `Import`, `ImportBase` | import 허용 설정 (아래) |
 | `DefaultMode` | 실행 방식의 기본값 (Interpret) |
 | `Compile(source, file, mode)`, `CompileFile(path, mode)`, `Run(source)` | 컴파일과 실행 |
@@ -99,7 +101,18 @@ Score += 10
 | `GetGlobal(name)`, `SetGlobal(name, value)` | 전역 변수 |
 | `Mode` | 실행 방식 |
 
-한 `Script`를 여러 스레드에서 동시에 실행하지 마세요. (전역 변수와 실행 상태를 함께 씁니다)
+한 `Script`를 여러 스레드에서 동시에 실행하지 마세요. (전역 변수와 실행 상태를 함께 씁니다) 스크립트가 `Jyuno.Thread`로 만든 스레드는 괜찮습니다.
+
+### 스크립트의 스레드 (JyunoLibrary.Thread)
+```cs
+runtime.AddLibrary(JyunoLibrary.Thread);   // Jyuno.Thread { }, t.Run, t.Pause, t.Stop, t.Join ...
+runtime.MaxThreads = 4;
+```
+- 스크립트가 OS 스레드를 만들므로 `Default`에 없습니다. Unity처럼 메인 스레드에서만 API를 부를수 있는 호스트는 넣지 마세요. 스레드가 호스트 함수를 부르면 그 스레드에서 불립니다.
+- `yield`와 `lock`은 키워드라서 항상 있고, 스레드가 없으면 아무 일도 하지 않습니다. yield 밖의 코드에는 비용이 없습니다.
+- `Run`이 돌아올 때는 스크립트의 스레드가 모두 끝나 있습니다. 메인이 끝나면 남은 스레드에 중지를 요청하고 기다립니다. `Join`하지 않은 스레드가 오류로 끝났으면 `Run`이 그 오류를 던집니다 (메인의 오류가 먼저).
+- `Console` 출력과 입력은 스레드를 처음 만들 때 `TextWriter.Synchronized`로 감쌉니다.
+- 호스트가 `GetFunction`으로 받은 함수가 스레드를 시작했으면, 그 스레드는 다음 `Run`이 시작할 때 정리됩니다.
 
 ### 실행 방식 (ExecutionMode)
 | 방식 | 동작 | 쓰는 곳 |
@@ -113,7 +126,7 @@ Score += 10
 - 컴파일 오류: `JyunoCompileException` (`Errors`에 오류마다 파일, 줄, 칸)
 - 스크립트의 실행 오류: `JyunoException` (`Line`, `File`). 스크립트의 `catch`로 잡을수 있음
 - 잡지 않은 `throw`: `JyunoThrownException` (`Value`)
-- 한도(호출 깊이, 스택): `JyunoLimitException`. 스크립트가 잡을수 없음
+- 한도(호출 깊이, 스택, 스레드 수): `JyunoLimitException`. 스크립트가 잡을수 없음
 - 취소: `Run(token)`의 토큰이 취소되면 `OperationCanceledException`. 반복과 함수 호출마다 확인하며 `finally` 안에서도 확인함
 - 호스트 함수가 던진 예외는 스크립트가 잡을수 없고, 실행 밖으로 원래 예외 그대로 나옵니다.
 
@@ -137,7 +150,7 @@ var repl = runtime.CreateRepl();
 repl.Execute("x = 20");
 repl.Execute("x + 1");     // 21 (마지막 문장이 값이면 그 값)
 ```
-조각마다 컴파일하고 실행하며, 앞 조각의 변수와 함수를 뒤 조각에서 씁니다 (C# Interactive와 같음). 조각이 끝날 때 타입이 미정인 변수는 기본 타입(long/double)이 됩니다. 컴파일 오류가 난 조각은 없던 것이 됩니다.
+조각마다 컴파일하고 실행하며, 앞 조각의 변수와 함수를 뒤 조각에서 씁니다 (C# Interactive와 같음). 조각이 끝날 때 타입이 미정인 변수는 기본 타입(long/double)이 됩니다. 컴파일 오류가 난 조각은 없던 것이 됩니다. 조각이 끝나면 그 조각이 시작한 스레드는 `Run`처럼 정리됩니다.
 
 ## 구조
 | 폴더 | |

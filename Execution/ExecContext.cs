@@ -17,6 +17,7 @@ public sealed class ExecContext
         Out = runtime.Out;
         In = runtime.In;
         CallDepthLimit = runtime.CallDepthLimit;
+        MaxThreads = runtime.MaxThreads;
     }
 
     public Runtime Runtime { get; }
@@ -24,6 +25,7 @@ public sealed class ExecContext
     public TextReader In { get; internal set; }
     internal CancellationToken Token;
     internal int CallDepthLimit;
+    internal int MaxThreads;
     Random? rng;
     internal Random Rng => rng ??= new Random();
 
@@ -32,38 +34,84 @@ public sealed class ExecContext
     internal UnitInfo? Unit;
 
     // 확인할 것이 있을 때만 느린 확인을 함
-    internal bool Checks;
+    // 0이 아니면 느린 확인을 함. bit 0: 이 스레드의 이유 (취소 토큰, ttl, constexpr 단계), bit 1: 다른 스레드의 요청 (일시정지, 중지)
+    int checks;
+    const int LocalBit = 1, RemoteBit = 2;
     // constexpr 계산의 남은 단계 (음수면 제한 없음)
     internal long Fuel = -1;
 
-    // import로 이미 실행한 파일
-    internal readonly HashSet<UnitInfo> Executed = new();
+    // import로 이미 실행한 파일 (스레드의 문맥은 메인과 같은 집합을 씀, 프로그램의 ImportLock 안에서 고침)
+    internal HashSet<UnitInfo> Executed = new();
     internal ScriptProgram Program = null!;
     internal ExecutionMode Mode;
 
-    [ThreadStatic] static int depth;
+    // 호출 깊이는 실행 문맥(스레드)마다
+    int depth;
+
+    // 이 OS 스레드에서 지금 스크립트를 실행하는 문맥 (스레드마다 다른 ExecContext)
+    [ThreadStatic] static ExecContext? current;
+
+    /// <summary>지금 스레드에서 이 프로그램을 실행하는 문맥 (없으면 프로그램의 기본 문맥)</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static ExecContext Of(object program)
+    {
+        var c = current;
+        return c is not null && ReferenceEquals(c.Program , program) ? c : ((ScriptProgram)program).Context;
+    }
+
+    internal static ExecContext? Current { get => current; set => current = value; }
 
     internal void Begin(CancellationToken token , bool fresh = true)
     {
+        // 호스트가 부른 스크립트 함수가 시작한 스레드가 남았으면 먼저 정리
+        FinishThreads();
         Token = token;
         Out = Runtime.Out;
         In = Runtime.In;
         CallDepthLimit = Runtime.CallDepthLimit;
+        MaxThreads = Runtime.MaxThreads;
         ttls.Clear();
         nearest = long.MaxValue;
         if (fresh)
             Executed.Clear();
         Line = 0;
+        outSynchronized = false;
+        yieldDepth = lockDepth = 0;
         updateChecks();
     }
 
-    void updateChecks() => Checks = Token.CanBeCanceled || ttls.Count > 0 || Fuel >= 0;
+    void updateChecks()
+    {
+        if (Token.CanBeCanceled || ttls.Count > 0 || Fuel >= 0)
+            orChecks(LocalBit);
+        else
+            andChecks(~LocalBit);
+    }
+
+    void orChecks(int bit)
+    {
+        int old;
+        do
+            old = Volatile.Read(ref checks);
+        while ((old & bit) != bit && Interlocked.CompareExchange(ref checks , old | bit , old) != old);
+    }
+
+    void andChecks(int mask)
+    {
+        int old;
+        do
+            old = Volatile.Read(ref checks);
+        while ((old & ~mask) != 0 && Interlocked.CompareExchange(ref checks , old & mask , old) != old);
+    }
+
+    /// <summary>다른 스레드가 요청을 넣음: 다음 확인 지점에서 느린 확인을 하게 함</summary>
+    internal void Poke() => orChecks(RemoteBit);
 
     /// <summary>반복과 함수 호출마다 부름: 취소, ttl 시간, constexpr 단계 확인</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Tick()
     {
-        if (Checks)
+        if (checks != 0)
             slowTick();
     }
 
@@ -80,6 +128,108 @@ public sealed class ExecContext
         }
         if (Fuel >= 0 && --Fuel < 0)
             throw new JyunoLimitException("constexpr 계산이 너무 오래 걸립니다. (계산 단계 상한을 넘음)");
+        // 다른 스레드의 요청: yield 안 (lock 밖)에서만 받음. yield 밖이면 표시만 지우고 yield에 들어갈 때 봄
+        if ((checks & RemoteBit) != 0 && lockDepth == 0)
+        {
+            andChecks(~RemoteBit);
+            if (yieldDepth > 0 && Thread is { HasRequest: true } t)
+                t.Honor(this);
+        }
+    }
+
+    // ---------- 스레드, yield, lock ----------
+
+    /// <summary>이 문맥을 실행하는 Jyuno 스레드 (메인 실행은 null)</summary>
+    internal JyunoThread? Thread;
+    /// <summary>이 실행이 만든 스레드 (메인 문맥에만)</summary>
+    internal readonly List<JyunoThread> Threads = new();
+    int yieldDepth, lockDepth;
+    bool outSynchronized;
+
+    /// <summary>yield 블록에 들어감: 여기부터 확인 지점마다 요청을 봄. 들어가는 곳도 확인 지점</summary>
+    public void EnterYield()
+    {
+        yieldDepth++;
+        if (Thread is { HasRequest: true })
+            orChecks(RemoteBit);
+        Tick();
+    }
+
+    public void ExitYield() => yieldDepth--;
+
+    /// <summary>lock: 잠금을 기다리는 동안에도 취소와 (yield 안이면) 중지를 받음</summary>
+    public object EnterLock(object? target)
+    {
+        var o = target ?? throw new JyunoException("lock의 대상이 null입니다.");
+        if (!Monitor.TryEnter(o))
+        {
+            while (!Monitor.TryEnter(o , 20))
+            {
+                Token.ThrowIfCancellationRequested();
+                if (yieldDepth > 0 && Thread is { StopRequested: true } t)
+                    t.Honor(this);
+            }
+        }
+        lockDepth++;
+        return o;
+    }
+
+    public object GlobalLock => Program.GlobalLock;
+
+    public void ExitLock(object o)
+    {
+        lockDepth--;
+        Monitor.Exit(o);
+    }
+
+    /// <summary>스레드 하나의 문맥 (같은 프로그램, 출력, 취소)</summary>
+    internal ExecContext CreateChild(JyunoThread thread)
+    {
+        if (!outSynchronized)
+        {
+            Out = TextWriter.Synchronized(Out);
+            In = TextReader.Synchronized(In);
+            outSynchronized = true;
+        }
+        var c = new ExecContext(Runtime) { Program = Program , Mode = Mode , Thread = thread };
+        c.Token = Token;
+        c.Out = Out;
+        c.In = In;
+        c.CallDepthLimit = CallDepthLimit;
+        c.MaxThreads = MaxThreads;
+        c.Executed = Executed;
+        c.outSynchronized = true;
+        c.updateChecks();
+        return c;
+    }
+
+    /// <summary>
+    /// 메인 실행이 끝남: 남은 스레드에 중지를 요청하고 끝나길 기다림 (yield 밖을 실행중이면 yield에 오거나 끝날 때까지).
+    /// 오류로 끝났는데 아무도 Join하지 않은 스레드가 있으면 처음 것의 오류
+    /// </summary>
+    internal Exception? FinishThreads()
+    {
+        Exception? failure = null;
+        if (Threads.Count == 0)   // 스레드를 쓰지 않은 실행 (잠금 없이 빠르게)
+            return null;
+        while (true)
+        {
+            JyunoThread[] list;
+            lock (Threads)
+            {
+                list = Threads.ToArray();
+                Threads.Clear();
+            }
+            if (list.Length == 0)
+                return failure;
+            foreach (var t in list)
+                t.Stop();
+            foreach (var t in list)
+            {
+                t.WaitEnd();
+                failure ??= t.UnobservedError;
+            }
+        }
     }
 
     /// <summary>함수(람다 포함)에 들어갈 때</summary>
@@ -105,7 +255,7 @@ public sealed class ExecContext
     /// <summary>함수에서 나올 때 (finally에서)</summary>
     public void Exit() => depth--;
 
-    internal static int Depth { get => depth; set => depth = value; }
+    internal int Depth { get => depth; set => depth = value; }
 
     // ---------- ttl ----------
     internal sealed class TtlFrame
@@ -163,10 +313,12 @@ public sealed class ExecContext
             long until = Math.Min(end , nearest);
             double ms = Math.Ceiling((until - now) * 1000.0 / Stopwatch.Frequency);
             int timeout = ms >= int.MaxValue ? int.MaxValue - 1 : Math.Max(1 , (int)ms);
-            if (Token.CanBeCanceled)
+            if (yieldDepth > 0 && Thread is JyunoThread t)
+                t.WaitForStop(timeout , Token);
+            else if (Token.CanBeCanceled)
                 Token.WaitHandle.WaitOne(timeout);
             else
-                Thread.Sleep(timeout);
+                System.Threading.Thread.Sleep(timeout);
             Tick();
         }
     }

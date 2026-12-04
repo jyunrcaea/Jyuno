@@ -75,6 +75,7 @@ static class RandomLibrary
 }
 
 [JyunoNamespace("Jyuno.String")]
+[JyunoExtends(typeof(string))]
 [Pure]
 static class StringLibrary
 {
@@ -123,6 +124,7 @@ static class StringLibrary
 }
 
 [JyunoNamespace("Jyuno.Char")]
+[JyunoExtends(typeof(char))]
 [Pure]
 static class CharLibrary
 {
@@ -155,6 +157,7 @@ static class ConvertLibrary
 }
 
 [JyunoNamespace("Jyuno.List")]
+[JyunoExtends(typeof(List<>))]
 static class ListLibrary
 {
     [Pure] public static List<T> New<T>() => new();
@@ -263,6 +266,7 @@ static class ListLibrary
 }
 
 [JyunoNamespace("Jyuno.Array")]
+[JyunoExtends(typeof(Array))]
 static class ArrayLibrary
 {
     /// <summary>0부터 count-1까지</summary>
@@ -311,4 +315,34 @@ static class ArrayLibrary
         for (int i = 0 ; i < sorted.Count ; i++)
             items[i] = sorted[i];
     }
+}
+
+[JyunoNamespace("Jyuno")]
+static class ThreadLibrary
+{
+    /// <summary>스레드를 만듦 (t.Run으로 시작)</summary>
+    public static JyunoThread Thread(ExecContext ctx , Action body) => new(ctx , body);
+}
+
+/// <summary>스레드 핸들의 함수 (t.Run, t.Pause 처럼 멤버로 부름)</summary>
+[JyunoNamespace("Jyuno.Threading")]
+[JyunoExtends(typeof(JyunoThread))]
+static class ThreadingLibrary
+{
+    /// <summary>시작 (두번 부르면 오류)</summary>
+    public static void Run(JyunoThread t) => t.Run();
+    /// <summary>일시정지 요청 (스레드가 yield 안의 확인 지점에 오면 멈춤, 기다리지 않음)</summary>
+    public static void Pause(JyunoThread t) => t.Pause();
+    /// <summary>일시정지를 풂</summary>
+    public static void Resume(JyunoThread t) => t.Resume();
+    /// <summary>중지 요청 (yield 안의 확인 지점에서 멈추고 finally를 돎, 기다리지 않음)</summary>
+    public static void Stop(JyunoThread t) => t.Stop();
+    /// <summary>끝날 때까지 기다림 (스레드가 오류로 끝났으면 그 오류를 던짐)</summary>
+    public static void Join(ExecContext ctx , JyunoThread t) => t.Join(ctx , -1);
+    /// <summary>밀리초까지 기다림 (끝났으면 true)</summary>
+    public static bool Join(ExecContext ctx , JyunoThread t , long milliseconds) => t.Join(ctx , milliseconds);
+    /// <summary>Created, Running, Paused, Stopped, Finished, Failed</summary>
+    public static string State(JyunoThread t) => t.State;
+    /// <summary>시작했고 아직 끝나지 않음 (Running, Paused)</summary>
+    public static bool IsAlive(JyunoThread t) => t.IsAlive;
 }

@@ -142,6 +142,27 @@ Hello                                    // 인자 없는 호출은 이름만
 - 인자 하나는 연산자를 포함한 식입니다: `F x - 1`은 `F(x - 1)`, 인자가 둘이면 `F x (y - 1)`. 음수 인자는 `F (-1)`처럼 괄호로 씁니다. 다른 호출의 결과를 인자로 넘기려면 `F (G 1) 2`처럼 괄호로 감쌉니다.
 - 호출 결과에 연산하려면 `(F x) + 1`처럼 괄호로 감쌉니다.
 
+### 멤버 호출
+
+```
+s = "  Hello  "
+Console.WriteLine s.Trim                   // String.Trim s
+Console.WriteLine s.Trim.ToUpper           // 이어 쓰기
+t = s.Replace "l" "L"                      // String.Replace s "l" "L"
+xs = [3, 1, 2]
+xs.Add 4                                   // List.Add xs 4
+xs.Sort
+n = xs.Count { x => x > 1 }                // 인자가 있으면 함수 List.Count
+parts = "a,b".Split ","                    // 상수에도 씀
+Console.WriteLine (s.Substring 1 2)        // 인자로 넘길 때는 괄호
+```
+
+- `x.F a b`는 값 `x`의 타입에 묶인 네임스페이스의 함수 `F x a b`입니다. 문자열은 `Jyuno.String`, 문자는 `Jyuno.Char`, 리스트는 `Jyuno.List`, 배열은 `Jyuno.Array`, 스레드는 `Jyuno.Threading`입니다. `using`이 없어도 됩니다.
+- 첫 매개변수로 그 값을 받는 함수만 멤버로 부를 수 있습니다 (`s.FromChars`는 안 됨).
+- 인자 없이 쓰면 값의 멤버(`s.Length`, `list.Count`)가 먼저이고, 없으면 함수입니다. 인자가 있으면 함수입니다.
+- 호스트는 정적 클래스에 `[JyunoExtends(typeof(Player))]`를 붙여서 자기 타입에 멤버 호출을 더할 수 있습니다. 같은 이름이 여러 네임스페이스에 있으면 오버로드로 합쳐집니다.
+- `s?.Trim`처럼 `?.`로는 부를 수 없습니다. null을 먼저 확인하세요.
+
 ### 함수 값과 람다
 
 | 쓴 모양 | 뜻 |
@@ -269,11 +290,60 @@ Game.Items.Spawn "shield"
 | `Jyuno.Math` | `Abs`, `Max`, `Min`, `Sign`, `Clamp`, `Sqrt`, `Pow`, 삼각함수, `Log`, `Exp`, `Floor`, `Ceiling`, `Round`, `Truncate`, `PI`, `E`, `Tau` | `JyunoLibrary.Math` |
 | `Jyuno.Random` | `Next`, `NextDouble`, `Secure` | `JyunoLibrary.Random` |
 | `Jyuno` | `Wait` (밀리초) | `JyunoLibrary.Time` |
+| `Jyuno` | `Thread` | `JyunoLibrary.Thread` |
+| `Jyuno.Threading` | `Run`, `Pause`, `Resume`, `Stop`, `Join`, `State`, `IsAlive` | `JyunoLibrary.Thread` |
 
 - 길이는 `s.Length`, `array.Length`, `list.Count`로 읽습니다.
-- `Wait 500`은 0.5초 동안 기다립니다. 실행이 취소되거나 바깥 `ttl`의 시간이 되면 끝까지 기다리지 않고 바로 깨어납니다. 음수는 오류입니다.
+- `Wait 500`은 0.5초 동안 기다립니다. 실행이 취소되거나 바깥 `ttl`의 시간이 되면 끝까지 기다리지 않고 바로 깨어납니다. 음수는 오류입니다. 스레드의 `yield` 안에서는 중지 요청에도 바로 깹니다.
 - `Array.Sort`와 `List.Sort`는 안정 정렬이고, 문자열은 서수 비교입니다. 비교 함수 `{ a, b => a < b }`를 넘길 수 있습니다.
 
-## 10. 아직 없는 것
+## 10. 스레드, yield, lock
 
-구조체와 클래스, 딕셔너리, 확장 메서드(`s.Trim`), 날짜와 파일 라이브러리, 메모리 한도, AOT와 Native JS, 1.x 변환기(`jyuno migrate`)는 다음 단계에서 정합니다.
+```
+using Jyuno
+t = Thread {                               // 만들기만 함 (JyunoLibrary.Thread)
+    Console.Write "Hello,"
+    yield {                                // 여기부터 일시정지와 중지를 받음
+        Wait 1000
+        Console.Write " World"
+    }
+}
+t.Run                                      // 시작
+t.Pause                                    // 일시정지 요청 ("Hello,"만 쓰고 멈춤)
+```
+
+스레드는 같은 프로그램의 전역 변수와 람다가 붙잡은 변수를 함께 씁니다.
+
+| 쓰는 법 | 동작 |
+|---|---|
+| `Thread { ... }` | 스레드를 만듦 (아직 실행하지 않음) |
+| `t.Run` | 시작. 두번 부르면 오류 |
+| `t.Pause`, `t.Resume` | 일시정지 요청과 풀기. 기다리지 않고 바로 돌아옴 |
+| `t.Stop` | 중지 요청. 멈춰 있거나 yield 안에서 `Wait` 중이면 바로 깸 |
+| `t.Join` | 끝날 때까지 기다림. 스레드가 오류로 끝났으면 그 오류를 다시 던짐 (줄 번호는 스레드의 것) |
+| `t.Join 500` | 0.5초까지 기다림. 끝났으면 `true` |
+| `t.State` | `Created`, `Running`, `Paused`, `Stopped`, `Finished`, `Failed` |
+| `t.IsAlive` | 시작했고 아직 끝나지 않음 |
+
+**yield**
+- `yield { }`에 들어가는 순간부터 블록이 끝날 때까지, 그 안에서 부른 Jyuno 함수 안까지 일시정지와 중지를 받습니다. 들어가는 곳도 확인 지점이라서 yield 밖에서 미리 온 요청은 들어가자마자 처리됩니다.
+- 확인 지점은 yield 블록 안에서는 문장마다, 거기서 부른 함수 안에서는 함수에 들어갈 때와 반복 한 바퀴마다입니다.
+- 호스트(.NET) 함수 하나는 원자적입니다. 실행하는 동안에는 멈추지 않고, 끝난 다음 확인 지점에서 멈춥니다. (`Wait`는 중지에만 일찍 깹니다)
+- 중지는 스크립트의 `catch`로 잡을 수 없고 `finally`는 돕니다.
+- yield 밖에서는 요청이 쌓이기만 하고 코드는 그대로 돕니다. 스레드가 없으면 `yield`는 아무 일도 하지 않습니다.
+
+**lock**
+- `lock x { }`는 참조 값 `x`(리스트, 배열, 문자열 등)로, `lock { }`은 프로그램 하나의 잠금으로 잠급니다. 같은 스레드는 다시 들어갈 수 있습니다. 값 타입이면 컴파일 오류, null이면 실행 오류입니다.
+- lock 안에서는 일시정지와 중지를 미루고 lock이 끝난 다음 확인 지점에서 처리하므로, 멈춘 스레드가 잠금을 쥐고 있지 않습니다.
+- `count += 1`은 원자적이지 않습니다. 여러 스레드가 함께 고치는 값과 리스트는 lock으로 감싸세요.
+
+**메인이 끝날 때**
+- 메인 코드가 끝나면 남은 스레드에 중지를 요청하고 끝나길 기다립니다. yield 밖을 실행중인 스레드는 yield에 오거나 끝날 때까지 돕니다. 끝까지 돌게 하려면 `t.Join`을 씁니다.
+- `Join`하지 않은 스레드가 오류로 끝났으면, 메인이 오류 없이 끝난 뒤 실행이 그 오류로 끝납니다 (처음 실패한 것 하나).
+- 한번에 실행할 수 있는 스레드 수는 프로그램이 정합니다 (기본 16, 넘으면 잡을 수 없는 오류).
+- `import`한 파일은 여러 스레드가 함께 불러도 한번만 실행되고, 다른 스레드는 실행이 끝날 때까지 기다립니다.
+- 웹 플레이그라운드(Blazor WebAssembly)에서는 스레드를 쓸 수 없습니다.
+
+## 11. 아직 없는 것
+
+구조체와 클래스, 딕셔너리, 날짜와 파일 라이브러리, 메모리 한도, AOT와 Native JS, 1.x 변환기(`jyuno migrate`)는 다음 단계에서 정합니다.

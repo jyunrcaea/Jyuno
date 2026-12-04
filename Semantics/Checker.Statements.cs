@@ -81,6 +81,24 @@ sealed partial class Checker
                 var secs = coerce(bindExpr(t.Seconds , c) , PrimType.Double , c , t.Seconds.Pos , "ttl의 시간(초)");
                 return new BTtl { Seconds = secs , Body = bindBlock(t.Body , c) };
             }
+            case YieldStmt y:
+                if (c.Constexpr)
+                    error(c , y.Pos , "constexpr 함수에서는 yield를 쓸수 없습니다.");
+                return new BYield { Body = bindBlock(y.Body , c) };
+            case LockStmt l:
+            {
+                if (c.Constexpr)
+                    error(c , l.Pos , "constexpr 함수에서는 lock을 쓸수 없습니다.");
+                BExpr? target = null;
+                if (l.Target is not null)
+                {
+                    target = bindExpr(l.Target , c);
+                    var tt = target.Type.Find();
+                    if (tt is TypeVar || Unifier.IsValueType(Unifier.Underlying(tt)))
+                        error(c , l.Target.Pos , $"lock의 대상은 참조 타입(리스트, 배열, 문자열, object 등)이어야 합니다. ('{tt.Show()}')");
+                }
+                return new BLock { Target = target , Body = bindBlock(l.Body , c) };
+            }
             case TryStmt t:
                 return bindTry(t , c);
             case BreakStmt:
@@ -236,6 +254,8 @@ sealed partial class Checker
         RepeatStmt r => assigns(r.Body , name),
         ForStmt f => f.Variable == name || assigns(f.Body , name),
         TtlStmt t => assigns(t.Body , name),
+        YieldStmt y => assigns(y.Body , name),
+        LockStmt l => assigns(l.Body , name),
         TryStmt t => assigns(t.Body , name) || (t.Catch is not null && assigns(t.Catch , name)) || (t.Finally is not null && assigns(t.Finally , name)),
         _ => false
     };

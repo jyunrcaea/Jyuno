@@ -1,4 +1,5 @@
 #nullable disable
+using System.Reflection;
 using Jyuno.Execution;
 using Jyuno.Semantics;
 
@@ -84,7 +85,9 @@ sealed class FunctionCode
 abstract class Thunk : IScriptFunction
 {
     public FunctionCode Code;
-    public ExecContext Ctx;
+    /// <summary>만든 곳의 문맥 (부를 때는 지금 스레드의 문맥을 씀)</summary>
+    public ExecContext Home;
+    protected ExecContext Ctx => ExecContext.Of(Home.Program);
     public Cell[] Captured;
     public string Name => Code.Name;
 
@@ -97,7 +100,7 @@ abstract class Thunk : IScriptFunction
 
     protected void Run(Frame f)
     {
-        var ctx = Ctx;
+        var ctx = f.Ctx;
         int line = ctx.Line;
         var unit = ctx.Unit;
         ctx.Enter();
@@ -125,6 +128,43 @@ sealed class Const<T> : Node<T>
     readonly T value;
     public Const(object value) => this.value = (T)value;
     public override T Eval(Frame f) => value;
+}
+
+/// <summary>
+/// 실행 문맥을 받는 라이브러리 함수(Random.Next, Wait 등)의 함수 값: 부를 때 지금 스레드의 문맥을 넘김.
+/// 함수 값을 만든 스레드가 아닌 스레드에서 불러도 그 스레드의 문맥(난수, ttl, yield)을 씀
+/// </summary>
+abstract class ContextBound
+{
+    public object Program;
+    public abstract Delegate Make(Delegate target);
+
+    public static Delegate Create(MethodInfo m , Type delegateType , object program)
+    {
+        var ps = m.GetParameters().Skip(1).Select(p => p.ParameterType).ToArray();
+        var withCtx = ps.Prepend(typeof(ExecContext)).ToArray();
+        Type inner, wrapper;
+        if (m.ReturnType == typeof(void))
+        {
+            inner = DelegateTypes.Action(withCtx.Length).MakeGenericType(withCtx);
+            wrapper = ps.Length == 0 ? Arity.ContextAction[0] : Arity.ContextAction[ps.Length].MakeGenericType(ps);
+        }
+        else
+        {
+            inner = DelegateTypes.Func(withCtx.Length).MakeGenericType(withCtx.Append(m.ReturnType).ToArray());
+            wrapper = Arity.ContextFunc[ps.Length].MakeGenericType(ps.Append(m.ReturnType).ToArray());
+        }
+        var bound = (ContextBound)Activator.CreateInstance(wrapper)!;
+        bound.Program = program;
+        var d = bound.Make(m.CreateDelegate(inner));
+        return d.GetType() == delegateType ? d : Delegate.CreateDelegate(delegateType , d.Target , d.Method);
+    }
+}
+
+/// <summary>지금 실행 문맥 (스레드마다 다름)</summary>
+sealed class CurrentContext : Node<ExecContext>
+{
+    public override ExecContext Eval(Frame f) => f.Ctx;
 }
 
 sealed class DefaultValue<T> : Node<T>
@@ -752,6 +792,69 @@ sealed class Block : SNode
     }
 }
 
+/// <summary>yield 안의 블록: 문장마다 확인 지점</summary>
+sealed class SafeBlock : SNode
+{
+    readonly SNode[] statements;
+    public SafeBlock(SNode[] statements) => this.statements = statements;
+    public override Flow Exec(Frame f)
+    {
+        var ctx = f.Ctx;
+        foreach (var s in statements)
+        {
+            ctx.Line = s.Line;
+            ctx.Tick();
+            var r = s.Exec(f);
+            if (r != Flow.Normal)
+                return r;
+        }
+        return Flow.Normal;
+    }
+}
+
+sealed class YieldBlock : SNode
+{
+    readonly SNode body;
+    public YieldBlock(SNode body) => this.body = body;
+    public override Flow Exec(Frame f)
+    {
+        var ctx = f.Ctx;
+        ctx.EnterYield();
+        try
+        {
+            return body.Exec(f);
+        }
+        finally
+        {
+            ctx.ExitYield();
+        }
+    }
+}
+
+sealed class LockBlock : SNode
+{
+    readonly Node target;
+    readonly SNode body;
+    public LockBlock(Node target , SNode body)
+    {
+        this.target = target;
+        this.body = body;
+    }
+    public override Flow Exec(Frame f)
+    {
+        var ctx = f.Ctx;
+        var o = ctx.EnterLock(target is null ? ctx.GlobalLock : target.Box(f));
+        try
+        {
+            return body.Exec(f);
+        }
+        finally
+        {
+            ctx.ExitLock(o);
+        }
+    }
+}
+
 /// <summary>블록마다 새로 만드는 변수 (for, catch의 변수는 반복마다 새 Cell이라서 람다가 따로 붙잡음)</summary>
 sealed class ScopedBlock : SNode
 {
@@ -1178,7 +1281,7 @@ sealed class Import : SNode
     }
     public override Flow Exec(Frame f)
     {
-        interp.RunImport(unit);
+        interp.RunImport(f.Ctx , unit);
         return Flow.Normal;
     }
 }
@@ -1197,7 +1300,7 @@ sealed class ImportPath : SNode
     public override Flow Exec(Frame f)
     {
         var unit = f.Ctx.Program.ImportAtRunTime(path.Eval(f) , importer);
-        interp.RunImport(unit);
+        interp.RunImport(f.Ctx , unit);
         return Flow.Normal;
     }
 }

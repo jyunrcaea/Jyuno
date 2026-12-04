@@ -12,7 +12,7 @@ public sealed class Lexer
 {
     public static readonly HashSet<string> Keywords = new() {
         "if", "else", "while", "repeat", "for", "in", "break", "continue", "return", "throw",
-        "try", "catch", "finally", "ttl", "using", "import", "namespace", "const", "constexpr",
+        "try", "catch", "finally", "ttl", "yield", "lock", "using", "import", "namespace", "const", "constexpr",
         "auto", "void", "true", "false", "null",
         "sbyte", "byte", "short", "ushort", "int", "uint", "long", "ulong",
         "float", "double", "decimal", "char", "bool", "string", "object",

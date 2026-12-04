@@ -23,14 +23,14 @@ public static class Errors
     public static bool Catchable(Exception e) => e switch {
         JyunoLimitException => false,
         JyunoException => true,
-        OperationCanceledException or TtlExpiredException or HostException => false,
+        OperationCanceledException or TtlExpiredException or HostException or ThreadStopException => false,
         OutOfMemoryException or InsufficientExecutionStackException or ThreadAbortException => false,
         _ => true
     };
 
     /// <summary>호스트 함수가 던진 예외 (JyunoException, 취소, ttl은 그대로 지나감)</summary>
     public static Exception WrapHost(Exception e) => e switch {
-        JyunoException or OperationCanceledException or TtlExpiredException or HostException => e,
+        JyunoException or OperationCanceledException or TtlExpiredException or HostException or ThreadStopException => e,
         _ => new HostException(e)
     };
 
