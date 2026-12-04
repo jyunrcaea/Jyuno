@@ -31,6 +31,8 @@ Console.WriteLine total
 ```
 
 Calls are `F a b` (no parentheses or commas), a function value is `:F`, and a lambda is `{ x => x * 2 }`.
+Library functions can be called as members: `s.Trim`, `xs.Add 4`. Scripts can start threads with `Jyuno.Thread { }`
+(opt-in through `JyunoLibrary.Thread`), and `yield { }` / `lock { }` mark where a thread may be paused or stopped and what runs under a lock.
 See the [language document](https://github.com/jyunrcaea/Jyuno/blob/next/Language/README.md) (in Korean).
 
 ## Usage
@@ -53,6 +55,9 @@ object? result = script.Run(cancellationToken);
   and come out unchanged. Cancellation is checked in loops and calls, including inside `finally`.
 - Imports: `runtime.Import = ImportPolicy.Disabled` (default), `AllowAll`, `Directories(...)`, `Custom(...)` or `Loader(...)`.
 - `Script.GetFunction<TDelegate>`, `GetGlobal`, `SetGlobal`, and `Runtime.CreateRepl()` for line-by-line execution.
+- Threads: `runtime.AddLibrary(JyunoLibrary.Thread)` and `runtime.MaxThreads` (default 16). When the main code ends, the remaining
+  threads are asked to stop and `Run` waits for them; an error from a thread nobody joined is thrown from `Run`.
+- Host types can get member calls with `[JyunoExtends(typeof(Player))]` on a static class added with `AddType`.
 
 ## Installation
 ```
