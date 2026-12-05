@@ -654,6 +654,9 @@ sealed class JitCompiler : Backend
                 return index is not null ? E.Call(index , x) : E.Convert(x , typeof(int));
             }
             default:
+                // bigint → 실수는 .NET 버전과 관계없이 가장 가까운 값
+                if (s == typeof(System.Numerics.BigInteger) && (t == typeof(double) || t == typeof(float)))
+                    return E.Call(typeof(Library.BigOps).GetMethod(t == typeof(double) ? nameof(Library.BigOps.ToDouble) : nameof(Library.BigOps.ToSingle))! , x);
                 return E.Convert(x , t);
         }
     }

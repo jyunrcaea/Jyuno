@@ -419,8 +419,8 @@ static partial class OpTable
             if (t == typeof(uint)) return (Func<BigInteger, uint>)(x => (uint)x);
             if (t == typeof(long)) return (Func<BigInteger, long>)(x => (long)x);
             if (t == typeof(ulong)) return (Func<BigInteger, ulong>)(x => (ulong)x);
-            if (t == typeof(float)) return (Func<BigInteger, float>)(x => (float)x);
-            if (t == typeof(double)) return (Func<BigInteger, double>)(x => (double)x);
+            if (t == typeof(float)) return (Func<BigInteger, float>)(x => BigOps.ToSingle(x));
+            if (t == typeof(double)) return (Func<BigInteger, double>)(x => BigOps.ToDouble(x));
             if (t == typeof(decimal)) return (Func<BigInteger, decimal>)(x => (decimal)x);
         }
         if (t == typeof(BigInteger))

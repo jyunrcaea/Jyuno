@@ -135,7 +135,7 @@ static class NumOps<T>
             sign = (Func<System.Numerics.BigInteger , int>)(v => v.Sign);
             from = (Func<long , System.Numerics.BigInteger>)(v => v);
             to = (Func<System.Numerics.BigInteger , long>)(v => (long)v);
-            ToDouble = (Func<T , double>)(object)(Func<System.Numerics.BigInteger , double>)(v => (double)v);
+            ToDouble = (Func<T , double>)(object)(Func<System.Numerics.BigInteger , double>)BigOps.ToDouble;
         }
         else
             throw new JyunoException($"'{t.Name}'은(는) 숫자 타입이 아닙니다.");

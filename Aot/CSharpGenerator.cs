@@ -707,6 +707,8 @@ sealed class CSharpGenerator
                     return $"global::Jyuno.Execution.Values.Index({x})";
                 return $"unchecked((int)({x}))";
             default:
+                if (s == typeof(System.Numerics.BigInteger) && (t == typeof(double) || t == typeof(float)))
+                    return $"global::Jyuno.Library.BigOps.{(t == typeof(double) ? "ToDouble" : "ToSingle")}({x})";
                 return $"unchecked(({type(t)})({x}))";
         }
     }

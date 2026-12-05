@@ -41,6 +41,30 @@ public static class BigOps
 
     public static BigInteger Shr(BigInteger a , int count) => count < 0 ? Shl(a , count == int.MinValue ? int.MaxValue : -count) : a >> count;
 
+    /// <summary>bigint → double: 가장 가까운 값 (반이면 짝수 쪽). .NET 버전마다 다른 BigInteger의 변환 대신 (Native JS의 Number와 같음)</summary>
+    public static double ToDouble(BigInteger x)
+    {
+        long bits = Limits.BitLength(x);
+        if (bits <= 63)
+            return (long)x;
+        if (bits > 1024)
+            return x.Sign < 0 ? double.NegativeInfinity : double.PositiveInfinity;
+        var abs = BigInteger.Abs(x);
+        int shift = (int)(bits - 54);
+        var top = abs >> shift;
+        bool sticky = !(abs - (top << shift)).IsZero;
+        long m = (long)top; // 54비트
+        bool half = (m & 1) != 0;
+        m >>= 1;
+        if (half && (sticky || (m & 1) != 0))
+            m++;
+        double r = m * Math.Pow(2 , shift + 1);
+        return x.Sign < 0 ? -r : r;
+    }
+
+    /// <summary>bigint → float (double로 바꾼 뒤 float로, Native JS와 같음)</summary>
+    public static float ToSingle(BigInteger x) => (float)ToDouble(x);
+
     internal static JyunoLimitException tooBig(int max) => new($"bigint가 너무 큽니다. (최대 {max}비트)");
 }
 

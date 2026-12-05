@@ -148,6 +148,7 @@ public class BigIntTests
                 b = "7n";
             sb.Append($"Console.WriteLine (({a}) {op} ({b}))\n");
             sb.Append($"Console.WriteLine (({a}) >> {rng.Next(0 , 80)})\n");
+            sb.Append($"Console.WriteLine ((double)({a} * {b}))\n");
         }
         J.Output(sb.ToString());
     }

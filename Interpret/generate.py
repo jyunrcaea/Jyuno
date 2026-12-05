@@ -95,7 +95,8 @@ bignum = [t for t in convertible if t != "char"]
 w("        if (s == typeof(BigInteger))")
 w("        {")
 for t in bignum:
-    w(f"            if (t == typeof({t})) return (Func<BigInteger, {t}>)(x => ({t})x);")
+    conv = "BigOps.ToDouble(x)" if t == "double" else "BigOps.ToSingle(x)" if t == "float" else f"({t})x"
+    w(f"            if (t == typeof({t})) return (Func<BigInteger, {t}>)(x => {conv});")
 w("        }")
 w("        if (t == typeof(BigInteger))")
 w("        {")
