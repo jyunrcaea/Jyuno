@@ -21,6 +21,7 @@ Jyuno 스크립트는 프로그램이 넣어준 함수만 쓸수 있으므로, �
 - 함수 선언 `long Mul, int x, long y { ... }`, `auto` 함수, 함수 값 `:F`, 람다 `{ x => x * 2 }`, `constexpr`
 - 실행 방식 두 가지 (Interpret, JIT). 결과는 같고, JIT가 더 빠릅니다.
 - 멤버 호출 `s.Trim`, `xs.Add 4`와 스레드 `Jyuno.Thread { }`, `yield { }`, `lock { }` (프리뷰)
+- AOT(Native C#)와 Native JS: 스크립트를 C# 코드나 JavaScript 파일 하나로 바꿈 (프리뷰)
 
 언어 문법은 [Language/README.md](Language/README.md)를 보세요.
 
@@ -41,7 +42,7 @@ Console.WriteLine total
 ```
 
 ## 설치
-NuGet에서 설치할수 있습니다. (2.0은 프리뷰로 올라갈 예정입니다)
+NuGet에서 설치할수 있습니다. (2.0은 프리뷰입니다)
 ```
 dotnet add package Jyuno --prerelease
 ```
@@ -121,6 +122,52 @@ runtime.MaxThreads = 4;
 | `Jit` | 파일과 함수를 Expression 트리로 바꾸고 .NET JIT로 컴파일 | 오래 도는 스크립트 |
 
 두 방식의 결과(출력, 값, 오류 메시지, 줄 번호)는 같고, 테스트가 모든 예제를 두 방식으로 돌려서 비교합니다. 함수는 처음 불릴 때 바꾸거나 컴파일합니다.
+실행 중에 컴파일하지 않는 방식으로 [AOT(Native C#)](#aot-native-c)와 [Native JS](#native-js)가 있습니다.
+
+### AOT (Native C#)
+스크립트를 C# 코드로 바꿔서 프로그램과 함께 컴파일합니다. 실행할 때 파싱, 타입 검사, IL 생성이 없으므로 시작이 빠르고,
+NativeAOT, iOS, Unity IL2CPP처럼 실행 중에 코드를 만들수 없는 곳에서도 컴파일한 코드의 속도로 돕니다.
+
+```cs
+// 코드 만들기 (빌드 단계나 도구에서)
+var runtime = new Runtime().AddLibrary(JyunoLibrary.Default);
+string code = runtime.GenerateCSharpFile("main.uno" , new CSharpOptions { Namespace = "Game" , ClassName = "MainScript" });
+File.WriteAllText("MainScript.g.cs" , code);
+```
+```cs
+// 프로그램에서 (만든 파일을 프로젝트에 넣고)
+var runtime = new Runtime().AddLibrary(JyunoLibrary.Default);    // 만들 때와 같은 라이브러리와 호스트 함수
+object? result = Game.MainScript.Run(runtime , token);
+```
+- 만든 코드는 같은 버전의 Jyuno 패키지를 참조합니다. 호스트 함수는 실행할 때 넘긴 `Runtime`에서 이름과 매개변수 타입으로 찾고, 없거나 타입이 다르면 오류입니다. public이 아닌 호스트 클래스의 함수도 됩니다.
+- 결과(출력, 값, 오류 메시지, 줄 번호)는 Interpret, JIT와 같습니다. 오류의 `File`은 메인 파일 기준의 상대 경로라서 만든 컴퓨터의 경로가 코드에 남지 않습니다.
+- `Run`마다 전역 변수가 처음 상태입니다. 스레드, ttl, 취소, 호출 깊이 제한이 그대로 되고, 실행 중에 경로를 정하는 `import`는 그 파일만 Interpret로 실행합니다.
+- 테스트는 모든 예제를 AOT로도 만들고 Roslyn으로 컴파일해서 실행해 비교합니다. [JyunoSdk](https://github.com/jyunrcaea/JyunoSdk)의 `jyuno build main.uno --aot`는 이 코드로 NativeAOT 실행 파일을 만듭니다.
+
+### Native JS
+스크립트를 JavaScript 파일 하나로 바꿉니다. 런타임이 파일 안에 들어 있어서 Node.js나 브라우저에서 따로 설치할 것 없이 돕니다.
+
+```cs
+string js = runtime.GenerateJavaScriptFile("main.uno");     // new JavaScriptOptions { GlobalName = "JyunoProgram" , Node = true }
+File.WriteAllText("main.js" , js);
+```
+```
+node main.js        # 표준 입출력으로 실행, 오류는 jyuno 명령어와 같은 모양, 정수 return은 종료 코드
+```
+```js
+// 브라우저(<script src="main.js">)나 require('./main.js')
+const r = JyunoProgram.run({
+    write: (text) => { output.textContent += text; },
+    readLine: () => null,                          // 입력이 없으면 null
+    host: { 'Game.Score': (x) => x * 2 },          // 호스트 함수 (전체 이름)
+});
+// r.status: 'ok' | 'error' | 'throw' | 'limit' | 'host', r.value, r.text, r.message, r.line, r.file
+```
+- 출력, 오류 메시지, 줄 번호를 Interpret, JIT와 같게 맞췄습니다 (숫자 표시, 정수 넘침, 실수를 정수로 바꾸기, 문자열과 리스트 함수). 테스트가 예제를 Node.js로도 실행해서 비교합니다.
+- `long`과 `ulong`은 2^53 미만이면 number, 그보다 크면 BigInt입니다. `object`에 담은 숫자와 문자는 .NET처럼 타입을 기억합니다 (`object`에 담은 `1`과 `1.0`은 같지 않음). 호스트 함수에는 그냥 값(number, BigInt, string, boolean, 배열)이 넘어갑니다.
+- 만들 때 오류가 나는 것: 스레드(`Jyuno.Thread`), `decimal`, 실행 중에 경로를 정하는 `import`, 호스트 속성(`AddProperty`). 호스트 상수(`AddConstant`)는 만들 때 값이 들어갑니다. 경로가 상수인 `import`는 그 파일을 함께 넣습니다.
+- `Random`은 `Math.random`(`Secure`는 `crypto`)을 씁니다. 삼각함수, 로그, 거듭제곱은 JavaScript 엔진의 결과라서 마지막 자리가 다를 수 있습니다. .NET 버전마다 다른 동작(실수를 `byte`로 바꾸기, `Math.Round`의 자릿수 반올림)은 .NET 11을 따릅니다.
+- `ttl`과 호출 깊이 제한(만들 때 `Runtime.CallDepthLimit`, `run`의 `callDepthLimit`)이 됩니다. `Wait`는 Node.js와 웹 워커에서는 `Atomics.wait`로, 브라우저의 메인 스레드에서는 바쁜 대기로 기다립니다.
 
 ### 실행 중단과 오류
 - 컴파일 오류: `JyunoCompileException` (`Errors`에 오류마다 파일, 줄, 칸)
@@ -160,13 +207,15 @@ repl.Execute("x + 1");     // 21 (마지막 문장이 값이면 그 값)
 | `Interpret` | Interpret 엔진 (`generate.py`가 타입별 연산표와 호출 코드 `Generated.g.cs`를 만듦) |
 | `Jit` | JIT 엔진 (Expression 트리) |
 | `Execution` | 두 엔진이 함께 쓰는 실행 문맥, 값 출력, 오류 |
+| `Aot` | AOT(C# 생성기 `CSharpGenerator`, 만든 코드가 쓰는 `NativeProgram`)와 Native JS(`JavaScriptGenerator`, 런타임 `jyuno-runtime.js`) |
 | `Library` | 기본 라이브러리와 .NET 메서드를 스크립트 함수로 넣는 코드 |
 
 ## 테스트
 ```
 dotnet test Jyuno.Tests
 ```
-`Jyuno.Tests/Scripts`의 `.uno` 파일은 두 방식으로 실행해서 같은 이름의 `.out`과 비교합니다.
+언어 테스트와 `Jyuno.Tests/Scripts`의 `.uno` 파일은 Interpret, JIT, AOT(만든 C#을 Roslyn으로 컴파일), Native JS(Node.js가 있으면)로 실행해서 결과를 비교하고, `Scripts`는 같은 이름의 `.out`과도 비교합니다.
+Node.js는 `PATH`의 `node`를 쓰고, `JYUNO_NODE` 환경 변수로 정할 수 있습니다 (정하면 없을 때 테스트가 실패).
 
 ## 릴리즈
 ``v1.2.3`` 형식의 태그를 푸시하면 GitHub Actions가 테스트 후 NuGet에 배포하고 GitHub 릴리즈를 만듭니다. (``v2.0.0-preview.2`` 처럼 ``-``가 붙으면 프리릴리즈)

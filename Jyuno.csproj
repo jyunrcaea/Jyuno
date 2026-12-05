@@ -14,10 +14,10 @@
   <!-- NuGet 패키지 정보 (버전은 릴리즈 워크플로우에서 태그로 지정) -->
   <PropertyGroup>
     <PackageId>Jyuno</PackageId>
-    <Version>2.0.0-preview.2</Version>
+    <Version>2.0.0-preview.3</Version>
     <Authors>jyunrcaea</Authors>
-    <Description>Jyuno, a small statically-inferred scripting language for adding safe plugin support to C# programs (interpreter and JIT).</Description>
-    <PackageTags>jyuno;script;scripting;interpreter;plugin;language</PackageTags>
+    <Description>Jyuno, a small statically-inferred scripting language for adding safe plugin support to C# programs (interpreter and JIT, plus AOT to C# and Native JS).</Description>
+    <PackageTags>jyuno;script;scripting;interpreter;plugin;language;aot;javascript</PackageTags>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <!-- NuGet에 보이는 README는 영어판(README.nuget.md). README.md를 고치면 같이 고쳐 주세요 -->
     <PackageReadmeFile>README.nuget.md</PackageReadmeFile>
