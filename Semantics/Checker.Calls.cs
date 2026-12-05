@@ -158,9 +158,9 @@ sealed partial class Checker
                 yield return typeof(Array);
                 break;
             case ClrType ct:
-                for (var x = ct.Type ; x is not null && x != typeof(object) ; x = x.BaseType)
+                for (var x = ct.Definition ; x is not null && x != typeof(object) ; x = x.BaseType)
                     yield return Library.LibraryLoader.ExtensionKey(x);
-                foreach (var i in ct.Type.GetInterfaces())
+                foreach (var i in ct.Definition.GetInterfaces())
                     yield return Library.LibraryLoader.ExtensionKey(i);
                 break;
             default:
@@ -436,6 +436,16 @@ sealed partial class Checker
                     return -1;
                 return 3;
             }
+            // 라이브러리의 제네릭 타입 (Dictionary<K, V> 등)
+            if (a is TypeVar)
+                return 1;
+            if (a is ClrType ct && ct.Definition == def && ct.Args.Count == gargs.Length)
+            {
+                for (int i = 0 ; i < gargs.Length ; i++)
+                    if (match(gargs[i] , ct.Args[i] , local) < 0)
+                        return -1;
+                return 3;
+            }
             return -1;
         }
         var pj = Unifier.FromClr(p , null);
@@ -468,6 +478,7 @@ sealed partial class Checker
             (NullableType x, NullableType y) => structurallyCompatible(x.Inner , y.Inner),
             (FuncType x, FuncType y) => x.Params.Count == y.Params.Count
                 && x.Params.Zip(y.Params , structurallyCompatible).All(s => s) && structurallyCompatible(x.Return , y.Return),
+            (ClrType x, ClrType y) => x.Definition == y.Definition && x.Args.Count == y.Args.Count && x.Args.Zip(y.Args , structurallyCompatible).All(s => s),
             _ => Unifier.SameType(a , b)
         };
     }

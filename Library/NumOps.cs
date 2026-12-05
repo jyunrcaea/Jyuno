@@ -10,6 +10,7 @@ static class NumOps<T>
     public static readonly Func<T , int> Sign;
     public static readonly Func<long , T> FromLong;
     public static readonly Func<T , long> ToLong;
+    public static readonly Func<T , double> ToDouble = v => System.Convert.ToDouble(v , System.Globalization.CultureInfo.InvariantCulture);
 
     static NumOps()
     {
@@ -124,6 +125,17 @@ static class NumOps<T>
             sign = (Func<byte , int>)(v => v == 0 ? 0 : 1);
             from = (Func<long , byte>)(v => unchecked((byte)v));
             to = (Func<byte , long>)(v => v);
+        }
+        else if (t == typeof(System.Numerics.BigInteger))
+        {
+            add = (Func<System.Numerics.BigInteger , System.Numerics.BigInteger , System.Numerics.BigInteger>)((a , b) => a + b);
+            abs = (Func<System.Numerics.BigInteger , System.Numerics.BigInteger>)System.Numerics.BigInteger.Abs;
+            max = (Func<System.Numerics.BigInteger , System.Numerics.BigInteger , System.Numerics.BigInteger>)System.Numerics.BigInteger.Max;
+            min = (Func<System.Numerics.BigInteger , System.Numerics.BigInteger , System.Numerics.BigInteger>)System.Numerics.BigInteger.Min;
+            sign = (Func<System.Numerics.BigInteger , int>)(v => v.Sign);
+            from = (Func<long , System.Numerics.BigInteger>)(v => v);
+            to = (Func<System.Numerics.BigInteger , long>)(v => (long)v);
+            ToDouble = (Func<T , double>)(object)(Func<System.Numerics.BigInteger , double>)(v => (double)v);
         }
         else
             throw new JyunoException($"'{t.Name}'은(는) 숫자 타입이 아닙니다.");

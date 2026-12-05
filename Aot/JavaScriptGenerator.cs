@@ -110,7 +110,9 @@ sealed class JavaScriptGenerator
         file.Line("return {");
         file.Line("    files: $files,");
         file.Line("    /** io: { write(text), readLine() → string|null, host: { '전체 이름': 함수 }, callDepthLimit (없으면 만들 때의 값) } */");
-        file.Line($"    run(io) {{ return $.run(io, $files, $program, {program.Runtime.CallDepthLimit.ToString(CultureInfo.InvariantCulture)}); }},");
+        var rt = program.Runtime;
+        string limits = string.Join(", " , new[] { rt.MaxStringLength , rt.MaxCollectionCount , rt.MaxBigIntegerBits , rt.MaxJsonDepth }.Select(n => n.ToString(CultureInfo.InvariantCulture)));
+        file.Line($"    run(io) {{ return $.run(io, $files, $program, {rt.CallDepthLimit.ToString(CultureInfo.InvariantCulture)}, [{limits}]); }},");
         file.Line("    show: $.show,");
         file.Line("};");
         file.Line("})();");
@@ -575,6 +577,14 @@ sealed class JavaScriptGenerator
             return "null";
         if (t.IsArray || t.IsGenericType && t.GetGenericTypeDefinition() == typeof(List<>))
             return elementIsFloat(t) ? "$.floats([])" : "[]";
+        // 빈 것을 만드는 라이브러리 타입 (Dictionary 등): 그 라이브러리의 New
+        if (Values.CreatesDefault(t))
+        {
+            var lib = t.IsGenericType ? t.GetGenericTypeDefinition() : t;
+            string name = defaultLibraries.TryGetValue(lib , out var n) ? n : throw unsupported($"{t.Name} 타입을");
+            var args = t.IsGenericType ? t.GetGenericArguments().Select(descriptor) : Enumerable.Empty<string>();
+            return $"$.L.{name}.New_0({string.Join(", " , args)})";
+        }
         return kind(t) switch {
             K.Bool => "false",
             K.Char => "'\\0'",
@@ -583,6 +593,12 @@ sealed class JavaScriptGenerator
             _ => "0"
         };
     }
+
+    static readonly Dictionary<Type , string> defaultLibraries = new() {
+        [typeof(Dictionary<,>)] = nameof(DictionaryLibrary), [typeof(HashSet<>)] = nameof(HashSetLibrary),
+        [typeof(Queue<>)] = nameof(QueueLibrary), [typeof(Stack<>)] = nameof(StackLibrary),
+        [typeof(Library.PriorityQueue<,>)] = nameof(PriorityQueueLibrary), [typeof(System.Text.StringBuilder)] = "StringBuilderLibrary",
+    };
 
     static bool elementIsFloat(Type t)
     {

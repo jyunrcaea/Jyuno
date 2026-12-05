@@ -1116,7 +1116,7 @@ sealed class Finalizer
         {
             return lit(Interpret.Interpreter.Evaluate(program , e) , e);
         }
-        catch (Exception ex) when (ex is not OutOfMemoryException and not JyunoLimitException)
+        catch (Exception ex) when (ex is not OutOfMemoryException)
         {
             return e;
         }

@@ -35,8 +35,50 @@ public static class Values
                 }
                 return sb.Append(']').ToString();
             }
-            default: return value.ToString() ?? "";
+            case IDictionary dict:
+            {
+                if (dict.Count == 0)
+                    return "[:]";
+                var sb = new StringBuilder("[");
+                bool first = true;
+                foreach (DictionaryEntry e in dict)
+                {
+                    if (!first)
+                        sb.Append(", ");
+                    first = false;
+                    sb.Append(Show(e.Key)).Append(": ").Append(Show(e.Value));
+                }
+                return sb.Append(']').ToString();
+            }
+            case Library.IShowable showable:
+                return showable.Show();
+            default:
+                var type = value.GetType();
+                if (type.IsGenericType)
+                {
+                    var def = type.GetGenericTypeDefinition();
+                    if (def == typeof(KeyValuePair<,>))
+                        return Show(type.GetProperty("Key")!.GetValue(value)) + ": " + Show(type.GetProperty("Value")!.GetValue(value));
+                    if (def == typeof(HashSet<>) || def == typeof(Queue<>) || def == typeof(Stack<>))
+                        return ShowItems((IEnumerable)value);
+                }
+                return value.ToString() ?? "";
         }
+    }
+
+    /// <summary>원소들을 [a, b, c]로</summary>
+    public static string ShowItems(IEnumerable items)
+    {
+        var sb = new StringBuilder("[");
+        bool first = true;
+        foreach (var x in items)
+        {
+            if (!first)
+                sb.Append(", ");
+            first = false;
+            sb.Append(Show(x));
+        }
+        return sb.Append(']').ToString();
     }
 
     public static string Concat(object? left , object? right) => string.Concat(Show(left) , Show(right));
@@ -66,10 +108,22 @@ public static class Values
                 var empty = (T)(object)System.Array.CreateInstance(t.GetElementType()! , 0);
                 return () => empty;
             }
-            if (t.IsGenericType && t.GetGenericTypeDefinition() == typeof(List<>))
+            if (CreatesDefault(t))
                 return () => (T)Activator.CreateInstance(t)!;
             return () => default!;
         }
+    }
+
+    /// <summary>값 없이 선언하면 빈 것을 만드는 타입 (리스트, Dictionary, HashSet, Queue, Stack, PriorityQueue, StringBuilder)</summary>
+    public static bool CreatesDefault(Type t)
+    {
+        if (t.IsGenericType)
+        {
+            var def = t.GetGenericTypeDefinition();
+            return def == typeof(List<>) || def == typeof(Dictionary<,>) || def == typeof(HashSet<>) || def == typeof(Queue<>)
+                || def == typeof(Stack<>) || def == typeof(Library.PriorityQueue<,>);
+        }
+        return t == typeof(StringBuilder);
     }
 
     /// <summary>object끼리의 ==: 값으로 비교 (숫자는 같은 타입일 때만 같음)</summary>

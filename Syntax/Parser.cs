@@ -619,10 +619,28 @@ public sealed class Parser
 
     static bool canCall(Expr head) => head is NameExpr or MemberExpr or IndexExpr or CallExpr;
 
+    // 대괄호 상수의 원소 (Dictionary의 키일수 있음: 바로 붙은 ':'는 함수 값 인자가 아니라 키와 값 사이)
+    bool keyColon;
+    Expr bracketItem()
+    {
+        bool saved = keyColon;
+        keyColon = true;
+        try
+        {
+            return fullExpr(noLambda: false);
+        }
+        finally
+        {
+            keyColon = saved;
+        }
+    }
+
     // 다음 토큰이 인자의 시작인지 (연산자는 인자를 시작하지 않음: F -1 은 F - 1)
     bool argStart(bool noLambda)
     {
         var t = peek();
+        if (keyColon && t.Kind == TokenKind.Colon && !t.SpaceBefore)
+            return false;
         return t.Kind switch {
             TokenKind.Identifier or TokenKind.Integer or TokenKind.Real or TokenKind.String or TokenKind.Char
                 or TokenKind.LParen or TokenKind.Colon or TokenKind.ColonColon or TokenKind.Bang or TokenKind.Tilde => true,
@@ -823,12 +841,32 @@ public sealed class Parser
             case TokenKind.LBracket:
             {
                 next();
+                // [:] 는 빈 Dictionary
+                if (at(TokenKind.Colon) && peek(1).Kind == TokenKind.RBracket)
+                {
+                    next();
+                    next();
+                    return new DictExpr { Keys = Array.Empty<Expr>() , Values = Array.Empty<Expr>() , Pos = t.Pos };
+                }
                 var items = new List<Expr>();
                 if (!at(TokenKind.RBracket))
                 {
-                    do
+                    items.Add(bracketItem());
+                    // ["a": 1, "b": 2] 는 Dictionary
+                    if (accept(TokenKind.Colon))
+                    {
+                        var values = new List<Expr> { fullExpr(noLambda: false) };
+                        while (accept(TokenKind.Comma))
+                        {
+                            items.Add(bracketItem());
+                            expect(TokenKind.Colon , "Dictionary 상수의 ':'");
+                            values.Add(fullExpr(noLambda: false));
+                        }
+                        expect(TokenKind.RBracket , "닫는 대괄호(])");
+                        return new DictExpr { Keys = items , Values = values , Pos = t.Pos };
+                    }
+                    while (accept(TokenKind.Comma))
                         items.Add(fullExpr(noLambda: false));
-                    while (accept(TokenKind.Comma));
                 }
                 expect(TokenKind.RBracket , "닫는 대괄호(])");
                 return new ListExpr { Items = items , Pos = t.Pos };

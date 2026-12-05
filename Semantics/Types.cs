@@ -150,13 +150,46 @@ public sealed class UserType : JType
     public override string Show() => Symbol.FullName;
 }
 
-/// <summary>호스트가 넘긴 그 밖의 .NET 타입 (멤버 접근은 할수 없음)</summary>
+/// <summary>
+/// 라이브러리나 호스트의 그 밖의 .NET 타입. 제네릭이면 <see cref="Definition"/>과 타입 인자 <see cref="Args"/>
+/// (Dictionary&lt;string, int&gt; 처럼 안에 아직 정해지지 않은 변수가 있을수 있음)
+/// </summary>
 public sealed class ClrType : JType
 {
-    public ClrType(Type type) => Type = type;
-    public Type Type { get; }
-    public override Type Clr => Type;
-    public override string Show() => Type.Name;
+    public ClrType(Type type)
+    {
+        if (type.IsGenericType && !type.IsGenericTypeDefinition)
+        {
+            Definition = type.GetGenericTypeDefinition();
+            Args = type.GetGenericArguments().Select(a => Unifier.FromClr(a)).ToArray();
+        }
+        else
+        {
+            Definition = type;
+            Args = Array.Empty<JType>();
+        }
+    }
+    public ClrType(Type definition , IReadOnlyList<JType> args)
+    {
+        Definition = definition;
+        Args = args;
+    }
+    /// <summary>제네릭이면 정의 (Dictionary&lt;,&gt;), 아니면 그 타입</summary>
+    public Type Definition { get; }
+    public IReadOnlyList<JType> Args { get; }
+    /// <summary>정해진 .NET 타입</summary>
+    public Type Type => Clr;
+    public override Type Clr => Args.Count == 0 ? Definition : Definition.MakeGenericType(Args.Select(a => a.Find().Clr).ToArray());
+    public override string Show()
+    {
+        var name = Library.TypeRegistry.DisplayNames.TryGetValue(Definition , out var n) ? n : stripArity(Definition.Name);
+        return Args.Count == 0 ? name : $"{name}<{string.Join(", " , Args.Select(a => a.Find().Show()))}>";
+    }
+    static string stripArity(string name)
+    {
+        int i = name.IndexOf('`');
+        return i < 0 ? name : name.Substring(0 , i);
+    }
 }
 
 /// <summary>타입 변수가 받을수 있는 값의 종류</summary>

@@ -72,6 +72,9 @@ sealed partial class Checker
             case IndexExpr ix:
             {
                 var target = bindExpr(ix.Target , c);
+                // 라이브러리 타입의 인덱서 (Dictionary의 d[k] 등): 읽는 함수 호출
+                if (target.Type.Find() is ClrType && indexer(target , set: false) is LibraryFunctionSymbol getter)
+                    return callLibrary(getter , new Expr[] { new PreboundExpr { Bound = target , Pos = target.Pos } , ix.Index } , c , ix.Pos , expected);
                 var idx = bindIndexValue(ix.Index , c);
                 var t = target.Type.Find();
                 JType element;
@@ -123,12 +126,39 @@ sealed partial class Checker
                 }
                 return new BList { Element = element , Items = items , Type = new ListType(element) };
             }
+            case DictExpr dict:
+                return bindDict(dict , c , expected);
             case LambdaExpr lambda:
                 return bindLambda(lambda , c , expected);
             default:
                 error(c , e.Pos , "알수 없는 식입니다.");
                 return bad(e);
         }
+    }
+
+    // ["a": 1, "b": 2]: 키 리스트와 값 리스트로 Dictionary.FromLists
+    BExpr bindDict(DictExpr dict , Ctx c , JType? expected)
+    {
+        var exp = expected?.Find() as ClrType;
+        bool known = exp is not null && exp.Definition == typeof(Dictionary<,>);
+        BList list(IReadOnlyList<Expr> items , JType element , string what)
+        {
+            var bound = new List<BExpr>();
+            foreach (var item in items)
+            {
+                var x = bindExpr(item , c , expected: element.Find() is TypeVar ? null : element);
+                bound.Add(coerce(x , element , c , item.Pos , what));
+            }
+            return new BList { Element = element , Items = bound , Type = new ListType(element) , Pos = dict.Pos };
+        }
+        var keys = list(dict.Keys , known ? exp!.Args[0] : new TypeVar() , "Dictionary의 키");
+        var values = list(dict.Values , known ? exp!.Args[1] : new TypeVar() , "Dictionary의 값");
+        if (findNamespace("Jyuno.Dictionary")?.Members.TryGetValue("FromLists" , out var sym) != true || sym is not LibraryFunctionSymbol from)
+        {
+            error(c , dict.Pos , "Dictionary 상수를 쓸수 없습니다.");
+            return bad(dict);
+        }
+        return callLibrary(from , new Expr[] { new PreboundExpr { Bound = keys , Pos = dict.Pos } , new PreboundExpr { Bound = values , Pos = dict.Pos } } , c , dict.Pos , expected);
     }
 
     Ctx narrowExpr(Ctx c , List<VariableSymbol> vars)
@@ -307,6 +337,28 @@ sealed partial class Checker
             return bad(new NameExpr { Name = name , Pos = pos });
         }
         return new BMember { Target = target , Name = name , Type = mt , Pos = pos };
+    }
+
+    /// <summary>라이브러리 타입의 인덱서 (<see cref="Library.JyunoIndexerAttribute"/>, 없으면 null)</summary>
+    LibraryFunctionSymbol? indexer(BExpr target , bool set) => registered(target.Type , set ? program.Runtime.Registry.Setters : program.Runtime.Registry.Getters);
+
+    /// <summary>값의 타입(과 부모 타입)에 묶인 함수 (인덱서, for)</summary>
+    static LibraryFunctionSymbol? registered(JType type , Dictionary<Type , LibraryFunctionSymbol> table)
+    {
+        var t = type.Find();
+        if (table.Count == 0 || t is not ClrType)
+            return null;
+        LibraryFunctionSymbol? result = null;
+        foreach (var key in extensionKeys(t))
+        {
+            if (!table.TryGetValue(key , out var sym))
+                continue;
+            result ??= new LibraryFunctionSymbol { Name = sym.Name , FullName = sym.FullName };
+            foreach (var o in sym.Overloads)
+                if (!result.Overloads.Any(e => e.Method == o.Method))
+                    result.Overloads.Add(o);
+        }
+        return result;
     }
 
     // 스크립트에서 읽을수 있는 멤버 (그 밖의 .NET 멤버는 막음)

@@ -141,6 +141,24 @@ public sealed class ExecContext
         }
     }
 
+    /// <summary>
+    /// 오래 걸리는 라이브러리 함수 안의 확인 지점: 취소와 ttl의 시간만 봄.
+    /// 스레드의 일시정지, 중지 요청은 받지 않으므로 라이브러리 함수 호출 하나는 쪼개지지 않음
+    /// </summary>
+    public void Poll()
+    {
+        if ((Volatile.Read(ref checks) & LocalBit) == 0)
+            return;
+        Token.ThrowIfCancellationRequested();
+        if (ttls.Count > 0 && Stopwatch.GetTimestamp() >= nearest)
+        {
+            long now = Stopwatch.GetTimestamp();
+            foreach (var frame in ttls)
+                if (now >= frame.Deadline)
+                    throw new TtlExpiredException(frame);
+        }
+    }
+
     // ---------- 스레드, yield, lock ----------
 
     /// <summary>이 문맥을 실행하는 Jyuno 스레드 (메인 실행은 null)</summary>

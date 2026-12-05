@@ -365,7 +365,8 @@ sealed partial class Checker
 
     bool knownTypeNames(TypeSyntax t , UnitInfo unit , NamespaceSymbol ns)
     {
-        if (PrimType.FromName(t.Name) is null && t.Name is not ("List" or "Func" or "Action" or "Error") && findType(t.Name.Split('.') , unit , ns) is null)
+        if (PrimType.FromName(t.Name) is null && t.Name is not ("List" or "Func" or "Action" or "Error") && findType(t.Name.Split('.') , unit , ns) is null
+            && !program.Runtime.Registry.Names.ContainsKey(t.Name))
             return false;
         return t.Args.All(a => knownTypeNames(a , unit , ns));
     }
@@ -400,6 +401,18 @@ sealed partial class Checker
                     if (t.Args.Count == 0 && findType(t.Name.Split('.') , unit , ns) is TypeSymbol user)
                     {
                         result = user.Type;
+                        break;
+                    }
+                    if (program.Runtime.Registry.Names.TryGetValue(t.Name , out var lib))
+                    {
+                        int arity = lib.IsGenericTypeDefinition ? lib.GetGenericArguments().Length : 0;
+                        if (t.Args.Count != arity)
+                        {
+                            error(unit , t.Pos , arity == 0 ? $"{t.Name}에는 타입 인자를 쓸수 없습니다." : $"{t.Name}에는 타입 인자 {arity}개가 필요합니다.");
+                            result = PrimType.Object;
+                            break;
+                        }
+                        result = new ClrType(lib , t.Args.Select(a => resolveType(a , unit , ns)).ToArray());
                         break;
                     }
                     error(unit , t.Pos , $"알수 없는 타입 '{t}'입니다.");

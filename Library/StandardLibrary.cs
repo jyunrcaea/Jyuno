@@ -92,6 +92,7 @@ public static class StringLibrary
     {
         if (count < 0)
             throw new JyunoException("반복 횟수는 0 이상이어야 합니다.");
+        Limits.Length((long)s.Length * count);
         var sb = new StringBuilder(s.Length * count);
         for (int i = 0 ; i < count ; i++)
             sb.Append(s);
@@ -118,8 +119,16 @@ public static class StringLibrary
     }
     public static int Compare(string a , string b) => string.CompareOrdinal(a , b);
     public static string Concat(string a , string b) => a + b;
-    public static string PadLeft(string s , int width) => s.PadLeft(width);
-    public static string PadRight(string s , int width) => s.PadRight(width);
+    public static string PadLeft(string s , int width)
+    {
+        Limits.Length(width);
+        return s.PadLeft(width);
+    }
+    public static string PadRight(string s , int width)
+    {
+        Limits.Length(width);
+        return s.PadRight(width);
+    }
     public static char[] ToCharArray(string s) => s.ToCharArray();
     public static string FromChars(char[] chars) => new(chars);
 }
@@ -163,7 +172,11 @@ public static class ListLibrary
 {
     [Pure] public static List<T> New<T>() => new();
     public static void Add<T>(List<T> list , T item) => list.Add(item);
-    public static void AddRange<T>(List<T> list , List<T> items) => list.AddRange(items);
+    public static void AddRange<T>(List<T> list , List<T> items)
+    {
+        Limits.Count((long)list.Count + items.Count);
+        list.AddRange(items);
+    }
     public static void Insert<T>(List<T> list , int index , T item) => list.Insert(index , item);
     public static void RemoveAt<T>(List<T> list , int index) => list.RemoveAt(index);
     public static bool Remove<T>(List<T> list , T item) => list.Remove(item);
@@ -174,6 +187,7 @@ public static class ListLibrary
     public static List<T> Copy<T>(List<T> list) => new(list);
     public static List<T> Concat<T>(List<T> a , List<T> b)
     {
+        Limits.Count((long)a.Count + b.Count);
         var result = new List<T>(a.Count + b.Count);
         result.AddRange(a);
         result.AddRange(b);
@@ -264,6 +278,135 @@ public static class ListLibrary
     public static void Sort<T>(List<T> list) => ArrayLibrary.Sort(list);
     public static void Sort<T>(List<T> list , Func<T , T , bool> less) => ArrayLibrary.Sort(list , less);
     public static T[] ToArray<T>(List<T> list) => list.ToArray();
+
+    /// <summary>start부터 count개 (새 리스트)</summary>
+    public static List<T> Slice<T>(List<T> list , int start , int count) =>
+        start < 0 || count < 0 || start > list.Count - count ? throw new IndexOutOfRangeException() : list.GetRange(start , count);
+    /// <summary>앞에서 count개 (모자라면 있는 만큼)</summary>
+    public static List<T> Take<T>(List<T> list , int count) => list.GetRange(0 , Math.Max(0 , Math.Min(count , list.Count)));
+    /// <summary>앞에서 count개를 뺀 나머지</summary>
+    public static List<T> Skip<T>(List<T> list , int count)
+    {
+        int s = Math.Max(0 , Math.Min(count , list.Count));
+        return list.GetRange(s , list.Count - s);
+    }
+    /// <summary>같은 값은 처음 것만 (순서 유지)</summary>
+    public static List<T> Distinct<T>(List<T> list)
+    {
+        var seen = new HashSet<T>();
+        var result = new List<T>();
+        foreach (var x in list)
+            if (seen.Add(x))
+                result.Add(x);
+        return result;
+    }
+    /// <summary>key가 작은 것부터 (안정 정렬, 새 리스트)</summary>
+    public static List<T> OrderBy<T, K>(List<T> list , Func<T , K> key) => sortedBy(list , key , false);
+    /// <summary>key가 큰 것부터 (안정 정렬, 새 리스트)</summary>
+    public static List<T> OrderByDescending<T, K>(List<T> list , Func<T , K> key) => sortedBy(list , key , true);
+    static List<T> sortedBy<T, K>(List<T> list , Func<T , K> key , bool descending)
+    {
+        var keys = new K[list.Count];
+        for (int i = 0 ; i < keys.Length ; i++)
+            keys[i] = key(list[i]);
+        var cmp = Comparers.For<K>();
+        var order = Enumerable.Range(0 , keys.Length).ToArray();
+        // 안정 정렬: 같으면 원래 순서
+        System.Array.Sort(order , (a , b) => {
+            int c = cmp.Compare(keys[a] , keys[b]);
+            if (descending)
+                c = -c;
+            return c != 0 ? c : a.CompareTo(b);
+        });
+        var result = new List<T>(keys.Length);
+        foreach (var i in order)
+            result.Add(list[i]);
+        return result;
+    }
+    /// <summary>key가 같은 것끼리 (처음 나온 순서)</summary>
+    public static Dictionary<K , List<T>> GroupBy<T, K>(List<T> list , Func<T , K> key) where K : notnull
+    {
+        var result = new Dictionary<K , List<T>>();
+        foreach (var x in list)
+        {
+            var k = CollectionErrors.Key(key(x));
+            if (!result.TryGetValue(k , out var group))
+                result.Add(k , group = new List<T>());
+            group.Add(x);
+        }
+        return result;
+    }
+    /// <summary>원소마다 키와 값 (키가 같으면 오류)</summary>
+    public static Dictionary<K , V> ToDictionary<T, K, V>(List<T> list , Func<T , K> key , Func<T , V> value) where K : notnull
+    {
+        var result = new Dictionary<K , V>();
+        foreach (var x in list)
+        {
+            var k = CollectionErrors.Key(key(x));
+            var v = value(x);
+            if (result.ContainsKey(k))
+                throw CollectionErrors.DuplicateKey(k);
+            result.Add(k , v);
+        }
+        return result;
+    }
+    public static HashSet<T> ToHashSet<T>(List<T> list)
+    {
+        var result = new HashSet<T>();
+        foreach (var x in list)
+            result.Add(x);
+        return result;
+    }
+    /// <summary>조건에 맞는 첫 원소 (없으면 오류)</summary>
+    public static T Find<T>(List<T> list , Func<T , bool> predicate)
+    {
+        for (int i = 0 ; i < list.Count ; i++)
+            if (predicate(list[i]))
+                return list[i];
+        throw new JyunoException("조건에 맞는 원소가 없습니다.");
+    }
+    /// <summary>조건에 맞는 원소를 모두 뺌 (뺀 개수)</summary>
+    public static int RemoveAll<T>(List<T> list , Func<T , bool> predicate)
+    {
+        var keep = new List<T>(list.Count);
+        foreach (var x in list)
+            if (!predicate(x))
+                keep.Add(x);
+        int removed = list.Count - keep.Count;
+        list.Clear();
+        list.AddRange(keep);
+        return removed;
+    }
+    /// <summary>마지막 원소를 빼서 돌려줌</summary>
+    public static T Pop<T>(List<T> list)
+    {
+        if (list.Count == 0)
+            throw new JyunoException("빈 리스트입니다.");
+        var x = list[list.Count - 1];
+        list.RemoveAt(list.Count - 1);
+        return x;
+    }
+    /// <summary>두 리스트를 같은 자리끼리 (짧은 쪽 길이)</summary>
+    public static List<R> Zip<A, B, R>(List<A> a , List<B> b , Func<A , B , R> f)
+    {
+        int n = Math.Min(a.Count , b.Count);
+        var result = new List<R>(n);
+        for (int i = 0 ; i < n ; i++)
+            result.Add(f(a[i] , b[i]));
+        return result;
+    }
+    public static int LastIndexOf<T>(List<T> list , T item) => list.LastIndexOf(item);
+    /// <summary>정렬된 리스트에서 찾음 (없으면 들어갈 자리의 비트 반전, 음수)</summary>
+    public static int BinarySearch<T>(List<T> list , T item) => ArrayLibrary.Search(list , item);
+    public static double Average<[Numeric] T>(List<T> list)
+    {
+        if (list.Count == 0)
+            throw new JyunoException("빈 리스트입니다.");
+        double sum = 0;
+        foreach (var x in list)
+            sum += NumOps<T>.ToDouble(x);
+        return sum / list.Count;
+    }
 }
 
 [JyunoNamespace("Jyuno.Array")]
@@ -277,6 +420,7 @@ public static class ArrayLibrary
         long n = NumOps<T>.ToLong(count);
         if (n < 0)
             throw new JyunoException("개수는 0 이상이어야 합니다.");
+        Limits.Count(n);
         var result = new List<T>((int)Math.Min(n , 1 << 20));
         for (long i = 0 ; i < n ; i++)
             result.Add(NumOps<T>.FromLong(i));
@@ -289,12 +433,19 @@ public static class ArrayLibrary
         long s = NumOps<T>.ToLong(start), n = NumOps<T>.ToLong(count);
         if (n < 0)
             throw new JyunoException("개수는 0 이상이어야 합니다.");
+        Limits.Count(n);
         var result = new List<T>((int)Math.Min(n , 1 << 20));
         for (long i = 0 ; i < n ; i++)
             result.Add(NumOps<T>.FromLong(s + i));
         return result;
     }
-    public static T[] New<T>(int length) => new T[length];
+    public static T[] New<T>(int length)
+    {
+        if (length < 0)
+            throw new OverflowException();
+        Limits.Count(length);
+        return new T[length];
+    }
 
     static IComparer<T> comparer<T>() => typeof(T) == typeof(string) ? (IComparer<T>)(object)StringComparer.Ordinal : Comparer<T>.Default;
 
@@ -307,6 +458,43 @@ public static class ArrayLibrary
     public static void Reverse<T>(T[] array) => System.Array.Reverse(array);
     public static int IndexOf<T>(T[] array , T item) => System.Array.IndexOf(array , item);
     public static List<T> ToList<T>(T[] array) => new(array);
+    public static bool Contains<T>(T[] array , T item) => System.Array.IndexOf(array , item) >= 0;
+    public static int LastIndexOf<T>(T[] array , T item) => System.Array.LastIndexOf(array , item);
+    public static void Fill<T>(T[] array , T value)
+    {
+        for (int i = 0 ; i < array.Length ; i++)
+            array[i] = value;
+    }
+    public static T[] Copy<T>(T[] array) => (T[])array.Clone();
+    /// <summary>start부터 count개 (새 배열)</summary>
+    public static T[] Slice<T>(T[] array , int start , int count)
+    {
+        if (start < 0 || count < 0 || start > array.Length - count)
+            throw new IndexOutOfRangeException();
+        var result = new T[count];
+        System.Array.Copy(array , start , result , 0 , count);
+        return result;
+    }
+    /// <summary>정렬된 배열에서 찾음 (없으면 들어갈 자리의 비트 반전, 음수)</summary>
+    public static int BinarySearch<T>(T[] array , T item) => Search(array , item);
+
+    internal static int Search<T>(IList<T> items , T item)
+    {
+        var cmp = comparer<T>();
+        int lo = 0, hi = items.Count - 1;
+        while (lo <= hi)
+        {
+            int i = lo + ((hi - lo) >> 1);
+            int c = cmp.Compare(items[i] , item);
+            if (c == 0)
+                return i;
+            if (c < 0)
+                lo = i + 1;
+            else
+                hi = i - 1;
+        }
+        return ~lo;
+    }
 
     static IComparer<T> byLess<T>(Func<T , T , bool> less) => Comparer<T>.Create((a , b) => less(a , b) ? -1 : less(b , a) ? 1 : 0);
 

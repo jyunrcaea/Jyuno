@@ -801,6 +801,8 @@ sealed class CSharpGenerator
             init.Add($"{field} = __p.{find}<{delegateType}>({literal(fullName(f) , typeof(string))}, {typeArray(userParams.Select(p => p.ParameterType))});");
             call = $"{field}({string.Join(", " , ps.Select((_ , i) => "a" + i))})";
         }
+        else if (Library.TypeRegistry.ClrOperator(m) is string op)
+            call = op.EndsWith("x" , StringComparison.Ordinal) ? $"{op.Substring(0 , op.Length - 1)}a0" : $"a0 {op} a1"; // .NET 연산자 메서드는 이름으로 부를수 없음
         else
             call = $"{methodName(m)}({string.Join(", " , ps.Select((_ , i) => "a" + i))})";
         string list = string.Join(", " , ps.Select((p , i) => $"{type(p.ParameterType)} a{i}"));
@@ -951,7 +953,7 @@ sealed class CSharpGenerator
             return "\"\"";
         if (t.IsArray && t.GetArrayRank() == 1)
             return $"global::System.Array.Empty<{type(t.GetElementType()!)}>()";
-        if (t.IsGenericType && t.GetGenericTypeDefinition() == typeof(List<>))
+        if (Values.CreatesDefault(t))
             return $"new {type(t)}()";
         return $"default({type(t)})";
     }

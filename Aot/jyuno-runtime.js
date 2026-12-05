@@ -8,7 +8,8 @@ const $ = (() => {
     const I64_MIN = -(2n ** 63n);
 
     // ---------- 실행 상태 (Native JS에는 스레드가 없으므로 하나) ----------
-    const c = { line: 0, unit: 0, depth: 0, limit: 1000, checks: 0, files: [], io: null, executed: null, rng: null };
+    const c = { line: 0, unit: 0, depth: 0, limit: 1000, checks: 0, files: [], io: null, executed: null, rng: null,
+        maxString: 1 << 26, maxCount: 1 << 26, maxBits: 1 << 18, maxJsonDepth: 64 };
     const ttls = [];
 
     // ---------- 오류 ----------
@@ -206,6 +207,7 @@ const $ = (() => {
         if (v instanceof JBox) return v.t.show(v.v);
         if (v instanceof ErrorValue) return v.Message;
         if (v instanceof JObj) return v.show();
+        if (v instanceof JVal) return v.show();
         if (Array.isArray(v)) {
             const f = v.$f;
             let s = '[';
@@ -225,6 +227,7 @@ const $ = (() => {
     function objectEquals(a, b) {
         if (a === b) return true;
         if (a instanceof JObj) return a.equals(b);
+        if (a instanceof JVal) return a.equals(b);
         if (a instanceof JBox) {
             if (b instanceof JBox) return a.t === b.t && a.t.eq(a.v, b.v);
             return loose(a.v, b);
@@ -235,6 +238,13 @@ const $ = (() => {
     }
     // 호스트가 준 object 값(타입 없는 숫자)과 비교
     const loose = (x, y) => (typeof y === 'number' || typeof y === 'bigint') && (typeof x === 'number' || typeof x === 'bigint') && x == y;
+
+    /** 라이브러리의 값 (컬렉션, 날짜 등): show()와 equals() (기본은 같은 객체) */
+    class JVal {
+        show() { return ''; }
+        equals(o) { return this === o; }
+        toString() { return this.show(); }
+    }
 
     // ---------- 클래스, 구조체, 인터페이스 (.NET의 ScriptClass, ScriptObject) ----------
     /** 타입 정보. kind: 0 클래스, 1 구조체, 2 인터페이스. defaults: 필드마다 처음 값을 만드는 함수, floats: float 필드 (보일 때) */
@@ -642,6 +652,7 @@ const $ = (() => {
 
     function range(t, start, count) {
         if (count < 0) throw err('개수는 0 이상이어야 합니다.');
+        limitCount(Number(count));
         const n = Number(count), s = typeof start === 'bigint' ? start : start;
         const result = new Array(n);
         if (t === T.i64 && typeof s === 'number' && s + n <= MAX) {
@@ -653,6 +664,250 @@ const $ = (() => {
     }
 
     const newList = (t, items) => t.float ? floats(items) : items;
+
+    // ---------- 크기 상한 (Library.Limits와 같은 메시지, 잡을수 없음) ----------
+    const limitFail = (message) => new JyunoFailure(message, 'limit');
+    function limitLength(n) { if (n > c.maxString) throw limitFail(`문자열이 너무 깁니다. (최대 ${c.maxString}자)`); }
+    function limitCount(n) { if (n > c.maxCount) throw limitFail(`원소가 너무 많습니다. (최대 ${c.maxCount}개)`); }
+    const checkedString = (s) => { limitLength(s.length); return s; };
+    /** 오래 걸리는 라이브러리 함수 안의 확인 (취소와 ttl) */
+    const poll = () => { if (c.checks) slowTick(); };
+
+    // ---------- 컬렉션 ----------
+    // 키 비교는 .NET의 Equals: 숫자, 문자열, bool은 값(Map), 상자에 든 값과 구조체는 내용, 그 외는 같은 객체
+    const ids = new WeakMap();
+    let nextId = 1;
+    function idOf(o) {
+        let id = ids.get(o);
+        if (id === undefined) { id = nextId++; ids.set(o, id); }
+        return id;
+    }
+    function encKey(k) {
+        if (k === null || k === undefined) return 'z';
+        switch (typeof k) {
+            case 'number': return 'n' + (k === 0 ? '0' : String(k));
+            case 'string': return 's' + k.length + ':' + k;
+            case 'boolean': return k ? 't' : 'f';
+            case 'bigint': return 'b' + k;
+        }
+        if (k instanceof JBox) return 'x' + k.t.name + ':' + encKey(k.v);
+        if (k instanceof JObj && k.$c.kind === 1) {
+            let s = 'S' + idOf(k.$c) + '(';
+            for (const f of k.f) s += encKey(f) + ',';
+            return s + ')';
+        }
+        if (k instanceof JVal && k.key) return 'v' + k.key();
+        return 'o' + idOf(k);
+    }
+    const byValue = (k) => k instanceof JBox || (k instanceof JObj && k.$c.kind === 1) || (k instanceof JVal && k.key);
+    /**
+     * .NET Dictionary/HashSet의 자리: 넣은 순서로 돌고, 지운 자리는 다음에 넣는 것이 (가장 최근에 지운 자리부터) 다시 씀
+     */
+    class Slots {
+        constructor() { this.clear(); }
+        clear() { this.k = []; this.v = []; this.live = []; this.free = []; this.count = 0; this.m = new Map(); this.e = null; }
+        where(k) {
+            if (byValue(k)) { if (this.e === null) this.e = new Map(); return [this.e, encKey(k)]; }
+            return [this.m, k];
+        }
+        index(k) { const [m, key] = this.where(k); const i = m.get(key); return i === undefined ? -1 : i; }
+        add(k, v) {
+            limitCount(this.count + 1);
+            let i;
+            if (this.free.length > 0) i = this.free.pop();
+            else { i = this.k.length; this.k.push(undefined); this.v.push(undefined); this.live.push(false); }
+            this.k[i] = k; this.v[i] = v; this.live[i] = true; this.count++;
+            const [m, key] = this.where(k);
+            m.set(key, i);
+        }
+        remove(k) {
+            const [m, key] = this.where(k);
+            const i = m.get(key);
+            if (i === undefined) return false;
+            m.delete(key);
+            this.k[i] = undefined; this.v[i] = undefined; this.live[i] = false;
+            this.free.push(i);
+            this.count--;
+            return true;
+        }
+        keys() { const r = []; for (let i = 0; i < this.k.length; i++) if (this.live[i]) r.push(this.k[i]); return r; }
+        values() { const r = []; for (let i = 0; i < this.k.length; i++) if (this.live[i]) r.push(this.v[i]); return r; }
+    }
+    const coll = (x) => { if (x === null || x === undefined) throw nullRef(); return x; };
+    const noKey = (t, k) => err(`키 '${t.show(k)}'이(가) 없습니다.`);
+    const nk = (k) => { if (k === null || k === undefined) throw err('키는 null일수 없습니다.'); return k; };
+
+    class JDict extends JVal {
+        constructor(tk, tv) { super(); this.tk = tk; this.tv = tv; this.s = new Slots(); }
+        show() {
+            const s = this.s;
+            if (s.count === 0) return '[:]';
+            let r = '[', first = true;
+            for (let i = 0; i < s.k.length; i++) {
+                if (!s.live[i]) continue;
+                if (!first) r += ', ';
+                first = false;
+                r += this.tk.show(s.k[i]) + ': ' + this.tv.show(s.v[i]);
+            }
+            return r + ']';
+        }
+        get(k) { const i = this.s.index(nk(k)); if (i < 0) throw noKey(this.tk, k); return this.s.v[i]; }
+        set(k, v) { const i = this.s.index(nk(k)); if (i < 0) this.s.add(k, v); else this.s.v[i] = v; }
+        copy() { const d = new JDict(this.tk, this.tv); const s = this.s; for (let i = 0; i < s.k.length; i++) if (s.live[i]) d.s.add(s.k[i], s.v[i]); return d; }
+    }
+    /** KeyValuePair (값 타입: 내용으로 비교) */
+    class JPair extends JVal {
+        constructor(k, v, tk, tv) { super(); this.Key = k; this.Value = v; this.tk = tk; this.tv = tv; }
+        show() { return this.tk.show(this.Key) + ': ' + this.tv.show(this.Value); }
+        equals(o) { return o instanceof JPair && this.tk.eq(this.Key, o.Key) && this.tv.eq(this.Value, o.Value); }
+        key() { return encKey(this.Key) + '|' + encKey(this.Value); }
+    }
+    class JSet extends JVal {
+        constructor(t) { super(); this.t = t; this.s = new Slots(); }
+        show() { return showItems(this.t, this.s.keys()); }
+        has(x) { return this.s.index(x) >= 0; }
+        add(x) { if (this.has(x)) return false; this.s.add(x, true); return true; }
+        copy() { const r = new JSet(this.t); for (const x of this.s.keys()) r.s.add(x, true); return r; }
+    }
+    class JQueue extends JVal {
+        constructor(t) { super(); this.t = t; this.a = []; this.h = 0; }
+        get count() { return this.a.length - this.h; }
+        items() { return this.a.slice(this.h); }
+        show() { return showItems(this.t, this.items()); }
+        dequeue() {
+            if (this.count === 0) throw err('큐가 비어 있습니다.');
+            const x = this.a[this.h];
+            this.a[this.h++] = undefined;
+            if (this.h > 32 && this.h * 2 > this.a.length) { this.a = this.a.slice(this.h); this.h = 0; }
+            return x;
+        }
+    }
+    class JStack extends JVal {
+        constructor(t) { super(); this.t = t; this.a = []; }
+        items() { return this.a.slice().reverse(); }
+        show() { return showItems(this.t, this.items()); }
+    }
+    /** 우선순위 큐: 우선순위가 작은 것부터, 같으면 먼저 넣은 것부터 */
+    class JPQueue extends JVal {
+        constructor(t, tp) { super(); this.t = t; this.tp = tp; this.h = []; this.seq = 0; }
+        cmp(a, b) { const r = this.tp.cmp(a.p, b.p); return r !== 0 ? r : a.s - b.s; }
+        push(x, p) {
+            limitCount(this.h.length + 1);
+            const h = this.h, n = { x, p, s: this.seq++ };
+            let i = h.length;
+            h.push(n);
+            while (i > 0) {
+                const parent = (i - 1) >> 1;
+                if (this.cmp(n, h[parent]) >= 0) break;
+                h[i] = h[parent];
+                i = parent;
+            }
+            h[i] = n;
+        }
+        top() { if (this.h.length === 0) throw err('우선순위 큐가 비어 있습니다.'); return this.h[0]; }
+        pop() {
+            const top = this.top(), h = this.h, last = h.pop();
+            if (h.length > 0) {
+                let i = 0;
+                const n = h.length;
+                while (true) {
+                    const l = i * 2 + 1;
+                    if (l >= n) break;
+                    const r = l + 1;
+                    const m = r < n && this.cmp(h[r], h[l]) < 0 ? r : l;
+                    if (this.cmp(h[m], last) >= 0) break;
+                    h[i] = h[m];
+                    i = m;
+                }
+                h[i] = last;
+            }
+            return top.x;
+        }
+        items() { return this.h.slice().sort((a, b) => this.cmp(a, b)).map((n) => n.x); }
+        show() { return showItems(this.t, this.items()); }
+    }
+    function showItems(t, items) {
+        let r = '[';
+        for (let i = 0; i < items.length; i++) r += (i > 0 ? ', ' : '') + t.show(items[i]);
+        return r + ']';
+    }
+    const includes = (t, items, x) => { for (const y of items) if (t.eq(y, x)) return true; return false; };
+
+    const Collections = {
+        DictionaryLibrary: {
+            New_0: (tk, tv) => new JDict(tk, tv),
+            FromLists_2: (tk, tv, ks, vs) => { const d = new JDict(tk, tv); for (let i = 0; i < ks.length; i++) d.set(ks[i], vs[i]); return d; },
+            Get_2: (tk, tv, d, k) => coll(d).get(k),
+            Set_3: (tk, tv, d, k, v) => { coll(d).set(k, v); },
+            Add_3: (tk, tv, d, k, v) => { if (coll(d).s.index(nk(k)) >= 0) throw err(`키 '${tk.show(k)}'이(가) 이미 있습니다.`); d.s.add(k, v); },
+            TryAdd_3: (tk, tv, d, k, v) => { if (coll(d).s.index(nk(k)) >= 0) return false; d.s.add(k, v); return true; },
+            Remove_2: (tk, tv, d, k) => coll(d).s.remove(nk(k)),
+            ContainsKey_2: (tk, tv, d, k) => coll(d).s.index(nk(k)) >= 0,
+            ContainsValue_2: (tk, tv, d, v) => includes(tv, coll(d).s.values(), v),
+            GetOrDefault_3: (tk, tv, d, k, def) => { const i = coll(d).s.index(nk(k)); return i < 0 ? def : d.s.v[i]; },
+            Count_1: (tk, tv, d) => coll(d).s.count,
+            Keys_1: (tk, tv, d) => newList(tk, coll(d).s.keys()),
+            Values_1: (tk, tv, d) => newList(tv, coll(d).s.values()),
+            Clear_1: (tk, tv, d) => { coll(d).s.clear(); },
+            Copy_1: (tk, tv, d) => coll(d).copy(),
+            ToList_1: (tk, tv, d) => { const s = coll(d).s, r = []; for (let i = 0; i < s.k.length; i++) if (s.live[i]) r.push(new JPair(s.k[i], s.v[i], tk, tv)); return r; },
+        },
+        KeyValuePairLibrary: {
+            Key_1: (tk, tv, p) => p.Key,
+            Value_1: (tk, tv, p) => p.Value,
+        },
+        HashSetLibrary: {
+            New_0: (t) => new JSet(t),
+            Add_2: (t, s, x) => coll(s).add(x),
+            Remove_2: (t, s, x) => coll(s).s.remove(x),
+            Contains_2: (t, s, x) => coll(s).has(x),
+            Count_1: (t, s) => coll(s).s.count,
+            Clear_1: (t, s) => { coll(s).s.clear(); },
+            Copy_1: (t, s) => coll(s).copy(),
+            ToList_1: (t, s) => newList(t, coll(s).s.keys()),
+            UnionWith_2: (t, s, o) => { coll(s); for (const x of coll(o).s.keys()) s.add(x); },
+            IntersectWith_2: (t, s, o) => { coll(o); for (const x of coll(s).s.keys()) if (!o.has(x)) s.s.remove(x); },
+            ExceptWith_2: (t, s, o) => { coll(s); for (const x of coll(o).s.keys()) s.s.remove(x); },
+            IsSubsetOf_2: (t, s, o) => { coll(o); return coll(s).s.keys().every((x) => o.has(x)); },
+            IsSupersetOf_2: (t, s, o) => { coll(s); return coll(o).s.keys().every((x) => s.has(x)); },
+            Overlaps_2: (t, s, o) => { coll(o); return coll(s).s.keys().some((x) => o.has(x)); },
+            SetEquals_2: (t, s, o) => coll(s).s.count === coll(o).s.count && s.s.keys().every((x) => o.has(x)),
+        },
+        QueueLibrary: {
+            New_0: (t) => new JQueue(t),
+            Enqueue_2: (t, q, x) => { limitCount(coll(q).count + 1); q.a.push(x); },
+            Dequeue_1: (t, q) => coll(q).dequeue(),
+            Peek_1: (t, q) => { if (coll(q).count === 0) throw err('큐가 비어 있습니다.'); return q.a[q.h]; },
+            Count_1: (t, q) => coll(q).count,
+            Contains_2: (t, q, x) => includes(t, coll(q).items(), x),
+            Clear_1: (t, q) => { coll(q).a = []; q.h = 0; },
+            Copy_1: (t, q) => { const r = new JQueue(t); r.a = coll(q).items(); return r; },
+            ToList_1: (t, q) => newList(t, coll(q).items()),
+        },
+        StackLibrary: {
+            New_0: (t) => new JStack(t),
+            Push_2: (t, s, x) => { limitCount(coll(s).a.length + 1); s.a.push(x); },
+            Pop_1: (t, s) => { if (coll(s).a.length === 0) throw err('스택이 비어 있습니다.'); return s.a.pop(); },
+            Peek_1: (t, s) => { if (coll(s).a.length === 0) throw err('스택이 비어 있습니다.'); return s.a[s.a.length - 1]; },
+            Count_1: (t, s) => coll(s).a.length,
+            Contains_2: (t, s, x) => includes(t, coll(s).a, x),
+            Clear_1: (t, s) => { coll(s).a = []; },
+            Copy_1: (t, s) => { const r = new JStack(t); r.a = coll(s).a.slice(); return r; },
+            ToList_1: (t, s) => newList(t, coll(s).items()),
+        },
+        PriorityQueueLibrary: {
+            New_0: (t, tp) => new JPQueue(t, tp),
+            Enqueue_3: (t, tp, q, x, p) => { coll(q).push(x, p); },
+            Dequeue_1: (t, tp, q) => coll(q).pop(),
+            Peek_1: (t, tp, q) => coll(q).top().x,
+            PeekPriority_1: (t, tp, q) => coll(q).top().p,
+            Count_1: (t, tp, q) => coll(q).h.length,
+            Contains_2: (t, tp, q, x) => includes(t, coll(q).h.map((n) => n.x), x),
+            Clear_1: (t, tp, q) => { coll(q).h = []; },
+            Copy_1: (t, tp, q) => { const r = new JPQueue(t, tp); r.h = coll(q).h.slice(); r.seq = q.seq; return r; },
+            ToList_1: (t, tp, q) => newList(t, coll(q).items()),
+        },
+    };
 
     // ---------- 표준 라이브러리 (이름_매개변수 수, 제네릭은 타입을 먼저 받음) ----------
     const out = (text) => c.io.write(text);
@@ -704,7 +959,7 @@ const $ = (() => {
             TrimEnd_1: (s) => trimEnd(str(s)),
             Split_2: (s, sep) => { str(sep); str(s); return sep === '' ? [s] : s.split(sep); },
             Join_2: (t, sep, items) => list(items).map((x) => t.show(x)).join(sep === null ? '' : sep),
-            Repeat_2: (s, n) => { if (n < 0) throw err('반복 횟수는 0 이상이어야 합니다.'); return str(s).repeat(n); },
+            Repeat_2: (s, n) => { if (n < 0) throw err('반복 횟수는 0 이상이어야 합니다.'); limitLength(str(s).length * n); return s.repeat(n); },
             Contains_2: (s, v) => str(s).indexOf(str(v)) >= 0,
             StartsWith_2: (s, v) => str(s).startsWith(str(v)),
             EndsWith_2: (s, v) => str(s).endsWith(str(v)),
@@ -728,8 +983,8 @@ const $ = (() => {
                 return a.length - b.length;
             },
             Concat_2: (a, b) => (a === null ? '' : a) + (b === null ? '' : b),
-            PadLeft_2: (s, w) => { if (w < 0) throw index(); return str(s).padStart(w); },
-            PadRight_2: (s, w) => { if (w < 0) throw index(); return str(s).padEnd(w); },
+            PadLeft_2: (s, w) => { str(s); limitLength(w); if (w < 0) throw index(); return s.padStart(w); },
+            PadRight_2: (s, w) => { str(s); limitLength(w); if (w < 0) throw index(); return s.padEnd(w); },
             ToCharArray_1: (s) => str(s).split(''),
             FromChars_1: (cs) => list(cs).join(''),
         },
@@ -758,7 +1013,7 @@ const $ = (() => {
         ListLibrary: {
             New_0: (t) => newList(t, []),
             Add_2: (t, l, x) => { list(l).push(x); },
-            AddRange_2: (t, l, xs) => { list(l); const copy = list(xs).slice(); for (const x of copy) l.push(x); },
+            AddRange_2: (t, l, xs) => { list(l); const copy = list(xs).slice(); limitCount(l.length + copy.length); for (const x of copy) l.push(x); },
             Insert_3: (t, l, i, x) => { if (i < 0 || i > list(l).length) throw index(); l.splice(i, 0, x); },
             RemoveAt_2: (t, l, i) => { if (i < 0 || i >= list(l).length) throw index(); l.splice(i, 1); },
             Remove_2: (t, l, x) => { const i = indexOf(t, list(l), x); if (i < 0) return false; l.splice(i, 1); return true; },
@@ -767,7 +1022,7 @@ const $ = (() => {
             IndexOf_2: (t, l, x) => indexOf(t, list(l), x),
             Reverse_1: (t, l) => { list(l).reverse(); },
             Copy_1: (t, l) => newList(t, list(l).slice()),
-            Concat_2: (t, a, b) => newList(t, list(a).concat(list(b))),
+            Concat_2: (t, a, b) => { limitCount(list(a).length + list(b).length); return newList(t, a.concat(b)); },
             Except_2: (t, a, b) => { list(b); return newList(t, list(a).filter((x) => indexOf(t, b, x) < 0)); },
             ForEach_2: (t, l, f) => { list(l); for (let i = 0; i < l.length; i++) f(l[i]); },
             Any_2: (t, l, f) => { list(l); for (let i = 0; i < l.length; i++) if (f(l[i])) return true; return false; },
@@ -786,18 +1041,92 @@ const $ = (() => {
             Sort_1: (t, l) => sortInPlace(list(l), t.cmp),
             Sort_2: (t, l, less) => sortInPlace(list(l), byLess(less)),
             ToArray_1: (t, l) => newList(t, list(l).slice()),
+            Slice_3: (t, l, start, n) => { if (start < 0 || n < 0 || start > list(l).length - n) throw index(); return newList(t, l.slice(start, start + n)); },
+            Take_2: (t, l, n) => newList(t, list(l).slice(0, Math.max(0, Math.min(n, l.length)))),
+            Skip_2: (t, l, n) => newList(t, list(l).slice(Math.max(0, Math.min(n, l.length)))),
+            Distinct_1: (t, l) => { list(l); const seen = new Slots(), r = newList(t, []); for (const x of l) if (seen.index(x) < 0) { seen.add(x, true); r.push(x); } return r; },
+            OrderBy_2: (t, k, l, f) => sortedBy(t, k, list(l), f, false),
+            OrderByDescending_2: (t, k, l, f) => sortedBy(t, k, list(l), f, true),
+            GroupBy_2: (t, k, l, f) => {
+                list(l);
+                const d = new JDict(k, T.ref);
+                for (const x of l) {
+                    const key = nk(f(x));
+                    const i = d.s.index(key);
+                    if (i < 0) d.s.add(key, newList(t, [x])); else d.s.v[i].push(x);
+                }
+                return d;
+            },
+            ToDictionary_3: (t, k, v, l, fk, fv) => {
+                list(l);
+                const d = new JDict(k, v);
+                for (const x of l) {
+                    const key = nk(fk(x)), value = fv(x);
+                    if (d.s.index(key) >= 0) throw err(`키 '${k.show(key)}'이(가) 이미 있습니다.`);
+                    d.s.add(key, value);
+                }
+                return d;
+            },
+            ToHashSet_1: (t, l) => { list(l); const s = new JSet(t); for (const x of l) s.add(x); return s; },
+            Find_2: (t, l, f) => { list(l); for (let i = 0; i < l.length; i++) if (f(l[i])) return l[i]; throw err('조건에 맞는 원소가 없습니다.'); },
+            RemoveAll_2: (t, l, f) => {
+                list(l);
+                const keep = [];
+                for (const x of l) if (!f(x)) keep.push(x);
+                const removed = l.length - keep.length;
+                l.length = 0;
+                for (const x of keep) l.push(x);
+                return removed;
+            },
+            Pop_1: (t, l) => { if (list(l).length === 0) throw empty(); return l.pop(); },
+            Zip_3: (a, b, r, x, y, f) => { list(x); list(y); const n = Math.min(x.length, y.length), out = newList(r, []); for (let i = 0; i < n; i++) out.push(f(x[i], y[i])); return out; },
+            LastIndexOf_2: (t, l, x) => lastIndexOf(t, list(l), x),
+            BinarySearch_2: (t, l, x) => search(t, list(l), x),
+            Average_1: (t, l) => { if (list(l).length === 0) throw empty(); let sum = 0; for (const x of l) sum += Number(x); return sum / l.length; },
         },
+        ...Collections,
         ArrayLibrary: {
             Range_1: (t, n) => newList(t, range(t, 0, n)),
             Range_2: (t, s, n) => newList(t, range(t, s, n)),
-            New_1: (t, n) => { if (n < 0) throw overflow(); return newList(t, new Array(n).fill(t.def)); },
+            New_1: (t, n) => { if (n < 0) throw overflow(); limitCount(n); return newList(t, new Array(n).fill(t.def)); },
             Sort_1: (t, a) => sortInPlace(list(a), t.cmp),
             Sort_2: (t, a, less) => sortInPlace(list(a), byLess(less)),
             Reverse_1: (t, a) => { list(a).reverse(); },
             IndexOf_2: (t, a, x) => indexOf(t, list(a), x),
             ToList_1: (t, a) => newList(t, list(a).slice()),
+            Contains_2: (t, a, x) => indexOf(t, list(a), x) >= 0,
+            LastIndexOf_2: (t, a, x) => lastIndexOf(t, list(a), x),
+            Fill_2: (t, a, x) => { list(a).fill(x); },
+            Copy_1: (t, a) => newList(t, list(a).slice()),
+            Slice_3: (t, a, start, n) => { if (start < 0 || n < 0 || start > list(a).length - n) throw index(); return newList(t, a.slice(start, start + n)); },
+            BinarySearch_2: (t, a, x) => search(t, list(a), x),
         },
     };
+
+    function lastIndexOf(t, l, x) {
+        for (let i = l.length - 1; i >= 0; i--)
+            if (t.eq(l[i], x))
+                return i;
+        return -1;
+    }
+
+    function search(t, l, x) {
+        let lo = 0, hi = l.length - 1;
+        while (lo <= hi) {
+            const i = lo + ((hi - lo) >> 1);
+            const c = t.cmp(l[i], x);
+            if (c === 0) return i;
+            if (c < 0) lo = i + 1; else hi = i - 1;
+        }
+        return ~lo;
+    }
+
+    function sortedBy(t, k, l, f, descending) {
+        const keys = l.map((x) => f(x));
+        const order = keys.map((_, i) => i);
+        order.sort((a, b) => { let r = k.cmp(keys[a], keys[b]); if (descending) r = -r; return r !== 0 ? r : a - b; });
+        return newList(t, order.map((i) => l[i]));
+    }
 
     function indexOf(t, l, x) {
         for (let i = 0; i < l.length; i++)
@@ -861,13 +1190,14 @@ const $ = (() => {
      * 프로그램을 실행. io: { write(text), readLine() → string|null, host: { '이름': 함수 }, callDepthLimit }.
      * 결과: { status: 'ok', value, text } 또는 { status: 'error'|'throw'|'limit', message, line, file, value }
      */
-    function run(io, files, program, limit) {
+    function run(io, files, program, limit, limits) {
         c.io = io;
         c.files = files;
         c.line = 0;
         c.unit = 0;
         c.depth = 0;
         c.limit = io.callDepthLimit || limit || 1000;
+        if (limits) [c.maxString, c.maxCount, c.maxBits, c.maxJsonDepth] = limits;
         c.executed = new Set([0]);
         ttls.length = 0;
         c.checks = 0;
@@ -886,6 +1216,6 @@ const $ = (() => {
     return {
         c, L, T, show, showFloat, concat, concatStrings, objectEquals, i32, u32, i64, u64, cv, unwrap, unbox, unboxn, cast, toIndex,
         at, set, ch, floats, enter, slowTick, pushTtl, popTtl, isTtlOf, thrown, catchValue, box, boxn, plain, err, div0,
-        importUnit, host, run, nullRef, JClass, nn, copy, slice, as, fset,
+        importUnit, host, run, nullRef, JClass, nn, copy, slice, as, fset, JVal,
     };
 })();

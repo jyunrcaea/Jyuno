@@ -299,6 +299,25 @@ sealed partial class Checker
                 if (!Unifier.Unify(v , new ListType(element)))
                     error(c , f.Source.Pos , "for의 대상은 리스트, 배열, 문자열이어야 합니다.");
                 break;
+            // 라이브러리 타입 (Dictionary 등): 원소를 리스트나 배열로 꺼내는 함수 (그때의 복사본을 돎)
+            case ClrType when registered(t , program.Runtime.Registry.ForEach) is LibraryFunctionSymbol each:
+                source = callLibrary(each , new Expr[] { new PreboundExpr { Bound = source , Pos = source.Pos } } , c , f.Source.Pos , null);
+                switch (source.Type.Find())
+                {
+                    case ListType el:
+                        element = el.Element;
+                        kind = ForKind.List;
+                        break;
+                    case ArrayType ea:
+                        element = ea.Element;
+                        kind = ForKind.Array;
+                        break;
+                    default:
+                        element = PrimType.Object;
+                        kind = ForKind.List;
+                        break;
+                }
+                break;
             default:
                 error(c , f.Source.Pos , $"for의 대상은 리스트, 배열, 문자열이어야 합니다. ('{t.Show()}')");
                 element = PrimType.Object;
@@ -598,6 +617,8 @@ sealed partial class Checker
         else if (a.Target is IndexExpr ix)
         {
             var obj = bindExpr(ix.Target , c);
+            if (obj.Type.Find() is ClrType && indexer(obj , set: true) is LibraryFunctionSymbol setter)
+                return assignIndexer(a , ix , obj , setter , c);
             var idx = bindIndexValue(ix.Index , c);
             var t = obj.Type.Find();
             JType element;
@@ -649,6 +670,46 @@ sealed partial class Checker
         }
         value = coerce(value , target.Type , c , a.Value.Pos , "대입할 값");
         return new BAssign { Target = target , Value = value , Compound = a.Op is not null };
+    }
+
+    // d[k] = v: 라이브러리 타입의 인덱서 (쓰는 함수 호출). 복합 대입은 대상과 인덱스를 임시 변수에 한번만 계산
+    BStmt? assignIndexer(AssignStmt a , IndexExpr ix , BExpr obj , LibraryFunctionSymbol setter , Ctx c)
+    {
+        static Expr pre(BExpr e) => new PreboundExpr { Bound = e , Pos = e.Pos };
+        if (a.Op is not BinaryOp op)
+            return new BExprStmt { Expr = callLibrary(setter , new Expr[] { pre(obj) , ix.Index , a.Value } , c , a.Pos , null) , Line = a.Pos.Line };
+        if (indexer(obj , set: false) is not LibraryFunctionSymbol getter)
+        {
+            error(c , ix.Pos , $"'{obj.Type.Find().Show()}'의 인덱스는 읽을수 없어서 복합 대입을 쓸수 없습니다.");
+            return null;
+        }
+        var idx = bindExpr(ix.Index , c);
+        var block = new BBlock { Line = a.Pos.Line };
+        BExpr temp(BExpr value)
+        {
+            var v = new VariableSymbol { Name = "tmp" , Type = value.Type , Scope = VarScope.Local , Owner = c.Body , Pos = value.Pos , Unit = c.Unit };
+            c.Body.Locals.Add(v);
+            block.Locals.Add(v);
+            block.Statements.Add(new BAssign { Target = new BVar { Symbol = v , Type = v.Type , Pos = value.Pos } , Value = value , Line = a.Pos.Line });
+            return new BVar { Symbol = v , Type = v.Type , Pos = value.Pos };
+        }
+        var to = temp(obj);
+        var ti = temp(idx);
+        var current = callLibrary(getter , new Expr[] { pre(to) , pre(ti) } , c , ix.Pos , null);
+        var right = bindExpr(a.Value , c);
+        var value = op == BinaryOp.Coalesce ? bindCoalesce(current , right , c , a.Pos) : binaryOp(op , current , right , c , a.Pos);
+        var tt = current.Type.Find();
+        var vt = value.Type.Find();
+        if (!Unifier.SameType(tt , vt) && tt is not TypeVar && vt is not TypeVar && !Unifier.Implicit(vt , tt))
+        {
+            var rt = right.Type.Find();
+            if ((rt is TypeVar || Unifier.Implicit(rt , tt)) && Unifier.Explicit(vt , tt))
+                value = new BConvert { Operand = value , Type = tt , Explicit = true , Pos = a.Pos };
+        }
+        var to2 = new BVar { Symbol = ((BVar)to).Symbol , Type = to.Type , Pos = to.Pos };
+        var ti2 = new BVar { Symbol = ((BVar)ti).Symbol , Type = ti.Type , Pos = ti.Pos };
+        block.Statements.Add(new BExprStmt { Expr = callLibrary(setter , new Expr[] { pre(to2) , pre(ti2) , pre(value) } , c , a.Pos , null) , Line = a.Pos.Line });
+        return block;
     }
 
     // 복합 대입의 현재 값 (대상을 한번 더 읽음)
