@@ -138,6 +138,18 @@ public sealed class ErrorType : JType
     public override string Show() => "Error";
 }
 
+/// <summary>
+/// 스크립트가 선언한 클래스, 구조체, 인터페이스. .NET에서는 모두 <see cref="Execution.ScriptObject"/>입니다.
+/// (구조체는 넣을 때마다 복사해서 값처럼 다룸)
+/// </summary>
+public sealed class UserType : JType
+{
+    public UserType(TypeSymbol symbol) => Symbol = symbol;
+    public TypeSymbol Symbol { get; }
+    public override Type Clr => typeof(Execution.ScriptObject);
+    public override string Show() => Symbol.FullName;
+}
+
 /// <summary>호스트가 넘긴 그 밖의 .NET 타입 (멤버 접근은 할수 없음)</summary>
 public sealed class ClrType : JType
 {

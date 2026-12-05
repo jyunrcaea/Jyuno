@@ -44,6 +44,7 @@ sealed class Finalizer
             var units = program.PendingUnits.ToList();
             program.PendingInstances.Clear();
             program.PendingUnits.Clear();
+            f.fields();
             foreach (var inst in instances)
                 f.instance(inst);
             foreach (var u in units)
@@ -75,6 +76,7 @@ sealed class Finalizer
     public static void FinalizeInstance(ScriptProgram program , FunctionInstance inst)
     {
         var f = new Finalizer(program);
+        f.fields();
         f.instance(inst);
     }
 
@@ -100,6 +102,54 @@ sealed class Finalizer
     }
 
     Type clr(JType t) => rt(t).Clr;
+
+    // 클래스와 구조체의 필드 타입 (생성자에서 정해지지 않은 것은 기본 타입)
+    void fields()
+    {
+        foreach (var t in program.Types)
+            foreach (var fd in t.Fields)
+                if (fd.Owner == t)
+                    fd.Type = rt(fd.Type);
+        // 구조체가 (null 가능이 아닌) 자기 자신을 필드로 가지면 처음 값을 만들수 없음 (C#과 같음)
+        foreach (var t in program.Types)
+        {
+            if (!t.IsStruct || t.Runtime is not null || structCycleChecked.Contains(t))
+                continue;
+            structCycleChecked.Add(t);
+            var path = new List<TypeSymbol>();
+            if (structCycle(t , t , path))
+            {
+                unit = t.Unit;
+                error(t.Decl.Pos , $"구조체 '{t.FullName}'이(가) 필드로 자기 자신을 가집니다. ({string.Join(" → " , path.Select(p => p.Name))}) 이 필드를 '{t.Name}?'로 선언하거나 클래스를 쓰세요.");
+            }
+        }
+    }
+    readonly HashSet<TypeSymbol> structCycleChecked = new();
+
+    static bool structCycle(TypeSymbol start , TypeSymbol t , List<TypeSymbol> path)
+    {
+        if (path.Contains(t))
+            return false;
+        path.Add(t);
+        foreach (var fd in t.Fields)
+            if (fd.Type.Find() is UserType { Symbol.IsStruct: true } u && (u.Symbol == start || structCycle(start , u.Symbol , path)))
+            {
+                if (u.Symbol == start)
+                    path.Add(start);
+                return true;
+            }
+        path.RemoveAt(path.Count - 1);
+        return false;
+    }
+
+    /// <summary>타입의 처음 값: 구조체는 필드가 모두 처음 값인 새 값 (생성자 없이)</summary>
+    BExpr defaultValue(BDefault d)
+    {
+        if (d.Type is UserType { Symbol.IsStruct: true } u)
+            return new BNew { Class = u.Symbol , Type = d.Type , Clr = typeof(ScriptObject) , Pos = d.Pos , Done = true };
+        d.Clr = d.Type.Clr;
+        return d;
+    }
 
     void instance(FunctionInstance inst)
     {
@@ -152,7 +202,7 @@ sealed class Finalizer
                 break;
             case BAssign a:
                 a.Target = X(a.Target);
-                a.Value = conv(X(a.Value) , a.Target.Type);
+                a.Value = store(a.Value , a.Target.Type);
                 break;
             case BIf i:
                 i.Condition = X(i.Condition);
@@ -171,11 +221,12 @@ sealed class Finalizer
             case BFor f:
                 f.Variable.Type = rt(f.Variable.Type);
                 f.Source = X(f.Source);
+                f.CopyElement = Unifier.StructOf(f.Variable.Type) is not null;
                 block(f.Body);
                 break;
             case BReturn ret:
                 if (ret.Value is not null)
-                    ret.Value = conv(X(ret.Value) , returnType);
+                    ret.Value = store(ret.Value , returnType);
                 break;
             case BThrow th:
                 if (th.Value is not null)
@@ -232,7 +283,8 @@ sealed class Finalizer
         {
             case BLiteral lit:
                 return literal(lit);
-            case BDefault:
+            case BDefault d:
+                return defaultValue(d);
             case BVar:
             case BProperty:
                 e.Clr = e.Type.Clr;
@@ -298,9 +350,34 @@ sealed class Finalizer
             case BList list:
                 list.Element = rt(list.Element);
                 for (int i = 0 ; i < list.Items.Count ; i++)
-                    list.Items[i] = conv(X(list.Items[i]) , list.Element);
+                    list.Items[i] = store(list.Items[i] , list.Element);
                 list.Clr = list.Type.Clr;
                 return list;
+            case BNew n:
+                for (int i = 0 ; i < n.Args.Count ; i++)
+                    n.Args[i] = store(n.Args[i] , n.Ctor!.ParamTypes[i + 1]);
+                n.Clr = typeof(ScriptObject);
+                return n;
+            case BField fl:
+            {
+                fl.Target = X(fl.Target);
+                var ft = rt(fl.Field.Type);
+                fl.Type = fl.NullConditional && !Unifier.AcceptsNull(ft) ? new NullableType(ft) : ft;
+                fl.Clr = fl.Type.Clr;
+                return fl;
+            }
+            case BCopy cp:
+                cp.Operand = X(cp.Operand);
+                cp.Clr = typeof(ScriptObject);
+                return cp;
+            case BSlice sl:
+                sl.Operand = X(sl.Operand);
+                sl.Clr = typeof(ScriptObject);
+                return sl;
+            case BAs a:
+                a.Operand = conv(X(a.Operand) , PrimType.Object);
+                a.Clr = typeof(ScriptObject);
+                return a;
             default:
                 e.Clr = typeof(object);
                 return e;
@@ -417,10 +494,40 @@ sealed class Finalizer
 
     // ---------- 변환 ----------
 
+    /// <summary>
+    /// 값을 저장하는 곳 (변수, 필드, 인자, 리스트, 반환값)에 넣음: 구조체는 복사본을 넣음 (방금 만든 값은 그대로)
+    /// </summary>
+    BExpr store(BExpr x , JType target)
+    {
+        x = X(x);
+        if (Unifier.StructOf(x.Type) is not null && !fresh(x) && !needsSlice(x , rt(target)))
+            x = new BCopy { Operand = x , Type = x.Type , Clr = typeof(ScriptObject) , Pos = x.Pos , Done = true };
+        return conv(x , target);
+    }
+
+    /// <summary>방금 만든 구조체 값 (다른 곳에서 보지 않음)</summary>
+    static bool fresh(BExpr e) => e switch {
+        BNew or BCopy or BSlice or BAs or BDefault => true,
+        BCall { Kind: not CallKind.Library } => true,
+        BLiteral { Kind: LiteralKind.Null } => true,
+        BConvert cv => fresh(cv.Operand),
+        BConditional cd => fresh(cd.WhenTrue) && fresh(cd.WhenFalse),
+        _ => false
+    };
+
+    // 자식 구조체 → 부모 구조체 (부모 필드만 복사)
+    static bool needsSlice(BExpr x , JType target) =>
+        Unifier.StructOf(target) is TypeSymbol to && Unifier.StructOf(x.Type) is TypeSymbol from && from != to;
+
     /// <summary>값을 <paramref name="target"/> 타입으로 (.NET 타입이 같으면 그대로)</summary>
     BExpr conv(BExpr x , JType target , SourcePos pos = default)
     {
         target = rt(target);
+        if (needsSlice(x , target))
+        {
+            var sliced = new BSlice { Operand = x , Target = Unifier.StructOf(target)! , Type = target , Clr = typeof(ScriptObject) , Pos = x.Pos , Done = true };
+            return sliced;
+        }
         var t = target.Clr;
         if (x.Clr == t)
             return x;
@@ -648,10 +755,14 @@ sealed class Finalizer
         switch (c.Kind)
         {
             case CallKind.Script:
+            case CallKind.Virtual:
+            case CallKind.Interface:
             {
                 var inst = c.Function!;
                 for (int i = 0 ; i < c.Args.Count ; i++)
-                    c.Args[i] = conv(X(c.Args[i]) , inst.ParamTypes[i]);
+                    c.Args[i] = c.Receiver && i == 0 ? X(c.Args[i]) : store(c.Args[i] , inst.ParamTypes[i]);
+                c.NullCheck = c.Kind == CallKind.Script && c.Receiver
+                    && Unifier.UserOf(c.Args[0].Type) is { IsStruct: false } && c.Args[0] is not BVar { Symbol.Name: "this" };
                 c.Type = rt(inst.ReturnType);
                 c.Clr = c.Type.Clr;
                 return c;
@@ -662,7 +773,7 @@ sealed class Finalizer
                 if (o.Variadic)
                 {
                     for (int i = 0 ; i < c.Args.Count ; i++)
-                        c.Args[i] = conv(X(c.Args[i]) , PrimType.Object);
+                        c.Args[i] = store(c.Args[i] , PrimType.Object);
                     c.Method = o.Method;
                     c.Clr = typeof(object);
                     return c;
@@ -686,6 +797,8 @@ sealed class Finalizer
                 for (int i = 0 ; i < c.Args.Count ; i++)
                 {
                     var x = X(c.Args[i]);
+                    if (Unifier.StructOf(x.Type) is not null && !fresh(x))
+                        x = new BCopy { Operand = x , Type = x.Type , Clr = typeof(ScriptObject) , Pos = x.Pos , Done = true };
                     var pt = ps[i + skip].ParameterType;
                     c.Args[i] = x.Clr == pt ? x : convTo(x , pt);
                 }
@@ -703,7 +816,7 @@ sealed class Finalizer
                 c.Target = X(c.Target!);
                 var ft = (FuncType)c.Target.Type;
                 for (int i = 0 ; i < c.Args.Count ; i++)
-                    c.Args[i] = conv(X(c.Args[i]) , ft.Params[i]);
+                    c.Args[i] = store(c.Args[i] , ft.Params[i]);
                 c.Type = rt(ft.Return);
                 c.Clr = c.Type.Clr;
                 return c;
@@ -819,6 +932,8 @@ sealed class Finalizer
                     ix.Target = F(ix.Target);
                     ix.Index = F(ix.Index);
                 }
+                else if (a.Target is BField fl)
+                    fl.Target = F(fl.Target);
                 a.Value = F(a.Value);
                 break;
             case BIf i:
@@ -969,6 +1084,22 @@ sealed class Finalizer
             case BLambda l:
                 foldBlock(l.Block);
                 return l;
+            case BNew n:
+                for (int i = 0 ; i < n.Args.Count ; i++)
+                    n.Args[i] = F(n.Args[i]);
+                return n;
+            case BField fl:
+                fl.Target = F(fl.Target);
+                return fl;
+            case BCopy cp:
+                cp.Operand = F(cp.Operand);
+                return cp;
+            case BSlice sl:
+                sl.Operand = F(sl.Operand);
+                return sl;
+            case BAs a:
+                a.Operand = F(a.Operand);
+                return a;
             default:
                 return e;
         }

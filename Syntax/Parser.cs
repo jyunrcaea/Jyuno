@@ -13,6 +13,8 @@ public sealed class Parser
     readonly List<Diagnostic> diagnostics;
     readonly string? file;
     int index;
+    /// <summary>이 파일이 선언한 타입 이름 (<c>Animal Make { }</c>를 함수 선언으로 읽기 위해)</summary>
+    readonly HashSet<string> typeNames = new();
 
     sealed class ParseError : Exception { }
 
@@ -21,6 +23,9 @@ public sealed class Parser
         this.tokens = tokens;
         this.file = file;
         this.diagnostics = diagnostics;
+        for (int i = 0 ; i + 1 < tokens.Count ; i++)
+            if (tokens[i].Kind == TokenKind.Keyword && tokens[i].Text is "class" or "struct" or "interface" && tokens[i + 1].Kind == TokenKind.Identifier)
+                typeNames.Add(tokens[i + 1].Text);
     }
 
     public static CompilationUnit Parse(string source , string? file , List<Diagnostic> diagnostics)
@@ -213,6 +218,27 @@ public sealed class Parser
                     throw error(pos , $"{t.Text} 앞에 try 블록이 없습니다.");
                 case "in":
                     throw error(pos , "in은 for에서만 씁니다.");
+                case "class":
+                    return typeDeclaration(TypeDeclKind.Class);
+                case "struct":
+                    return typeDeclaration(TypeDeclKind.Struct);
+                case "interface":
+                    return typeDeclaration(TypeDeclKind.Interface);
+                case "base" when peek(1).Kind == TokenKind.Assign:
+                {
+                    next();
+                    next();
+                    if (atTerminator())
+                        throw error(pos , "base = 뒤에 부모 타입이 필요합니다. (base = Animal \"meow\")");
+                    var e = fullExpr(noLambda: false);
+                    return e switch {
+                        CallExpr { Callee: NameExpr or MemberExpr } call => new BaseStmt { Type = call.Callee , Args = call.Args , Pos = pos },
+                        NameExpr or MemberExpr => new BaseStmt { Type = e , Args = Array.Empty<Expr>() , Pos = pos },
+                        _ => throw error(pos , "base = 뒤에는 부모 타입과 생성자의 인자를 씁니다. (base = Animal \"meow\")")
+                    };
+                }
+                case "this" when peek(1).Kind == TokenKind.Identifier:
+                    return implementsStatement();
             }
             if (t.Text == "auto" || t.Text == "void" || isTypeKeyword(t.Text))
                 return declaration(constexpr: false);
@@ -255,6 +281,28 @@ public sealed class Parser
     // 식별자로 시작하는 문장이 List<int> xs = ... 같은 선언인지
     bool looksLikeTypedDeclaration()
     {
+        // 'Animal a = 값', 'Animal Make, string name { }': 이름 두개 뒤에 = 이나 , 가 오면 호출일수 없으므로 선언
+        // 'Animal Make { }': 이 파일이 선언한 타입이면 함수 선언 (아니면 람다를 넘기는 호출)
+        {
+            int i = 0;
+            string last = peek().Text;
+            while (peek(i + 1).Kind == TokenKind.Dot && peek(i + 2).Kind == TokenKind.Identifier)
+            {
+                i += 2;
+                last = peek(i).Text;
+            }
+            if (peek(i + 1).Kind == TokenKind.Identifier)
+            {
+                var after = peek(i + 2).Kind;
+                if (after is TokenKind.Assign or TokenKind.Comma)
+                    return true;
+                if (after == TokenKind.LBrace && typeNames.Contains(last))
+                    return true;
+                // 'Point p': 이 파일이 선언한 타입이면 처음 값으로 선언 (아니면 인자 하나인 호출)
+                if (after is TokenKind.NewLine or TokenKind.End or TokenKind.RBrace && typeNames.Contains(last))
+                    return true;
+            }
+        }
         // 제네릭(<), 배열([]), null 가능(?) 표시가 있는 타입만 (그냥 'Foo bar'는 함수 호출)
         var second = peek(1);
         if (second.Kind != TokenKind.Less && second.Kind != TokenKind.Question
@@ -374,6 +422,90 @@ public sealed class Parser
         return new TryStmt { Body = body , CatchVariable = variable , Catch = handler , Finally = fin , Pos = pos };
     }
 
+    // ---------- 타입 선언 ----------
+    Stmt typeDeclaration(TypeDeclKind kind)
+    {
+        var pos = next().Pos;
+        string what = kind switch { TypeDeclKind.Class => "클래스", TypeDeclKind.Struct => "구조체", _ => "인터페이스" };
+        string name = identifier($"{what} 이름");
+        if (!at(TokenKind.LBrace))
+            throw error(peek().Pos , $"{what} 본문의 여는 중괄호({{)가 필요합니다.");
+        if (kind == TypeDeclKind.Interface)
+            return interfaceBody(name , pos);
+        // 본문은 람다처럼 '{ 매개변수 =>'로 시작할수 있음 (본문이 곧 생성자)
+        var body = (LambdaExpr)lambda();
+        return new TypeDecl { Kind = kind , Name = name , Params = body.Params , Body = body.Body , Pos = pos };
+    }
+
+    Stmt interfaceBody(string name , SourcePos pos)
+    {
+        var open = next();
+        var sigs = new List<MethodSig>();
+        var bases = new List<ImplementsStmt>();
+        while (true)
+        {
+            skipNewLines();
+            if (at(TokenKind.RBrace) || at(TokenKind.End))
+                break;
+            try
+            {
+                if (atKeyword("this") && peek(1).Kind == TokenKind.Identifier)
+                    bases.Add(implementsStatement());
+                else
+                    sigs.Add(methodSignature());
+                if (!atTerminator())
+                    throw error(peek().Pos , $"문장이 끝난 뒤에 {peek()}이(가) 남아 있습니다.");
+            }
+            catch (ParseError)
+            {
+                synchronize();
+            }
+        }
+        var close = peek();
+        if (!accept(TokenKind.RBrace))
+            throw error(open.Pos , "인터페이스의 닫는 중괄호(})가 없습니다.");
+        return new TypeDecl {
+            Kind = TypeDeclKind.Interface , Name = name , Signatures = sigs , Bases = bases , Pos = pos ,
+            Body = new BlockStmt { Statements = Array.Empty<Stmt>() , Pos = open.Pos , End = close.Pos }
+        };
+    }
+
+    MethodSig methodSignature()
+    {
+        var pos = peek().Pos;
+        if (atKeyword("auto"))
+            throw error(pos , "인터페이스의 메서드에는 반환 타입을 적어야 합니다. (auto는 쓸수 없음)");
+        if (!tryType(out var ret))
+            throw error(pos , "인터페이스 안에는 메서드 선언(반환 타입 이름, 매개변수)과 'this 부모 인터페이스'만 쓸수 있습니다.");
+        string name = identifier("메서드 이름");
+        var ps = new List<Param>();
+        while (accept(TokenKind.Comma))
+        {
+            var ppos = peek().Pos;
+            int save = index;
+            if (tryType(out var ptype) && at(TokenKind.Identifier))
+                ps.Add(new Param { Type = ptype , Name = next().Text , Pos = ppos });
+            else
+            {
+                index = save;
+                ps.Add(new Param { Name = identifier("매개변수 이름") , Pos = ppos });
+            }
+        }
+        if (at(TokenKind.LBrace))
+            throw error(peek().Pos , "인터페이스의 메서드에는 본문을 쓸수 없습니다.");
+        return new MethodSig { ReturnType = ret , Name = name , Params = ps , Pos = pos };
+    }
+
+    // this IPlayable IShow
+    ImplementsStmt implementsStatement()
+    {
+        var pos = next().Pos;
+        var names = new List<IReadOnlyList<string>>();
+        while (at(TokenKind.Identifier))
+            names.Add(qualifiedName());
+        return new ImplementsStmt { Names = names , Pos = pos };
+    }
+
     List<string> qualifiedName()
     {
         var parts = new List<string> { identifier("이름") };
@@ -469,7 +601,8 @@ public sealed class Parser
         bool cast = t.Kind == TokenKind.LParen && peek(1).Kind == TokenKind.Keyword && isTypeKeyword(peek(1).Text);
         // 문자열, 문자, 리스트 상수는 멤버 호출만 ("a,b".Split ",")
         bool literal = t.Kind is TokenKind.String or TokenKind.Char || t.Kind == TokenKind.LBracket;
-        if (!cast && (t.Kind is TokenKind.Identifier or TokenKind.ColonColon or TokenKind.LParen || literal))
+        bool self = t.Kind == TokenKind.Keyword && t.Text is "this" or "base";
+        if (!cast && (t.Kind is TokenKind.Identifier or TokenKind.ColonColon or TokenKind.LParen || literal || self))
         {
             var head = postfix(noLambda);
             if ((literal ? head is MemberExpr : canCall(head)) && argStart(noLambda))
@@ -495,7 +628,7 @@ public sealed class Parser
                 or TokenKind.LParen or TokenKind.Colon or TokenKind.ColonColon or TokenKind.Bang or TokenKind.Tilde => true,
             TokenKind.LBracket => t.SpaceBefore,
             TokenKind.LBrace => !noLambda,
-            TokenKind.Keyword => t.Text is "true" or "false" or "null",
+            TokenKind.Keyword => t.Text is "true" or "false" or "null" or "this" or "base",
             _ => false
         };
     }
@@ -514,6 +647,8 @@ public sealed class Parser
         }
         return cond;
     }
+
+    const int AsPrecedence = 12;
 
     static int precedence(TokenKind kind) => kind switch {
         TokenKind.QuestionQuestion => 1,
@@ -559,6 +694,17 @@ public sealed class Parser
         while (true)
         {
             var t = peek();
+            // a -> Cat: 곱셈보다 먼저 묶음 (오른쪽은 타입)
+            if (t.Kind == TokenKind.ThinArrow)
+            {
+                if (AsPrecedence < minPrec)
+                    return left;
+                next();
+                if (!tryType(out var asType))
+                    throw error(peek().Pos , "'->' 뒤에는 타입이 필요합니다. (a -> Cat)");
+                left = new AsExpr { Operand = left , Type = asType , Pos = t.Pos };
+                continue;
+            }
             int prec = precedence(t.Kind);
             if (prec < 0 || prec < minPrec)
                 return left;
@@ -656,6 +802,14 @@ public sealed class Parser
             case TokenKind.Keyword when t.Text is "true" or "false":
                 next();
                 return new LiteralExpr { Kind = LiteralKind.Bool , Text = t.Text , Pos = t.Pos };
+            case TokenKind.Keyword when t.Text == "this":
+                next();
+                return new ThisExpr { Pos = t.Pos };
+            case TokenKind.Keyword when t.Text == "base":
+                next();
+                if (!at(TokenKind.Dot))
+                    throw error(t.Pos , "base는 'base.Sound'처럼 부모의 멤버를 쓸 때나 'base = Animal ...'로 부모를 정할 때만 씁니다.");
+                return new BaseExpr { Pos = t.Pos };
             case TokenKind.Keyword when t.Text == "null":
                 next();
                 return new LiteralExpr { Kind = LiteralKind.Null , Text = "null" , Pos = t.Pos };

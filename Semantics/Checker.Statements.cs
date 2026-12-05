@@ -41,6 +41,18 @@ sealed partial class Checker
                 if (!topLevel)
                     error(c , stmt.Pos , stmt is FuncDecl ? "함수 안이나 블록 안에는 함수를 선언할수 없습니다. 람다({ x => ... })를 쓰세요." : "네임스페이스는 파일 최상위에만 선언할수 있습니다.");
                 return null;
+            case TypeDecl:
+                if (!topLevel)
+                    error(c , stmt.Pos , "클래스, 구조체, 인터페이스는 파일 최상위나 네임스페이스에만 선언할수 있습니다.");
+                return null;
+            case BaseStmt b:
+                if (c.InCtor && c.Scope == c.BodyScope)
+                    return c.Owner!.BaseDecl == b ? bindBaseCall(b , c) : null; // 다른 base = 는 타입을 정할 때 오류
+                error(c , stmt.Pos , "base = 는 클래스와 구조체 본문의 첫 문장에만 쓸수 있습니다.");
+                return null;
+            case ImplementsStmt:
+                error(c , stmt.Pos , "'this 인터페이스'는 클래스 본문과 인터페이스에만 쓸수 있습니다.");
+                return null;
             case ImportStmt imp:
                 return bindImport(imp , c);
             case VarDeclStmt d:
@@ -51,7 +63,7 @@ sealed partial class Checker
             {
                 int before = errors.Count;
                 var x = bindExpr(e.Expr , c , statement: true);
-                if (x is not BCall && x is not BError && !c.Interactive && errors.Count == before)
+                if (x is not (BCall or BNew or BError) && !c.Interactive && errors.Count == before)
                     error(c , e.Pos , "값만 있는 문장은 쓸수 없습니다. (함수 호출이나 대입만 문장이 됩니다)");
                 return new BExprStmt { Expr = x };
             }
@@ -94,7 +106,7 @@ sealed partial class Checker
                 {
                     target = bindExpr(l.Target , c);
                     var tt = target.Type.Find();
-                    if (tt is TypeVar || Unifier.IsValueType(Unifier.Underlying(tt)))
+                    if (tt is TypeVar || Unifier.IsValueType(Unifier.Underlying(tt)) || Unifier.StructOf(tt) is not null)
                         error(c , l.Target.Pos , $"lock의 대상은 참조 타입(리스트, 배열, 문자열, object 등)이어야 합니다. ('{tt.Show()}')");
                 }
                 return new BLock { Target = target , Body = bindBlock(l.Body , c) };
@@ -427,6 +439,25 @@ sealed partial class Checker
                 error(c , d.Pos , $"'{d.Name}'은(는) 이미 있는 이름입니다.");
                 return null;
             }
+            // 타입 이름이 import로 받을 타입이라 아직 정하지 못했으면 지금 정함
+            if (d.Type is not null && v.Type.Find() is TypeVar pending && !Unifier.Unify(pending , resolveType(d.Type , c.Unit , c.Namespace)))
+                error(c , d.Pos , $"'{d.Name}'의 타입 '{d.Type}'이(가) 앞에서 쓰인 타입 '{pending.Show()}'와(과) 맞지 않습니다.");
+        }
+        else if (c.InCtor && !d.Const && c.Owner!.FieldMap.TryGetValue(d.Name , out var fs) && fs.Decl == d)
+        {
+            // 생성자 본문의 선언은 필드
+            var target = field(thisRead(c , d.Pos)! , fs , false , d.Pos);
+            if (d.Init is null)
+                return new BAssign { Target = target , Value = new BDefault { Type = fs.Type , Pos = d.Pos } };
+            var init = bindExpr(d.Init , c , expected: d.Type is null ? null : fs.Type);
+            if (Unifier.IsVoid(init.Type))
+            {
+                error(c , d.Init.Pos , "반환값이 없는 함수의 결과는 대입할수 없습니다.");
+                return null;
+            }
+            if (d.Auto)
+                Unifier.Resolve(init.Type);
+            return new BAssign { Target = target , Value = coerce(init , fs.Type , c , d.Init.Pos , $"필드 '{d.Name}'의 값") };
         }
         else
         {
@@ -435,7 +466,7 @@ sealed partial class Checker
                 error(c , d.Pos , $"'{d.Name}'은(는) 이미 있는 변수입니다.");
                 return null;
             }
-            v = declareLocal(d.Name , d.Type is null ? new TypeVar() : resolveType(d.Type , c.Unit) , c , d.Pos);
+            v = declareLocal(d.Name , d.Type is null ? new TypeVar() : resolveType(d.Type , c.Unit , c.Namespace) , c , d.Pos);
             v.Const = d.Const;
         }
         if (d.Init is null)
@@ -503,6 +534,9 @@ sealed partial class Checker
                     }
                     target = new BProperty { Symbol = p , Type = p.Type , Pos = n.Pos };
                     break;
+                case FieldSymbol fs:
+                    target = field(thisRead(c , n.Pos)! , fs , false , n.Pos);
+                    break;
                 case null:
                     error(c , n.Pos , $"'{n.Name}'이(가) 없습니다.");
                     return null;
@@ -513,8 +547,36 @@ sealed partial class Checker
         }
         else if (a.Target is MemberExpr m)
         {
-            var sym = tryResolveSymbol(m , c);
-            if (sym is PropertySymbol p)
+            var sym = m.Target is BaseExpr ? null : tryResolveSymbol(m , c);
+            if (resolveFailed)
+            {
+                resolveFailed = false;
+                return null;
+            }
+            BExpr? obj = sym is null && !m.NullConditional ? (m.Target is BaseExpr ? thisRead(c , m.Pos) : bindExpr(m.Target , c)) : null;
+            if (obj is not null && Unifier.UserOf(obj.Type) is TypeSymbol ut)
+            {
+                // 필드에 대입
+                ensureResolved(ut);
+                var fields = m.Target is BaseExpr ? c.Owner?.Base?.FieldMap : ut.FieldMap;
+                if (obj.Type.Find() is NullableType)
+                {
+                    error(c , m.Pos , $"null일수 있는 값('{obj.Type.Find().Show()}')의 필드에는 대입할수 없습니다. null을 먼저 확인하세요.");
+                    return null;
+                }
+                if (fields is null || !fields.TryGetValue(m.Name , out var fs))
+                {
+                    error(c , m.Pos , ut.Methods.ContainsKey(m.Name) ? $"메서드 '{m.Name}'에는 대입할수 없습니다." : $"'{ut.FullName}'에는 필드 '{m.Name}'이(가) 없습니다.");
+                    return null;
+                }
+                var bf = (BField)field(obj , fs , false , m.Pos);
+                if (!checkFieldTarget(bf , c , a.Pos))
+                    return null;
+                target = bf;
+            }
+            else if (obj is BError)
+                return null;
+            else if (sym is PropertySymbol p)
             {
                 if (p.Setter is null)
                 {
@@ -594,6 +656,25 @@ sealed partial class Checker
         BVar v => new BVar { Symbol = v.Symbol , Type = v.Type , Pos = v.Pos },
         BProperty p => new BProperty { Symbol = p.Symbol , Type = p.Type , Pos = p.Pos },
         BIndex i => new BIndex { Target = i.Target , Index = i.Index , Type = i.Type , Pos = i.Pos },
+        BField f => new BField { Target = f.Target , Field = f.Field , Type = f.Type , Pos = f.Pos },
         _ => target
     };
+
+    // base = Parent args: 부모의 생성자를 같은 객체로 부름
+    BStmt? bindBaseCall(BaseStmt b , Ctx c)
+    {
+        var parent = c.Owner!.Base!;
+        ensureResolved(parent);
+        var ctor = parent.Ctor!;
+        var bound = bindArgs(ctor , b.Args , c , b.Pos , $"'{parent.Name}'의 생성자");
+        if (bound is null)
+            return null;
+        var inst = getInstance(ctor , new JType[] { parent.Type }.Concat(bound.Select(x => x.Type)).ToList() , c , b.Pos);
+        for (int i = 0 ; i < bound.Count ; i++)
+            if (ctor.DeclaredParams[i + 1] is null)
+                bound[i] = coerce(bound[i] , inst.ParamTypes[i + 1] , c , b.Args[i].Pos , $"'{parent.Name}'의 생성자의 {i + 1}번째 인자");
+        var args = new List<BExpr> { thisRead(c , b.Pos)! };
+        args.AddRange(bound);
+        return new BExprStmt { Expr = new BCall { Kind = CallKind.Script , Function = inst , Args = args , Receiver = true , Type = inst.ReturnType , Pos = b.Pos } };
+    }
 }

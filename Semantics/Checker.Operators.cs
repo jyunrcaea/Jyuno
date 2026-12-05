@@ -228,6 +228,17 @@ sealed partial class Checker
         }
         if (Unifier.IsObject(lu) || Unifier.IsObject(ru))
             return;
+        if (lu is UserType ua && ru is UserType ub)
+        {
+            // 구조체는 같은 타입끼리 필드를 비교, 클래스와 인터페이스는 같은 객체인지
+            var (sa, sb) = (ua.Symbol, ub.Symbol);
+            bool ok = sa.IsStruct || sb.IsStruct
+                ? sa == sb
+                : sa.IsA(sb) || sb.IsA(sa) || sa.IsInterface || sb.IsInterface;
+            if (!ok)
+                error(c , pos , $"'{lt.Show()}'와(과) '{rt.Show()}'는 비교할수 없습니다.");
+            return;
+        }
         if (lu is PrimType a && ru is PrimType b)
         {
             if (a == b)

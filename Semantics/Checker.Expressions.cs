@@ -35,6 +35,15 @@ sealed partial class Checker
                 }
                 return useSymbol(sym , e , c , n.Name);
             }
+            case ThisExpr:
+                return thisRead(c , e.Pos) ?? bad(e);
+            case BaseExpr:
+                error(c , e.Pos , "base는 'base.이름'처럼 부모의 멤버를 쓸 때만 씁니다.");
+                return bad(e);
+            case AsExpr a:
+                return bindAs(a , c);
+            case MemberExpr { Target: BaseExpr } bm:
+                return bindBaseMember(bm.Name , null , c , bm.Pos);
             case MemberExpr m:
             {
                 var sym = tryResolveSymbol(m , c);
@@ -43,6 +52,16 @@ sealed partial class Checker
                 if (resolveFailed)
                     return bad(e);
                 var target = bindExpr(m.Target , c);
+                // 클래스, 구조체, 인터페이스의 필드와 메서드
+                if (target is not BError && Unifier.UserOf(target.Type) is TypeSymbol ut)
+                {
+                    if (!m.NullConditional && target.Type.Find() is NullableType)
+                    {
+                        error(c , m.Pos , $"null일수 있는 값('{target.Type.Find().Show()}')의 멤버는 '?.{m.Name}'로 쓰거나 null을 먼저 확인하세요.");
+                        return bad(e);
+                    }
+                    return bindUserMember(target , ut , m.Name , m.NullConditional , c , m.Pos);
+                }
                 // 값의 멤버가 먼저, 없으면 멤버 호출 (x.F는 F x)
                 if (!m.NullConditional && memberType(target.Type.Find() , m.Name) is null && extension(target , m.Name) is LibraryFunctionSymbol ext)
                     return callLibrary(ext , withReceiver(target , Array.Empty<Expr>()) , c , m.Pos , expected);
@@ -89,7 +108,7 @@ sealed partial class Checker
             }
             case CastExpr cast:
             {
-                var target = resolveType(cast.Type , c.Unit);
+                var target = resolveType(cast.Type , c.Unit , c.Namespace);
                 var operand = bindExpr(cast.Operand , c);
                 return new BConvert { Operand = operand , Type = target , Explicit = true };
             }
@@ -225,6 +244,21 @@ sealed partial class Checker
                 if (c.Constexpr && !p.IsConstant)
                     error(c , e.Pos , $"constexpr 함수에서는 '{p.FullName}'을(를) 쓸수 없습니다.");
                 return new BProperty { Symbol = p , Type = p.Type , Pos = e.Pos };
+            case FieldSymbol fs:
+            {
+                var self = thisRead(c , e.Pos);
+                if (self is null)
+                    return bad(e);
+                var read = field(self , fs , false , e.Pos);
+                return read.Type.Find() is FuncType ? invokeDelegate(read , new List<Expr>() , c , e.Pos) : read;
+            }
+            case FunctionSymbol { Owner: not null } method:
+            {
+                var self = thisRead(c , e.Pos);
+                return self is null ? bad(e) : callMethod(self , method , Array.Empty<Expr>() , c , e.Pos);
+            }
+            case TypeSymbol t:
+                return bindNew(t , Array.Empty<Expr>() , c , e.Pos);
             case FunctionSymbol f:
                 return callScript(f , new List<Expr>() , c , e.Pos , null);
             case LibraryFunctionSymbol lf:
@@ -377,7 +411,9 @@ sealed partial class Checker
         // List<var> 같은 구조 안의 변수
         if (Unifier.Unify(s , t))
             return value;
-        string hint = Unifier.Explicit(s , t) ? $" ({t.Show()})x 처럼 형변환하세요." : "";
+        string hint = Unifier.UserOf(t) is TypeSymbol ut && (Unifier.UserOf(s) is { IsStruct: false } || Unifier.IsObject(Unifier.Underlying(s))) && !ut.IsStruct
+            ? $" 'x -> {ut.Name}'로 바꾸세요. (실패하면 null)"
+            : Unifier.Explicit(s , t) && Unifier.UserOf(t) is null ? $" ({t.Show()})x 처럼 형변환하세요." : "";
         error(c , pos , $"{what}: '{s.Show()}'을(를) '{t.Show()}'(으)로 바꿀수 없습니다.{hint}");
         return value;
     }
