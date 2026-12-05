@@ -205,6 +205,7 @@ const $ = (() => {
         }
         if (v instanceof JBox) return v.t.show(v.v);
         if (v instanceof ErrorValue) return v.Message;
+        if (v instanceof JObj) return v.show();
         if (Array.isArray(v)) {
             const f = v.$f;
             let s = '[';
@@ -223,6 +224,7 @@ const $ = (() => {
     /** object끼리의 == (.NET의 Equals: 값 타입은 같은 타입의 같은 값, 문자열은 내용, 그 외는 참조) */
     function objectEquals(a, b) {
         if (a === b) return true;
+        if (a instanceof JObj) return a.equals(b);
         if (a instanceof JBox) {
             if (b instanceof JBox) return a.t === b.t && a.t.eq(a.v, b.v);
             return loose(a.v, b);
@@ -233,6 +235,93 @@ const $ = (() => {
     }
     // 호스트가 준 object 값(타입 없는 숫자)과 비교
     const loose = (x, y) => (typeof y === 'number' || typeof y === 'bigint') && (typeof x === 'number' || typeof x === 'bigint') && x == y;
+
+    // ---------- 클래스, 구조체, 인터페이스 (.NET의 ScriptClass, ScriptObject) ----------
+    /** 타입 정보. kind: 0 클래스, 1 구조체, 2 인터페이스. defaults: 필드마다 처음 값을 만드는 함수, floats: float 필드 (보일 때) */
+    class JClass {
+        constructor(name, kind, base, fields, defaults, floats, interfaces) {
+            this.name = name;
+            this.kind = kind;
+            this.base = base;
+            this.fields = fields;
+            this.defaults = defaults;
+            this.floats = floats;
+            this.interfaces = new Set(interfaces);
+            this.table = [];
+            this.islots = new Map();
+        }
+        is(t) {
+            if (t.kind === 2) return this.interfaces.has(t);
+            for (let c = this; c !== null; c = c.base)
+                if (c === t) return true;
+            return false;
+        }
+        make() {
+            const n = this.defaults.length, f = new Array(n);
+            for (let i = 0; i < n; i++) f[i] = this.defaults[i]();
+            return new JObj(this, f);
+        }
+        /** 인터페이스 메서드 (인터페이스 안의 순서) */
+        im(itf, index) { return this.table[this.islots.get(itf)[index]]; }
+    }
+
+    let showing = null;
+    class JObj {
+        constructor(cls, f) { this.$c = cls; this.f = f; }
+        copy(cls, count) {
+            const f = new Array(count);
+            for (let i = 0; i < count; i++) {
+                const v = this.f[i];
+                f[i] = v instanceof JObj && v.$c.kind === 1 ? v.copy(v.$c, v.f.length) : v;
+            }
+            return new JObj(cls, f);
+        }
+        equals(o) {
+            if (this.$c.kind !== 1) return this === o;
+            if (!(o instanceof JObj) || o.$c !== this.$c) return false;
+            for (let i = 0; i < this.f.length; i++)
+                if (!fieldEquals(this.f[i], o.f[i])) return false;
+            return true;
+        }
+        show() {
+            if (showing === null) showing = new Set();
+            const seen = showing;
+            const cls = this.$c;
+            if (seen.has(this)) return cls.name + ' { ... }';
+            seen.add(this);
+            try {
+                let s = cls.name + ' {';
+                for (let i = 0; i < this.f.length; i++) {
+                    const v = this.f[i];
+                    s += (i === 0 ? ' ' : ', ') + cls.fields[i] + ' = ' + (cls.floats[i] && typeof v === 'number' ? showFloat(v) : show(v));
+                }
+                return s + (this.f.length === 0 ? '}' : ' }');
+            } finally {
+                seen.delete(this);
+            }
+        }
+        toString() { return this.show(); }
+    }
+    // 구조체의 필드 비교 (ScriptObject.FieldEquals): 실수는 ==, object 필드는 Equals
+    function fieldEquals(a, b) {
+        if (a === null || a === undefined) return b === null || b === undefined;
+        if (a instanceof JObj) return a.$c.kind === 1 ? a.equals(b) : a === b;
+        if (a instanceof JBox) return objectEquals(a, b);
+        return a === b;
+    }
+    const nn = (o) => { if (o === null || o === undefined) throw nullRef(); return o; };
+    const copy = (o) => o === null ? null : o.copy(o.$c, o.f.length);
+    const slice = (o, cls) => o === null ? null : o.copy(cls, cls.defaults.length);
+    /** a -> T: T(또는 그 자식)면 그 값 (구조체는 복사본), 아니면 null */
+    function as(o, cls) {
+        if (!(o instanceof JObj) || !o.$c.is(cls)) return null;
+        return cls.kind === 1 ? o.copy(cls, cls.defaults.length) : o;
+    }
+    /** 필드에 대입 (값을 계산한 뒤 null 확인, .NET과 같은 순서) */
+    function fset(o, i, v) {
+        if (o === null || o === undefined) throw nullRef();
+        o.f[i] = v;
+    }
 
     // ---------- 정수 연산 ----------
     const big = (x) => typeof x === 'bigint' ? x : BigInt(x);
@@ -487,6 +576,7 @@ const $ = (() => {
         char: { name: 'char', def: '\0', eq: (a, b) => a === b, cmp: (a, b) => a < b ? -1 : a > b ? 1 : 0, show },
         string: { name: 'string', def: null, eq: (a, b) => a === b, cmp: (a, b) => a === null ? (b === null ? 0 : -1) : b === null ? 1 : a < b ? -1 : a > b ? 1 : 0, show },
         ref: { name: 'object', def: null, eq: (a, b) => a === b, cmp: notComparable, show },
+        user: { name: 'object', def: null, eq: (a, b) => a === b || (a instanceof JObj && a.equals(b)), cmp: notComparable, show },
         obj: { name: 'object', def: null, eq: objectEquals, cmp: objectCmp, show },
     };
     // T?: null은 값보다 작음
@@ -796,6 +886,6 @@ const $ = (() => {
     return {
         c, L, T, show, showFloat, concat, concatStrings, objectEquals, i32, u32, i64, u64, cv, unwrap, unbox, unboxn, cast, toIndex,
         at, set, ch, floats, enter, slowTick, pushTtl, popTtl, isTtlOf, thrown, catchValue, box, boxn, plain, err, div0,
-        importUnit, host, run, nullRef,
+        importUnit, host, run, nullRef, JClass, nn, copy, slice, as, fset,
     };
 })();

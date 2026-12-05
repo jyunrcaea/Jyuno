@@ -32,6 +32,9 @@ sealed class CSharpGenerator
     readonly Dictionary<PropertySymbol , string> constants = new();
     readonly List<string> fields = new();
     readonly List<string> init = new();
+    // 클래스, 구조체, 인터페이스의 실행 정보 (필드 이름)와 객체를 만드는 메서드 (생성자 인스턴스마다)
+    readonly Dictionary<TypeSymbol , string> classes = new();
+    readonly Dictionary<FunctionInstance , string> constructors = new();
     readonly Code helpers = new();
     int counter;
 
@@ -75,6 +78,9 @@ sealed class CSharpGenerator
             globals.Add(g);
             names[g] = fresh("g") + "_" + Safe(g.Name);
         }
+
+        foreach (var t in program.Types)
+            classOf(t);
 
         var body = new Code();
         for (int i = 0 ; i < units.Count ; i++)
@@ -331,7 +337,8 @@ sealed class CSharpGenerator
                 c.Open();
                 c.Line($"{body.Ctx}.Tick();");
                 c.Open();
-                c.Line($"{type(f.Variable.Type.Find().Clr)} {newLocal(f.Variable)} = {source}[{i}];");
+                string item = f.CopyElement ? $"global::Jyuno.Execution.ScriptObject.CopyOf({source}[{i}])" : $"{source}[{i}]";
+                c.Line($"{type(f.Variable.Type.Find().Clr)} {newLocal(f.Variable)} = {item};");
                 block(c , f.Body , body);
                 c.Close();
                 c.Close();
@@ -460,9 +467,98 @@ sealed class CSharpGenerator
                 c.Close();
                 break;
             }
+            case BField fl:
+            {
+                string target = fresh("target"), value = fresh("value");
+                c.Open();
+                c.Line($"{objectType} {target} = {expr(fl.Target , body)};");
+                if (a.Compound)
+                    body.Subst[fl.Target] = target;
+                c.Line($"{type(fl.Clr)} {value} = {expr(a.Value , body)};");
+                body.Subst.Remove(fl.Target);
+                c.Line($"{objectType}.Set<{type(fl.Clr)}>({target}, {fl.Field.Index}, {value});");
+                c.Close();
+                break;
+            }
             default:
                 throw new InvalidOperationException("대입할수 없는 대상");
         }
+    }
+
+    const string objectType = "global::Jyuno.Execution.ScriptObject";
+    const string classType = "global::Jyuno.Execution.ScriptClass";
+
+    /// <summary>타입의 실행 정보를 담은 필드 (생성자에서 부모와 인터페이스 다음에 만듦)</summary>
+    string classOf(TypeSymbol t)
+    {
+        if (classes.TryGetValue(t , out var name))
+            return name;
+        string baseName = t.Base is null ? "null" : classOf(t.Base);
+        var itfs = t.AllInterfaces.OrderBy(i => i.Index).Select(classOf).ToList();
+        name = fresh("__c") + "_" + Safe(t.Name);
+        classes[t] = name;
+        fields.Add($"readonly {classType} {name};");
+        var defaults = t.Fields.Select(f => {
+            var ft = Unifier.Resolve(f.Type);
+            // 구조체 필드의 처음 값은 필드가 모두 처음 값인 구조체
+            if (ft is UserType { Symbol.IsStruct: true } st)
+                return $"() => {classOf(st.Symbol)}.New()";
+            return $"() => (object){defaultValue(ft.Clr)}";
+        });
+        int kind = t.IsStruct ? 1 : t.IsInterface ? 2 : 0;
+        init.Add($"{name} = new {classType}({literal(t.FullName , typeof(string))}, {kind}, {baseName}, "
+            + $"new string[] {{ {string.Join(", " , t.Fields.Select(f => literal(f.Name , typeof(string))))} }}, "
+            + $"new global::System.Func<object>[] {{ {string.Join(", " , defaults)} }}, "
+            + $"new {classType}[] {{ {string.Join(", " , itfs)} }});");
+        if (t.IsClass)
+        {
+            var table = new List<string>();
+            for (int slot = 0 ; slot < t.Slots.Count ; slot++)
+            {
+                var inst = program.Implementation(t , slot);
+                table.Add(functions.TryGetValue(inst , out var fn) ? $"new {type(inst.FuncType.Clr)}({fn})" : "null");
+            }
+            init.Add($"{name}.Table = new global::System.Delegate[] {{ {string.Join(", " , table)} }};");
+            foreach (var (itf, map) in t.InterfaceSlots.OrderBy(p => p.Key.Index))
+                init.Add($"{name}.InterfaceSlots[{classOf(itf)}] = new int[] {{ {string.Join(", " , map)} }};");
+        }
+        return name;
+    }
+
+    /// <summary>새 객체를 만들고 생성자를 부르는 메서드</summary>
+    string newObject(BNew n , Body body)
+    {
+        if (n.Ctor is null)
+            return $"{classOf(n.Class)}.New()";
+        if (!constructors.TryGetValue(n.Ctor , out var name))
+        {
+            name = fresh("__new") + "_" + Safe(n.Class.Name);
+            constructors[n.Ctor] = name;
+            var ps = n.Ctor.ParamTypes.Skip(1).Select((p , i) => $"{type(p.Clr)} a{i}").ToList();
+            var args = new List<string> { "o" };
+            args.AddRange(ps.Select((_ , i) => "a" + i));
+            helpers.Line();
+            helpers.Line($"{objectType} {name}({string.Join(", " , ps)})");
+            helpers.Open();
+            helpers.Line($"var o = {classOf(n.Class)}.New();");
+            helpers.Line($"{functions[n.Ctor]}({string.Join(", " , args)});");
+            helpers.Line("return o;");
+            helpers.Close();
+        }
+        return $"{name}({this.args(n.Args , body)})";
+    }
+
+    // 가상 함수와 인터페이스 메서드: 받는 객체 → null 확인 → 실제 타입의 메서드 → 인자 (델리게이트를 먼저 계산함)
+    string virtualCall(BCall c , Body body)
+    {
+        string self = fresh("self");
+        string receiver = expr(c.Args[0] , body);
+        string method = c.Kind == CallKind.Virtual
+            ? $"{objectType}.Virtual({receiver}, {c.Slot}, out var {self})"
+            : $"{objectType}.Interface({receiver}, {classOf(c.Interface!)}, {c.Slot}, out var {self})";
+        var rest = c.Args.Skip(1).ToList();
+        string list = rest.Count == 0 ? self : self + ", " + args(rest , body);
+        return $"(({type(c.Function!.FuncType.Clr)}){method})({list})";
     }
 
     string variable(VariableSymbol v)
@@ -527,6 +623,16 @@ sealed class CSharpGenerator
                 string t = type(list.Clr);
                 return items.Count == 0 ? $"new {t}(0)" : $"new {t}({items.Count}) {{ {string.Join(", " , items)} }}";
             }
+            case BNew n:
+                return newObject(n , body);
+            case BField fl:
+                return $"{objectType}.{(fl.NullConditional ? "GetOrDefault" : "Get")}<{type(fl.Clr)}>({expr(fl.Target , body)}, {fl.Field.Index})";
+            case BCopy cp:
+                return $"{objectType}.CopyOf({expr(cp.Operand , body)})";
+            case BSlice sl:
+                return $"{objectType}.SliceOf({expr(sl.Operand , body)}, {classOf(sl.Target)})";
+            case BAs a:
+                return $"{objectType}.As({expr(a.Operand , body)}, {classOf(a.Target)})";
             default:
                 throw new InvalidOperationException("알수 없는 식: " + e.GetType().Name);
         }
@@ -618,7 +724,15 @@ sealed class CSharpGenerator
         switch (c.Kind)
         {
             case CallKind.Script:
+                if (c.NullCheck)
+                {
+                    string first = $"{objectType}.NotNull({expr(c.Args[0] , body)})";
+                    return c.Args.Count == 1 ? $"{functions[c.Function!]}({first})" : $"{functions[c.Function!]}({first}, {args(c.Args.Skip(1) , body)})";
+                }
                 return $"{functions[c.Function!]}({args(c.Args , body)})";
+            case CallKind.Virtual:
+            case CallKind.Interface:
+                return virtualCall(c , body);
             case CallKind.Library:
             {
                 var o = c.Overload!;

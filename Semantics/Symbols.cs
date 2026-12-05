@@ -80,7 +80,88 @@ public sealed class FunctionSymbol : Symbol
     public JType? DeclaredReturn;
     public bool Generic;
     public readonly List<FunctionInstance> Instances = new();
+    public string FullName => Owner is not null ? Owner.FullName + "." + Name
+        : Namespace.Parent is null ? Name : Namespace.FullName + "." + Name;
+
+    /// <summary>메서드나 생성자가 속한 타입 (첫 매개변수가 this)</summary>
+    public TypeSymbol? Owner;
+    /// <summary>생성자 (본문이 클래스 본문)</summary>
+    public bool IsCtor;
+    /// <summary>인터페이스의 메서드 (본문 없음)</summary>
+    public bool Abstract;
+    /// <summary>클래스 메서드의 가상 함수 자리 (없으면 -1), 인터페이스 메서드는 인터페이스 안의 순서</summary>
+    public int Slot = -1;
+    /// <summary>다시 정의한 부모의 메서드</summary>
+    public FunctionSymbol? Overrides;
+    /// <summary>매개변수 타입을 아직 정하지 않음 (import한 타입을 쓸수 있도록 처음 쓸 때 정함)</summary>
+    public bool SignaturePending;
+}
+
+/// <summary>스크립트가 선언한 클래스, 구조체, 인터페이스</summary>
+public sealed class TypeSymbol : Symbol
+{
+    public TypeDecl Decl = null!;
+    public TypeDeclKind Kind;
+    public NamespaceSymbol Namespace = null!;
+    public UnitInfo Unit = null!;
+    public UserType Type = null!;
+    /// <summary>부모 클래스나 구조체 (base =)</summary>
+    public TypeSymbol? Base;
+    public BaseStmt? BaseDecl;
+    /// <summary>직접 구현하는 인터페이스 (인터페이스는 부모 인터페이스)</summary>
+    public readonly List<TypeSymbol> Interfaces = new();
+    /// <summary>구현하는 모든 인터페이스 (부모 클래스와 부모 인터페이스 것 포함)</summary>
+    public readonly HashSet<TypeSymbol> AllInterfaces = new();
+    /// <summary>필드 (부모 것이 앞)</summary>
+    public readonly List<FieldSymbol> Fields = new();
+    public readonly Dictionary<string , FieldSymbol> FieldMap = new();
+    /// <summary>이름으로 찾는 메서드 (부모 것 포함, 다시 정의했으면 자식 것)</summary>
+    public readonly Dictionary<string , FunctionSymbol> Methods = new();
+    public readonly List<FunctionSymbol> OwnMethods = new();
+    /// <summary>클래스: 가상 함수 자리마다 이 클래스가 쓰는 메서드. 인터페이스: 부모 것을 포함한 모든 메서드</summary>
+    public readonly List<FunctionSymbol> Slots = new();
+    /// <summary>클래스: 구현하는 인터페이스의 메서드 순서 → 이 클래스의 가상 함수 자리</summary>
+    public readonly Dictionary<TypeSymbol , int[]> InterfaceSlots = new();
+    public FunctionSymbol? Ctor;
+    public bool Resolving, Resolved;
+    /// <summary>부모와 멤버를 정함 (검사기가 넣음, 처음 필요할 때 부름)</summary>
+    public Action<TypeSymbol>? Resolve;
+    /// <summary>실행 엔진이 쓰는 타입 정보 (Interpret, JIT)</summary>
+    public Execution.ScriptClass? Runtime;
+    public int Index;
     public string FullName => Namespace.Parent is null ? Name : Namespace.FullName + "." + Name;
+    public bool IsStruct => Kind == TypeDeclKind.Struct;
+    public bool IsClass => Kind == TypeDeclKind.Class;
+    public bool IsInterface => Kind == TypeDeclKind.Interface;
+
+    /// <summary>이 타입이 <paramref name="other"/>이거나 그 자식(구현)인지</summary>
+    public bool IsA(TypeSymbol other)
+    {
+        if (other == this)
+            return true;
+        if (!Resolved)
+            Resolve?.Invoke(this);
+        if (other.IsInterface)
+            return AllInterfaces.Contains(other);
+        for (var b = Base ; b is not null ; b = b.Base)
+            if (b == other)
+                return true;
+        return false;
+    }
+
+    public override string ToString() => FullName;
+}
+
+/// <summary>클래스와 구조체의 필드</summary>
+public sealed class FieldSymbol : Symbol
+{
+    public JType Type = null!;
+    /// <summary>객체의 필드 배열에서의 자리 (부모 필드가 앞)</summary>
+    public int Index;
+    public TypeSymbol Owner = null!;
+    public SourcePos Pos;
+    /// <summary>필드를 만든 문장 (타입을 적은 선언이면 그 위치)</summary>
+    public Stmt? Decl;
 }
 
 /// <summary>함수를 인자 타입마다 따로 만든 것 (타입을 모두 적은 함수는 하나)</summary>

@@ -1076,11 +1076,14 @@ sealed class ForList<T> : SNode
     readonly Node<List<T>> source;
     readonly int slot;
     readonly SNode body;
-    public ForList(Node source , int slot , SNode body)
+    /// <summary>원소가 구조체면 변수에 복사본을 넣음</summary>
+    readonly bool copy;
+    public ForList(Node source , int slot , SNode body , bool copy)
     {
         this.source = (Node<List<T>>)source;
         this.slot = slot;
         this.body = body;
+        this.copy = copy;
     }
     public override Flow Exec(Frame f)
     {
@@ -1089,7 +1092,10 @@ sealed class ForList<T> : SNode
         for (int i = 0 ; i < list.Count ; i++)
         {
             ctx.Tick();
-            f.Slots[slot] = new Cell<T> { Value = list[i] };
+            var item = list[i];
+            if (copy)
+                item = (T)(object)ScriptObject.CopyOf((ScriptObject)(object)item);
+            f.Slots[slot] = new Cell<T> { Value = item };
             var r = body.Exec(f);
             if (r == Flow.Break)
                 break;
@@ -1105,11 +1111,14 @@ sealed class ForArray<T> : SNode
     readonly Node<T[]> source;
     readonly int slot;
     readonly SNode body;
-    public ForArray(Node source , int slot , SNode body)
+    /// <summary>원소가 구조체면 변수에 복사본을 넣음</summary>
+    readonly bool copy;
+    public ForArray(Node source , int slot , SNode body , bool copy)
     {
         this.source = (Node<T[]>)source;
         this.slot = slot;
         this.body = body;
+        this.copy = copy;
     }
     public override Flow Exec(Frame f)
     {
@@ -1118,7 +1127,10 @@ sealed class ForArray<T> : SNode
         for (int i = 0 ; i < array.Length ; i++)
         {
             ctx.Tick();
-            f.Slots[slot] = new Cell<T> { Value = array[i] };
+            var item = array[i];
+            if (copy)
+                item = (T)(object)ScriptObject.CopyOf((ScriptObject)(object)item);
+            f.Slots[slot] = new Cell<T> { Value = item };
             var r = body.Exec(f);
             if (r == Flow.Break)
                 break;

@@ -1,0 +1,260 @@
+using System.Collections;
+using System.Text;
+
+namespace Jyuno.Execution;
+
+/// <summary>
+/// 스크립트가 선언한 클래스, 구조체, 인터페이스의 실행 정보 (이름, 필드, 가상 함수 표).
+/// AOT로 만든 C# 코드가 직접 만들어 쓰므로 public입니다.
+/// </summary>
+public sealed class ScriptClass
+{
+    /// <param name="kind">0: 클래스, 1: 구조체, 2: 인터페이스</param>
+    /// <param name="defaults">필드마다 처음 값을 만드는 함수 (부모 필드 포함)</param>
+    /// <param name="interfaces">구현하는 모든 인터페이스 (부모 것 포함)</param>
+    public ScriptClass(string name , int kind , ScriptClass? baseClass , string[] fieldNames , Func<object?>[] defaults , ScriptClass[] interfaces)
+    {
+        Name = name;
+        IsStruct = kind == 1;
+        IsInterface = kind == 2;
+        Base = baseClass;
+        FieldNames = fieldNames;
+        Defaults = defaults;
+        Interfaces = interfaces;
+    }
+
+    public string Name { get; }
+    public bool IsStruct { get; }
+    public bool IsInterface { get; }
+    public ScriptClass? Base { get; }
+    public string[] FieldNames { get; }
+    internal readonly Func<object?>[] Defaults;
+    internal readonly ScriptClass[] Interfaces;
+
+    /// <summary>가상 함수 자리마다 이 클래스의 메서드 (델리게이트, 첫 매개변수가 this)</summary>
+    [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
+    public Delegate?[] Table = Array.Empty<Delegate?>();
+    /// <summary>구현한 인터페이스의 메서드 순서 → 가상 함수 자리</summary>
+    [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
+    public Dictionary<ScriptClass , int[]> InterfaceSlots = new();
+    /// <summary>비어 있는 자리를 채움 (Interpret, JIT가 처음 부를 때 컴파일)</summary>
+    internal Func<int , Delegate>? Resolver;
+    /// <summary>검사기의 타입 (Interpret 엔진이 씀)</summary>
+    internal object? Symbol;
+
+    /// <summary>이 타입이 <paramref name="target"/>이거나 그 자식(구현)인지</summary>
+    public bool Is(ScriptClass target)
+    {
+        if (target.IsInterface)
+            return Array.IndexOf(Interfaces , target) >= 0;
+        for (var c = this ; c is not null ; c = c.Base)
+            if (c == target)
+                return true;
+        return false;
+    }
+
+    /// <summary>새 객체 (필드는 처음 값)</summary>
+    public ScriptObject New()
+    {
+        var fields = new object?[Defaults.Length];
+        for (int i = 0 ; i < fields.Length ; i++)
+            fields[i] = Defaults[i]();
+        return new ScriptObject(this , fields);
+    }
+
+    /// <summary>가상 함수 자리의 메서드</summary>
+    public Delegate Method(int slot)
+    {
+        var table = Table;
+        return table[slot] ?? (table[slot] = Resolver!(slot));
+    }
+
+    /// <summary>인터페이스 메서드 (인터페이스 안의 순서)</summary>
+    public Delegate InterfaceMethod(ScriptClass itf , int index) => Method(InterfaceSlots[itf][index]);
+
+    public override string ToString() => Name;
+}
+
+/// <summary>
+/// 스크립트의 클래스나 구조체 값. 필드는 선언한 순서대로 (부모 것이 앞) 들어 있습니다.
+/// 클래스는 참조로 비교하고, 구조체는 필드를 비교합니다. 호스트(C#)에 넘어간 구조체 값은 스크립트의 값과 따로 복사된 값입니다.
+/// </summary>
+public sealed class ScriptObject
+{
+    internal ScriptObject(ScriptClass type , object?[] fields)
+    {
+        Class = type;
+        Fields = fields;
+    }
+
+    /// <summary>타입 정보</summary>
+    public ScriptClass Class { get; }
+    /// <summary>필드 값 (부모 필드가 앞). AOT로 만든 코드가 직접 씀</summary>
+    [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
+    public readonly object?[] Fields;
+
+    /// <summary>타입 이름</summary>
+    public string TypeName => Class.Name;
+    /// <summary>필드 이름 (선언한 순서, 부모 필드가 앞)</summary>
+    public IReadOnlyList<string> FieldNames => Class.FieldNames;
+    /// <summary>구조체 값인지</summary>
+    public bool IsStruct => Class.IsStruct;
+
+    /// <summary>필드 값 (없으면 <see cref="KeyNotFoundException"/>)</summary>
+    public object? this[string field]
+    {
+        get
+        {
+            int i = Array.IndexOf(Class.FieldNames , field);
+            if (i < 0)
+                throw new KeyNotFoundException($"'{Class.Name}'에는 필드 '{field}'이(가) 없습니다.");
+            return Fields[i];
+        }
+    }
+
+    public bool TryGetField(string field , out object? value)
+    {
+        int i = Array.IndexOf(Class.FieldNames , field);
+        value = i < 0 ? null : Fields[i];
+        return i >= 0;
+    }
+
+    // ---------- 필드 (실행 엔진과 AOT 코드가 부름) ----------
+
+    /// <summary>받는 객체가 null이면 null 오류</summary>
+    [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
+    public static ScriptObject NotNull(ScriptObject? value) => value ?? throw new NullReferenceException();
+
+    /// <summary>가상 함수: 받는 객체가 null이면 null 오류, 아니면 실제 타입의 메서드 (AOT 코드가 부름)</summary>
+    [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
+    public static Delegate Virtual(ScriptObject? value , int slot , out ScriptObject self)
+    {
+        self = value ?? throw new NullReferenceException();
+        return self.Class.Method(slot);
+    }
+
+    /// <summary>인터페이스 메서드: 받는 객체가 null이면 null 오류, 아니면 실제 타입의 메서드 (AOT 코드가 부름)</summary>
+    [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
+    public static Delegate Interface(ScriptObject? value , ScriptClass itf , int index , out ScriptObject self)
+    {
+        self = value ?? throw new NullReferenceException();
+        return self.Class.InterfaceMethod(itf , index);
+    }
+
+    [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
+    public static T Get<T>(ScriptObject value , int index) => (T)value.Fields[index]!;
+
+    /// <summary><c>x?.F</c>: x가 null이면 처음 값 (null)</summary>
+    [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
+    public static T GetOrDefault<T>(ScriptObject? value , int index) => value is null ? default! : (T)value.Fields[index]!;
+
+    [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
+    public static void Set<T>(ScriptObject value , int index , T field) => value.Fields[index] = field;
+
+    // ---------- 구조체의 값 동작 (실행 엔진이 부름) ----------
+
+    /// <summary>구조체 값의 복사본 (필드의 구조체도 복사, 리스트와 클래스 값은 같은 것을 가리킴). null이면 null</summary>
+    [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
+    public static ScriptObject? CopyOf(ScriptObject? value) => value is null ? null : value.copy(value.Class , value.Fields.Length);
+
+    /// <summary>자식 구조체 값을 부모 구조체로 (부모 필드만 복사한 새 값)</summary>
+    [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
+    public static ScriptObject? SliceOf(ScriptObject? value , ScriptClass target) =>
+        value is null ? null : value.copy(target , target.Defaults.Length);
+
+    ScriptObject copy(ScriptClass type , int count)
+    {
+        var fields = new object?[count];
+        for (int i = 0 ; i < count ; i++)
+        {
+            var v = Fields[i];
+            fields[i] = v is ScriptObject { Class.IsStruct: true } s ? s.copy(s.Class , s.Fields.Length) : v;
+        }
+        return new ScriptObject(type , fields);
+    }
+
+    /// <summary><c>a -&gt; T</c>: 값이 T(또는 그 자식)면 그 값 (구조체는 복사본), 아니면 null</summary>
+    [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
+    public static ScriptObject? As(object? value , ScriptClass target)
+    {
+        if (value is not ScriptObject o || !o.Class.Is(target))
+            return null;
+        if (!target.IsStruct)
+            return o;
+        return o.copy(target , target.Defaults.Length);
+    }
+
+    // ---------- 비교와 문자열 ----------
+
+    /// <summary>구조체는 같은 타입이고 필드가 모두 같으면 같음 (실수의 NaN은 자신과도 다름), 클래스는 같은 객체일 때만</summary>
+    public override bool Equals(object? obj)
+    {
+        if (!Class.IsStruct)
+            return ReferenceEquals(this , obj);
+        if (obj is not ScriptObject other || other.Class != Class)
+            return false;
+        for (int i = 0 ; i < Fields.Length ; i++)
+            if (!FieldEquals(Fields[i] , other.Fields[i]))
+                return false;
+        return true;
+    }
+
+    static bool FieldEquals(object? a , object? b) => a switch {
+        null => b is null,
+        double x => b is double y && x == y,
+        float x => b is float y && x == y,
+        string x => b is string y && string.Equals(x , y , StringComparison.Ordinal),
+        ScriptObject { Class.IsStruct: true } x => x.Equals(b),
+        _ => a.GetType().IsValueType ? a.Equals(b) : ReferenceEquals(a , b)
+    };
+
+    public override int GetHashCode()
+    {
+        if (!Class.IsStruct)
+            return System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(this);
+        int h = Class.GetHashCode();
+        foreach (var v in Fields)
+        {
+            int fh = v switch {
+                null => 0,
+                ScriptObject { Class.IsStruct: true } s => s.GetHashCode(),
+                string s => StringComparer.Ordinal.GetHashCode(s),
+                _ => v.GetType().IsValueType ? v.GetHashCode() : System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(v)
+            };
+            h = unchecked(h * 31 + fh);
+        }
+        return h;
+    }
+
+    [ThreadStatic] static HashSet<ScriptObject>? showing;
+
+    /// <summary><c>Cat { Sound = meow, Lives = 9 }</c> (자기 자신을 다시 만나면 <c>Cat { ... }</c>)</summary>
+    public override string ToString()
+    {
+        var seen = showing ??= new HashSet<ScriptObject>(ReferenceComparer.Instance);
+        if (!seen.Add(this))
+            return Class.Name + " { ... }";
+        try
+        {
+            var sb = new StringBuilder(Class.Name);
+            sb.Append(" {");
+            for (int i = 0 ; i < Fields.Length ; i++)
+            {
+                sb.Append(i == 0 ? " " : ", ");
+                sb.Append(Class.FieldNames[i]).Append(" = ").Append(Values.Show(Fields[i]));
+            }
+            return sb.Append(Fields.Length == 0 ? "}" : " }").ToString();
+        }
+        finally
+        {
+            seen.Remove(this);
+        }
+    }
+
+    sealed class ReferenceComparer : IEqualityComparer<ScriptObject>
+    {
+        public static readonly ReferenceComparer Instance = new();
+        public bool Equals(ScriptObject? x , ScriptObject? y) => ReferenceEquals(x , y);
+        public int GetHashCode(ScriptObject obj) => System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(obj);
+    }
+}

@@ -27,6 +27,8 @@ sealed class JavaScriptGenerator
     readonly Dictionary<string , string> hosts = new();
     readonly Dictionary<string , string> typeDescriptors = new();
     readonly List<string> prelude = new();
+    // 클래스, 구조체, 인터페이스의 타입 정보 (이름)
+    readonly Dictionary<TypeSymbol , string> classes = new();
     int counter;
 
     JavaScriptGenerator(ScriptProgram program , UnitInfo main , JavaScriptOptions options)
@@ -76,6 +78,9 @@ sealed class JavaScriptGenerator
             globals.Add(g);
             names[g] = fresh("g") + "_" + Safe(g.Name);
         }
+
+        foreach (var t in program.Types)
+            classOf(t);
 
         var body = new Code();
         body.Indent = 2;
@@ -358,7 +363,7 @@ sealed class JavaScriptGenerator
                 c.Line($"const {source} = {expr(f.Source , body)};");
                 open(c , $"for (let {i} = 0; {i} < {source}.length; {i}++)");
                 c.Line(tick);
-                c.Line($"let {newLocal(f.Variable)} = {source}[{i}];");
+                c.Line($"let {newLocal(f.Variable)} = {(f.CopyElement ? $"$.copy({source}[{i}])" : $"{source}[{i}]")};");
                 nested(c , f.Body , body);
                 close(c);
                 close(c);
@@ -471,9 +476,55 @@ sealed class JavaScriptGenerator
                 close(c);
                 break;
             }
+            case BField fl:
+            {
+                string target = fresh("$t");
+                open(c , "");
+                c.Line($"const {target} = {expr(fl.Target , body)};");
+                if (a.Compound)
+                    body.Subst[fl.Target] = target;
+                string value = expr(a.Value , body);
+                body.Subst.Remove(fl.Target);
+                c.Line($"$.fset({target}, {fl.Field.Index}, {value});");
+                close(c);
+                break;
+            }
             default:
                 throw new InvalidOperationException("대입할수 없는 대상");
         }
+    }
+
+    /// <summary>타입 정보를 담은 상수 (부모와 인터페이스 다음에 만듦, 메서드 표는 함수 선언이라 앞에서 써도 됨)</summary>
+    string classOf(TypeSymbol t)
+    {
+        if (classes.TryGetValue(t , out var name))
+            return name;
+        string baseName = t.Base is null ? "null" : classOf(t.Base);
+        var itfs = t.AllInterfaces.OrderBy(i => i.Index).Select(classOf).ToList();
+        name = fresh("$C") + "_" + Safe(t.Name);
+        classes[t] = name;
+        var defaults = new List<string>();
+        var floats = new List<string>();
+        foreach (var f in t.Fields)
+        {
+            var ft = Unifier.Resolve(f.Type);
+            // 구조체 필드의 처음 값은 필드가 모두 처음 값인 구조체
+            defaults.Add(ft is UserType { Symbol.IsStruct: true } st ? $"() => {classOf(st.Symbol)}.make()" : $"() => {defaultValue(ft.Clr)}");
+            floats.Add((Nullable.GetUnderlyingType(ft.Clr) ?? ft.Clr) == typeof(float) ? "1" : "0");
+        }
+        int kind = t.IsStruct ? 1 : t.IsInterface ? 2 : 0;
+        prelude.Add($"const {name} = new $.JClass({quote(t.FullName)}, {kind}, {baseName}, "
+            + $"[{string.Join(", " , t.Fields.Select(f => quote(f.Name)))}], [{string.Join(", " , defaults)}], [{string.Join(", " , floats)}], [{string.Join(", " , itfs)}]);");
+        if (t.IsClass)
+        {
+            var table = new List<string>();
+            for (int slot = 0 ; slot < t.Slots.Count ; slot++)
+                table.Add(functions.TryGetValue(program.Implementation(t , slot) , out var fn) ? fn : "null");
+            prelude.Add($"{name}.table = [{string.Join(", " , table)}];");
+            foreach (var (itf, map) in t.InterfaceSlots.OrderBy(p => p.Key.Index))
+                prelude.Add($"{name}.islots.set({classOf(itf)}, [{string.Join(", " , map)}]);");
+        }
+        return name;
     }
 
     string variable(VariableSymbol v) =>
@@ -554,6 +605,8 @@ sealed class JavaScriptGenerator
             }
             return name;
         }
+        if (t == typeof(ScriptObject))
+            return "$.T.user";
         return "$.T." + kind(t) switch {
             K.I8 => "i8", K.U8 => "u8", K.I16 => "i16", K.U16 => "u16", K.I32 => "i32", K.U32 => "u32",
             K.I64 => "i64", K.U64 => "u64", K.F32 => "f32", K.F64 => "f64", K.Char => "char", K.Bool => "bool",
@@ -607,6 +660,27 @@ sealed class JavaScriptGenerator
                 string items = "[" + string.Join(", " , list.Items.Select(i => expr(i , body))) + "]";
                 return elementIsFloat(list.Clr) ? $"$.floats({items})" : items;
             }
+            case BNew n:
+            {
+                string create = $"{classOf(n.Class)}.make()";
+                if (n.Ctor is null)
+                    return create;
+                // 객체를 만든 뒤 생성자의 인자를 계산 (Interpret, JIT와 같은 순서)
+                string o = fresh("$o");
+                var list = new List<string> { o };
+                list.AddRange(n.Args.Select(a => expr(a , body)));
+                return $"(({o}) => ({functions[n.Ctor]}({string.Join(", " , list)}), {o}))({create})";
+            }
+            case BField fl:
+                return fl.NullConditional
+                    ? $"(({expr(fl.Target , body)})?.f[{fl.Field.Index}] ?? null)"
+                    : $"({expr(fl.Target , body)}).f[{fl.Field.Index}]";
+            case BCopy cp:
+                return $"$.copy({expr(cp.Operand , body)})";
+            case BSlice sl:
+                return $"$.slice({expr(sl.Operand , body)}, {classOf(sl.Target)})";
+            case BAs a:
+                return $"$.as({expr(a.Operand , body)}, {classOf(a.Target)})";
             default:
                 throw new InvalidOperationException("알수 없는 식: " + e.GetType().Name);
         }
@@ -882,7 +956,17 @@ sealed class JavaScriptGenerator
         switch (c.Kind)
         {
             case CallKind.Script:
-                return $"{functions[c.Function!]}({string.Join(", " , c.Args.Select(a => expr(a , body)))})";
+                return $"{functions[c.Function!]}({string.Join(", " , c.Args.Select((a , i) => i == 0 && c.NullCheck ? $"$.nn({expr(a , body)})" : expr(a , body)))})";
+            case CallKind.Virtual:
+            case CallKind.Interface:
+            {
+                // 받는 객체 → null 확인 → 실제 타입의 메서드 → 인자
+                string o = fresh("$o");
+                var list = new List<string> { o };
+                list.AddRange(c.Args.Skip(1).Select(a => expr(a , body)));
+                string method = c.Kind == CallKind.Virtual ? $"{o}.$c.table[{c.Slot}]" : $"{o}.$c.im({classOf(c.Interface!)}, {c.Slot})";
+                return $"(({o}) => {method}({string.Join(", " , list)}))($.nn({expr(c.Args[0] , body)}))";
+            }
             case CallKind.Library:
             {
                 var o = c.Overload!;

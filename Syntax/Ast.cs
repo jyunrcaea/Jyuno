@@ -110,6 +110,19 @@ public sealed class CastExpr : Expr
     public required Expr Operand { get; init; }
 }
 
+/// <summary>형변환 <c>a -&gt; Cat</c> (클래스, 구조체, 인터페이스)</summary>
+public sealed class AsExpr : Expr
+{
+    public required Expr Operand { get; init; }
+    public required TypeSyntax Type { get; init; }
+}
+
+/// <summary><c>this</c>: 메서드와 생성자의 자기 객체</summary>
+public sealed class ThisExpr : Expr { }
+
+/// <summary><c>base</c>: 부모 타입의 멤버 (<c>base.Sound</c>, <c>base.Play</c>)</summary>
+public sealed class BaseExpr : Expr { }
+
 /// <summary>리스트 상수 <c>[1, 2, 3]</c> (제안)</summary>
 public sealed class ListExpr : Expr
 {
@@ -163,6 +176,47 @@ public sealed class FuncDecl : Stmt
     public required string Name { get; init; }
     public required IReadOnlyList<Param> Params { get; init; }
     public required BlockStmt Body { get; init; }
+}
+
+public enum TypeDeclKind { Class, Struct, Interface }
+
+/// <summary>
+/// <c>class Name { 매개변수 => 본문 }</c>, <c>struct</c>, <c>interface</c>.
+/// 클래스와 구조체의 본문은 생성자이고, 본문의 함수 선언은 메서드입니다.
+/// </summary>
+public sealed class TypeDecl : Stmt
+{
+    public required TypeDeclKind Kind { get; init; }
+    public required string Name { get; init; }
+    /// <summary>생성자의 매개변수</summary>
+    public IReadOnlyList<Param> Params { get; init; } = Array.Empty<Param>();
+    /// <summary>생성자 본문 (메서드 선언, <c>base =</c>, <c>this IA IB</c> 포함). 인터페이스는 빈 블록</summary>
+    public required BlockStmt Body { get; init; }
+    /// <summary>인터페이스의 메서드</summary>
+    public IReadOnlyList<MethodSig> Signatures { get; init; } = Array.Empty<MethodSig>();
+    /// <summary>인터페이스의 <c>this IA IB</c> (부모 인터페이스)</summary>
+    public IReadOnlyList<ImplementsStmt> Bases { get; init; } = Array.Empty<ImplementsStmt>();
+}
+
+/// <summary>인터페이스의 메서드 선언 (본문 없음)</summary>
+public sealed class MethodSig : Node
+{
+    public required TypeSyntax ReturnType { get; init; }
+    public required string Name { get; init; }
+    public required IReadOnlyList<Param> Params { get; init; }
+}
+
+/// <summary><c>base = Animal "meow"</c>: 부모 타입과 그 생성자의 인자</summary>
+public sealed class BaseStmt : Stmt
+{
+    public required Expr Type { get; init; }
+    public required IReadOnlyList<Expr> Args { get; init; }
+}
+
+/// <summary><c>this IPlayable IShow</c>: 구현하는 인터페이스 (인터페이스 안에서는 부모 인터페이스)</summary>
+public sealed class ImplementsStmt : Stmt
+{
+    public required IReadOnlyList<IReadOnlyList<string>> Names { get; init; }
 }
 
 public sealed class NamespaceDecl : Stmt

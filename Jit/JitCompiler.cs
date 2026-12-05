@@ -352,7 +352,7 @@ sealed class JitCompiler : Backend
         var loop = E.Loop(E.Block(
             E.IfThen(E.GreaterThanOrEqual(i , count) , E.Break(brk)) ,
             tick(body) ,
-            E.Block(new[] { variable } , E.Assign(variable , element) , inner) ,
+            E.Block(new[] { variable } , E.Assign(variable , f.CopyElement ? E.Call(copyOf , element) : element) , inner) ,
             E.Label(cont) ,
             E.Assign(i , E.Add(i , E.Constant(1)))) , brk);
         return E.Block(new[] { source , i } , E.Assign(source , expr(f.Source , body)) , E.Assign(i , E.Constant(0)) , loop);
@@ -416,9 +416,64 @@ sealed class JitCompiler : Backend
                     : E.Assign(E.Property(target , "Item" , index) , value);
                 return E.Block(typeof(void) , vars , setTarget , setIndex , setValue , store);
             }
+            case BField fl:
+            {
+                var target = E.Variable(typeof(ScriptObject) , "target");
+                var value = E.Variable(fl.Clr , "value");
+                var setTarget = E.Assign(target , expr(fl.Target , body));
+                if (a.Compound)
+                    body.Subst[fl.Target] = target;
+                var setValue = E.Assign(value , expr(a.Value , body));
+                body.Subst.Remove(fl.Target);
+                var store = E.Call(fieldSet.MakeGenericMethod(fl.Clr) , target , E.Constant(fl.Field.Index) , value);
+                return E.Block(typeof(void) , new[] { target , value } , setTarget , setValue , store);
+            }
             default:
                 throw new InvalidOperationException("대입할수 없는 대상");
         }
+    }
+
+    static readonly MethodInfo fieldGet = typeof(ScriptObject).GetMethod(nameof(ScriptObject.Get))!;
+    static readonly MethodInfo fieldGetOrDefault = typeof(ScriptObject).GetMethod(nameof(ScriptObject.GetOrDefault))!;
+    static readonly MethodInfo fieldSet = typeof(ScriptObject).GetMethod(nameof(ScriptObject.Set))!;
+    static readonly MethodInfo copyOf = typeof(ScriptObject).GetMethod(nameof(ScriptObject.CopyOf))!;
+    static readonly MethodInfo sliceOf = typeof(ScriptObject).GetMethod(nameof(ScriptObject.SliceOf))!;
+    static readonly MethodInfo asClass = typeof(ScriptObject).GetMethod(nameof(ScriptObject.As))!;
+    static readonly MethodInfo notNull = typeof(ScriptObject).GetMethod(nameof(ScriptObject.NotNull))!;
+    static readonly MethodInfo newMethod = typeof(ScriptClass).GetMethod(nameof(ScriptClass.New))!;
+    static readonly MethodInfo virtualMethod = typeof(ScriptClass).GetMethod(nameof(ScriptClass.Method))!;
+    static readonly MethodInfo interfaceMethod = typeof(ScriptClass).GetMethod(nameof(ScriptClass.InterfaceMethod))!;
+
+    E classOf(TypeSymbol t) => E.Constant(program.RuntimeClass(t));
+
+    // 새 객체: 만들고 생성자를 부름
+    E newObject(BNew n , Body body)
+    {
+        var create = E.Call(classOf(n.Class) , newMethod);
+        if (n.Ctor is null)
+            return create;
+        var o = E.Variable(typeof(ScriptObject) , "o");
+        var args = new List<E> { o };
+        args.AddRange(n.Args.Select(a => expr(a , body)));
+        return E.Block(typeof(ScriptObject) , new[] { o } ,
+            E.Assign(o , create) ,
+            E.Invoke(functionValue(n.Ctor) , args) ,
+            o);
+    }
+
+    // 가상 함수와 인터페이스 메서드: 받는 객체 → null 확인 → 실제 타입의 메서드 → 인자
+    E virtualCall(BCall c , Body body)
+    {
+        var o = E.Variable(typeof(ScriptObject) , "o");
+        var type = c.Function!.FuncType.Clr;
+        E method = c.Kind == CallKind.Virtual
+            ? E.Call(E.Property(o , nameof(ScriptObject.Class)) , virtualMethod , E.Constant(c.Slot))
+            : E.Call(E.Property(o , nameof(ScriptObject.Class)) , interfaceMethod , classOf(c.Interface!) , E.Constant(c.Slot));
+        var args = new List<E> { o };
+        args.AddRange(c.Args.Skip(1).Select(a => expr(a , body)));
+        return E.Block(c.Clr == typeof(void) ? typeof(void) : c.Clr , new[] { o } ,
+            E.Assign(o , E.Call(notNull , expr(c.Args[0] , body))) ,
+            E.Invoke(E.Convert(method , type) , args));
     }
 
     E variable(VariableSymbol v , Body body)
@@ -508,6 +563,16 @@ sealed class JitCompiler : Backend
                     return E.New(ctor , E.Constant(0));
                 return E.ListInit(E.New(ctor , E.Constant(items.Count)) , items);
             }
+            case BNew n:
+                return newObject(n , body);
+            case BField fl:
+                return E.Call((fl.NullConditional ? fieldGetOrDefault : fieldGet).MakeGenericMethod(fl.Clr) , expr(fl.Target , body) , E.Constant(fl.Field.Index));
+            case BCopy cp:
+                return E.Call(copyOf , expr(cp.Operand , body));
+            case BSlice sl:
+                return E.Call(sliceOf , expr(sl.Operand , body) , classOf(sl.Target));
+            case BAs a:
+                return E.Call(asClass , expr(a.Operand , body) , classOf(a.Target));
             default:
                 throw new InvalidOperationException("알수 없는 식: " + e.GetType().Name);
         }
@@ -591,7 +656,10 @@ sealed class JitCompiler : Backend
         switch (c.Kind)
         {
             case CallKind.Script:
-                return E.Invoke(functionValue(c.Function!) , c.Args.Select(a => expr(a , body)));
+                return E.Invoke(functionValue(c.Function!) , c.Args.Select((a , i) => i == 0 && c.NullCheck ? E.Call(notNull , expr(a , body)) : expr(a , body)));
+            case CallKind.Virtual:
+            case CallKind.Interface:
+                return virtualCall(c , body);
             case CallKind.Library:
             {
                 var o = c.Overload!;

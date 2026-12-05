@@ -14,6 +14,7 @@ public sealed class Lexer
         "if", "else", "while", "repeat", "for", "in", "break", "continue", "return", "throw",
         "try", "catch", "finally", "ttl", "yield", "lock", "using", "import", "namespace", "const", "constexpr",
         "auto", "void", "true", "false", "null",
+        "class", "struct", "interface", "base", "this",
         "sbyte", "byte", "short", "ushort", "int", "uint", "long", "ulong",
         "float", "double", "decimal", "char", "bool", "string", "object",
     };
@@ -157,7 +158,7 @@ public sealed class Lexer
 
     // 줄이 이 토큰으로 끝나면 다음 줄에 이어짐
     static bool continues(TokenKind kind) => kind switch {
-        TokenKind.Comma or TokenKind.Dot or TokenKind.QuestionDot or TokenKind.ColonColon or TokenKind.Arrow
+        TokenKind.Comma or TokenKind.Dot or TokenKind.QuestionDot or TokenKind.ColonColon or TokenKind.Arrow or TokenKind.ThinArrow
         or TokenKind.Plus or TokenKind.Minus or TokenKind.Star or TokenKind.Slash or TokenKind.Percent
         or TokenKind.Amp or TokenKind.Pipe or TokenKind.Caret or TokenKind.Tilde or TokenKind.Bang
         or TokenKind.Less or TokenKind.Greater or TokenKind.LessEqual or TokenKind.GreaterEqual
@@ -369,6 +370,7 @@ public sealed class Lexer
             '+' when n == '=' => (TokenKind.PlusAssign, 2),
             '+' => (TokenKind.Plus, 1),
             '-' when n == '=' => (TokenKind.MinusAssign, 2),
+            '-' when n == '>' => (TokenKind.ThinArrow, 2),
             '-' => (TokenKind.Minus, 1),
             '*' when n == '=' => (TokenKind.StarAssign, 2),
             '*' => (TokenKind.Star, 1),

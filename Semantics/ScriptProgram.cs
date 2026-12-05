@@ -32,6 +32,8 @@ sealed class ScriptProgram
     public readonly List<FunctionInstance> PendingInstances = new();
     public readonly List<FunctionInstance> Instances = new();
     public readonly List<FunctionSymbol> Functions = new();
+    /// <summary>스크립트가 선언한 클래스, 구조체, 인터페이스</summary>
+    public readonly List<TypeSymbol> Types = new();
     public readonly List<VariableSymbol> Globals = new();
     public readonly List<VariableSymbol> Consts = new();
     /// <summary>타입을 모르는 채로 이름만 써서 읽은 변수 (나중에 함수 타입이 되면 오류)</summary>
@@ -161,13 +163,14 @@ sealed class ScriptProgram
     sealed class Snapshot
     {
         readonly ScriptProgram p;
-        readonly int instances, functions, globals, consts, plainReads, errors;
+        readonly int instances, functions, globals, consts, plainReads, errors, types;
         readonly NamespaceSymbol root;
         public Snapshot(ScriptProgram p)
         {
             this.p = p;
             instances = p.Instances.Count;
             functions = p.Functions.Count;
+            types = p.Types.Count;
             globals = p.Globals.Count;
             consts = p.Consts.Count;
             plainReads = p.PlainReads.Count;
@@ -180,6 +183,7 @@ sealed class ScriptProgram
                 f.Instances.RemoveAll(i => i.Index >= instances);
             p.Instances.RemoveRange(instances , p.Instances.Count - instances);
             p.Functions.RemoveRange(functions , p.Functions.Count - functions);
+            p.Types.RemoveRange(types , p.Types.Count - types);
             p.Globals.RemoveRange(globals , p.Globals.Count - globals);
             p.Consts.RemoveRange(consts , p.Consts.Count - consts);
             p.PlainReads.RemoveRange(plainReads , p.PlainReads.Count - plainReads);
@@ -188,6 +192,49 @@ sealed class ScriptProgram
             p.Errors.RemoveRange(errors , p.Errors.Count - errors);
             root.RestoreInto(p.Root);
         }
+    }
+
+    // ---------- 클래스와 구조체의 실행 정보 ----------
+
+    /// <summary>타입의 실행 정보 (Interpret, JIT). 필드 타입이 정해진 뒤에 부름</summary>
+    public Execution.ScriptClass RuntimeClass(TypeSymbol t)
+    {
+        lock (CompileLock)
+        {
+            if (t.Runtime is not null)
+                return t.Runtime;
+            var baseClass = t.Base is null ? null : RuntimeClass(t.Base);
+            var interfaces = t.AllInterfaces.OrderBy(i => i.Index).Select(RuntimeClass).ToArray();
+            var defaults = t.Fields.Select(f => {
+                var ft = Unifier.Resolve(f.Type);
+                if (ft is UserType { Symbol.IsStruct: true } st)
+                {
+                    // 구조체 필드의 처음 값은 필드가 모두 처음 값인 구조체 (생성자는 부르지 않음)
+                    var sc = RuntimeClass(st.Symbol);
+                    return (Func<object?>)sc.New;
+                }
+                return Execution.DefaultFactory.For(ft.Clr);
+            }).ToArray();
+            var rc = new Execution.ScriptClass(t.FullName , t.IsStruct ? 1 : t.IsInterface ? 2 : 0 , baseClass ,
+                t.Fields.Select(f => f.Name).ToArray() , defaults , interfaces) { Symbol = t };
+            if (t.IsClass)
+            {
+                rc.Table = new Delegate?[t.Slots.Count];
+                rc.Resolver = slot => Backend.GetDelegate(Implementation(t , slot));
+                foreach (var (itf, map) in t.InterfaceSlots)
+                    rc.InterfaceSlots[RuntimeClass(itf)] = map;
+            }
+            t.Runtime = rc;
+            return rc;
+        }
+    }
+
+    /// <summary>클래스의 가상 함수 자리에 들어가는 메서드 인스턴스</summary>
+    public FunctionInstance Implementation(TypeSymbol t , int slot)
+    {
+        var inst = t.Slots[slot].Instances[0];
+        EnsureFinalized(inst);
+        return inst;
     }
 
     // ---------- import ----------

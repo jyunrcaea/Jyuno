@@ -85,6 +85,16 @@ public static class Values
     public static int Index(uint value) => value > int.MaxValue ? throw new IndexOutOfRangeException() : (int)value;
 }
 
+/// <summary>필드의 처음 값을 만드는 함수 (타입마다)</summary>
+static class DefaultFactory
+{
+    public static Func<object?> For(Type t) =>
+        (Func<object?>)typeof(DefaultFactory).GetMethod(nameof(make) , System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!
+            .MakeGenericMethod(t).Invoke(null , null)!;
+
+    static Func<object?> make<T>() => () => Values.Default<T>();
+}
+
 /// <summary>스크립트 함수로 만든 델리게이트의 대상</summary>
 public interface IScriptFunction
 {

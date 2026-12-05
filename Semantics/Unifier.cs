@@ -115,6 +115,8 @@ static class Unifier
                 return true;
             case ClrType ca when b is ClrType cb:
                 return ca.Type == cb.Type;
+            case UserType ua when b is UserType ub:
+                return ua.Symbol == ub.Symbol;
         }
         return false;
     }
@@ -241,8 +243,17 @@ static class Unifier
                 return Implicit(nf.Inner , nt.Inner) && (IsValueType(nf.Inner) == IsValueType(nt.Inner));
             return Implicit(from , nt.Inner);
         }
+        // 자식 클래스 → 부모 클래스, 클래스 → 구현한 인터페이스, 자식 구조체 → 부모 구조체 (잘라낸 복사)
+        if (from is UserType uf && to is UserType ut)
+            return uf.Symbol.IsA(ut.Symbol);
         return false;
     }
+
+    /// <summary>스크립트가 선언한 타입 (null 가능 타입이면 안쪽)</summary>
+    public static TypeSymbol? UserOf(JType t) => Underlying(t) is UserType u ? u.Symbol : null;
+
+    /// <summary>구조체 타입 (null 가능 타입이면 안쪽)</summary>
+    public static TypeSymbol? StructOf(JType t) => UserOf(t) is { IsStruct: true } s ? s : null;
 
     public static bool Explicit(JType from , JType to)
     {
@@ -276,6 +287,7 @@ static class Unifier
                 && x.Params.Zip(y.Params , SameType).All(s => s) && SameType(x.Return , y.Return),
             (ErrorType, ErrorType) => true,
             (ClrType x, ClrType y) => x.Type == y.Type,
+            (UserType x, UserType y) => x.Symbol == y.Symbol,
             _ => false
         };
     }

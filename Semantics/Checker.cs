@@ -44,6 +44,10 @@ sealed partial class Checker
         public Dictionary<VariableSymbol , JType>? Narrowed;
         /// <summary>REPL: 값만 있는 문장 허용</summary>
         public bool Interactive;
+        /// <summary>메서드나 생성자를 검사 중: 그 타입 (필드와 메서드를 이름으로 찾음)</summary>
+        public TypeSymbol? Owner;
+        /// <summary>생성자 (클래스 본문)를 검사 중</summary>
+        public bool InCtor;
 
         public Ctx Copy() => (Ctx)MemberwiseClone();
     }
@@ -70,6 +74,7 @@ sealed partial class Checker
                 unit.Root[name] = sym;
             unit.Usings.AddRange(prev.Usings);
         }
+        declareTypes(unit , unit.Syntax.Statements , program.Root , topLevel: true);
         declare(unit , unit.Syntax.Statements , program.Root , topLevel: true);
         collectGlobals(unit , unit.Syntax.Statements , c);
         bindNamespaceConsts(unit , unit.Syntax.Statements , program.Root);
@@ -77,8 +82,11 @@ sealed partial class Checker
         unit.Block = new BBlock { Line = 1 };
         bindStatements(unit.Syntax.Statements , unit.Block , c , topLevel: true);
         // 타입을 모두 적은 함수는 부르지 않아도 검사 (auto 함수는 부르는 곳의 타입으로 검사)
+        foreach (var t in program.Types.Where(t => t.Unit == unit).ToList())
+            ensureResolved(t);
         foreach (var f in program.Functions.Where(f => f.Unit == unit && !f.Generic && f.Instances.Count == 0).ToList())
             getInstance(f , Array.Empty<JType>() , c , f.Decl.Pos);
+        finishTypes(unit);
         resolveUsings(unit);
         foreach (var (name, pos) in unit.PendingUsings)
             error(unit , pos , $"네임스페이스 '{string.Join("." , name)}'이(가) 없습니다.");
@@ -107,6 +115,8 @@ sealed partial class Checker
                 case FuncDecl f:
                     declareFunction(unit , f , ns , topLevel);
                     break;
+                case TypeDecl:
+                    break; // declareTypes에서 등록함
                 case NamespaceDecl n:
                 {
                     var inner = ns;
@@ -152,7 +162,7 @@ sealed partial class Checker
                         var d = (VarDeclStmt)stmt;
                         ns.Members[d.Name] = new VariableSymbol {
                             Name = d.Name , Scope = VarScope.Global , Const = true , Pos = d.Pos , Unit = unit ,
-                            Type = d.Type is null ? new TypeVar() : resolveType(d.Type , unit)
+                            Type = d.Type is null ? new TypeVar() : resolveType(d.Type , unit , ns)
                         };
                     }
                     break;
@@ -236,20 +246,40 @@ sealed partial class Checker
             error(unit , f.Pos , $"매개변수는 {DelegateTypes.MaxParams}개까지입니다.");
             return;
         }
-        var sym = new FunctionSymbol {
-            Name = f.Name , Decl = f , Namespace = ns , Unit = unit , Constexpr = f.Constexpr ,
-            DeclaredParams = f.Params.Select(p => p.Type is null ? null : resolveType(p.Type , unit)).ToArray() ,
-            DeclaredReturn = f.ReturnType is null ? null : resolveType(f.ReturnType , unit),
-        };
+        var sym = new FunctionSymbol { Name = f.Name , Decl = f , Namespace = ns , Unit = unit , Constexpr = f.Constexpr };
+        // 타입 이름이 아직 없으면 (import로 받을 타입) 처음 쓸 때 정함
+        bool known = f.Params.All(p => p.Type is null || tryResolveType(p.Type , unit , ns) is not null)
+            && (f.ReturnType is null || tryResolveType(f.ReturnType , unit , ns) is not null);
+        if (known)
+            resolveSignature(sym);
+        else
+        {
+            sym.SignaturePending = true;
+            sym.DeclaredParams = new JType?[f.Params.Count];
+        }
         var seen = new HashSet<string>();
         foreach (var p in f.Params)
             if (!seen.Add(p.Name))
                 error(unit , p.Pos , $"매개변수 '{p.Name}'이(가) 두번 있습니다.");
-        sym.Generic = sym.DeclaredReturn is null || sym.DeclaredParams.Any(p => p is null);
+        sym.Generic = f.ReturnType is null || f.Params.Any(p => p.Type is null);
         members[f.Name] = sym;
         if (topLevel)
             unit.Exports[f.Name] = sym;
         program.Functions.Add(sym);
+    }
+
+    void resolveSignature(FunctionSymbol f)
+    {
+        f.SignaturePending = false;
+        f.DeclaredParams = f.Decl.Params.Select(p => p.Type is null ? null : resolveType(p.Type , f.Unit , f.Namespace)).ToArray();
+        f.DeclaredReturn = f.Decl.ReturnType is null ? null : resolveType(f.Decl.ReturnType , f.Unit , f.Namespace);
+    }
+
+    /// <summary>매개변수 타입을 아직 정하지 않은 함수면 지금 정함</summary>
+    void ensureSignature(FunctionSymbol f)
+    {
+        if (f.SignaturePending)
+            resolveSignature(f);
     }
 
     // 최상위 코드가 대입하는 이름은 전역 변수 (함수가 선언 위치와 관계없이 쓸수 있도록 미리 만듦)
@@ -260,7 +290,7 @@ sealed partial class Checker
             switch (stmt)
             {
                 case VarDeclStmt d:
-                    addGlobal(unit , d.Name , d.Pos , d.Type is null ? null : resolveType(d.Type , unit) , d.Const , declaration: true);
+                    addGlobal(unit , d.Name , d.Pos , d.Type is null ? null : tryResolveType(d.Type , unit , program.Root) , d.Const , declaration: true);
                     break;
                 case AssignStmt { Target: NameExpr { Global: false } n , Op: null }:
                     if (lookup(n.Name , c , false , n.Pos , quiet: true) is null)
@@ -324,8 +354,25 @@ sealed partial class Checker
     }
 
     // ---------- 타입 표기 ----------
-    JType resolveType(TypeSyntax t , UnitInfo unit)
+
+    /// <summary>타입 표기 (없는 타입 이름이 있으면 오류 없이 null)</summary>
+    JType? tryResolveType(TypeSyntax t , UnitInfo unit , NamespaceSymbol ns)
     {
+        if (!knownTypeNames(t , unit , ns))
+            return null;
+        return resolveType(t , unit , ns);
+    }
+
+    bool knownTypeNames(TypeSyntax t , UnitInfo unit , NamespaceSymbol ns)
+    {
+        if (PrimType.FromName(t.Name) is null && t.Name is not ("List" or "Func" or "Action" or "Error") && findType(t.Name.Split('.') , unit , ns) is null)
+            return false;
+        return t.Args.All(a => knownTypeNames(a , unit , ns));
+    }
+
+    JType resolveType(TypeSyntax t , UnitInfo unit , NamespaceSymbol? ns = null)
+    {
+        ns ??= program.Root;
         JType result;
         if (PrimType.FromName(t.Name) is PrimType p)
         {
@@ -338,18 +385,23 @@ sealed partial class Checker
             switch (t.Name)
             {
                 case "List" when t.Args.Count == 1:
-                    result = new ListType(resolveType(t.Args[0] , unit));
+                    result = new ListType(resolveType(t.Args[0] , unit , ns));
                     break;
                 case "Func" when t.Args.Count >= 1:
-                    result = new FuncType(t.Args.Take(t.Args.Count - 1).Select(a => resolveType(a , unit)).ToList() , resolveType(t.Args[^1] , unit));
+                    result = new FuncType(t.Args.Take(t.Args.Count - 1).Select(a => resolveType(a , unit , ns)).ToList() , resolveType(t.Args[^1] , unit , ns));
                     break;
                 case "Action":
-                    result = new FuncType(t.Args.Select(a => resolveType(a , unit)).ToList() , PrimType.Void);
+                    result = new FuncType(t.Args.Select(a => resolveType(a , unit , ns)).ToList() , PrimType.Void);
                     break;
                 case "Error":
                     result = ErrorType.Instance;
                     break;
                 default:
+                    if (t.Args.Count == 0 && findType(t.Name.Split('.') , unit , ns) is TypeSymbol user)
+                    {
+                        result = user.Type;
+                        break;
+                    }
                     error(unit , t.Pos , $"알수 없는 타입 '{t}'입니다.");
                     result = PrimType.Object;
                     break;
@@ -374,6 +426,7 @@ sealed partial class Checker
     /// <summary>인자 타입에 맞는 함수 인스턴스 (없으면 만들고 검사)</summary>
     FunctionInstance getInstance(FunctionSymbol f , IReadOnlyList<JType> argTypes , Ctx caller , SourcePos pos)
     {
+        ensureSignature(f);
         if (!f.Generic)
         {
             if (f.Instances.Count == 0)
@@ -403,6 +456,7 @@ sealed partial class Checker
     /// <summary>호스트가 정한 함수 타입으로 인스턴스를 만듦</summary>
     public FunctionInstance? Instantiate(FunctionSymbol f , FuncType type)
     {
+        ensureSignature(f);
         if (type.Params.Count != f.DeclaredParams.Length)
             return null;
         var body = new BodyInfo { Unit = f.Unit , Return = PrimType.Object , Name = "(host)" };
@@ -438,10 +492,22 @@ sealed partial class Checker
         inst.Body = body;
         var scope = new Scope(null , body);
         var c = new Ctx { Body = body , Scope = scope , BodyScope = scope , Namespace = f.Namespace , Unit = f.Unit , Constexpr = f.Constexpr };
+        int first = 0;
+        if (f.Owner is TypeSymbol owner)
+        {
+            // 메서드와 생성자: 첫 매개변수가 this
+            c.Owner = owner;
+            c.InCtor = f.IsCtor;
+            var self = new VariableSymbol { Name = "this" , Scope = VarScope.Param , Type = inst.ParamTypes[0] , Owner = body , Pos = f.Decl.Pos , Unit = f.Unit };
+            scope.Vars["this"] = self;
+            body.Locals.Add(self);
+            inst.Params.Add(self);
+            first = 1;
+        }
         for (int i = 0 ; i < f.Decl.Params.Count ; i++)
         {
             var p = f.Decl.Params[i];
-            var v = new VariableSymbol { Name = p.Name , Scope = VarScope.Param , Type = inst.ParamTypes[i] , Owner = body , Pos = p.Pos , Unit = f.Unit };
+            var v = new VariableSymbol { Name = p.Name , Scope = VarScope.Param , Type = inst.ParamTypes[i + first] , Owner = body , Pos = p.Pos , Unit = f.Unit };
             scope.Vars[p.Name] = v;
             body.Locals.Add(v);
             inst.Params.Add(v);
@@ -449,7 +515,7 @@ sealed partial class Checker
         var block = new BBlock { Line = f.Decl.Pos.Line };
         bindStatements(f.Decl.Body.Statements , block , c , topLevel: false);
         inst.Block = block;
-        finishReturns(c , f.Decl.Body , f.DeclaredReturn is null , f.Decl.Pos , $"함수 '{f.Name}'");
+        finishReturns(c , f.Decl.Body , f.DeclaredReturn is null , f.Decl.Pos , f.IsCtor ? $"'{f.Name}'의 생성자" : f.Owner is not null ? $"메서드 '{f.FullName}'" : $"함수 '{f.Name}'");
         if (f.Constexpr)
         {
             var ret = inst.ReturnType.Find();
@@ -560,6 +626,15 @@ sealed partial class Checker
                         capture(v , c.Body , s.Body);
                     return v;
                 }
+            }
+            // 메서드와 생성자 안: 자기 타입의 필드와 메서드 (부모 것 포함)
+            if (c.Owner is TypeSymbol owner)
+            {
+                ensureResolved(owner);
+                if (owner.FieldMap.TryGetValue(name , out var field))
+                    return field;
+                if (owner.Methods.TryGetValue(name , out var method))
+                    return method;
             }
             for (var ns = c.Namespace ; ns is not null && ns != program.Root ; ns = ns.Parent)
                 if (ns.Members.TryGetValue(name , out var m))

@@ -10,6 +10,8 @@ sealed partial class Checker
 
     BExpr bindCall(CallExpr call , Ctx c , JType? expected)
     {
+        if (call.Callee is MemberExpr { Target: BaseExpr } bm)
+            return bindBaseMember(bm.Name , call.Args , c , bm.Pos);
         Symbol? sym = call.Callee is NameExpr or MemberExpr ? tryResolveSymbol(call.Callee , c) : null;
         if (resolveFailed)
         {
@@ -20,6 +22,30 @@ sealed partial class Checker
         }
         switch (sym)
         {
+            case FunctionSymbol { Owner: not null } method:
+            {
+                var self = thisRead(c , call.Pos);
+                if (self is null)
+                {
+                    foreach (var a in call.Args)
+                        bindExpr(a , c);
+                    return bad(call);
+                }
+                return callMethod(self , method , call.Args , c , call.Pos);
+            }
+            case TypeSymbol t:
+                return bindNew(t , call.Args , c , call.Pos);
+            case FieldSymbol fs:
+            {
+                var self = thisRead(c , call.Pos);
+                if (self is null)
+                {
+                    foreach (var a in call.Args)
+                        bindExpr(a , c);
+                    return bad(call);
+                }
+                return invokeDelegate(field(self , fs , false , call.Callee.Pos) , call.Args , c , call.Pos);
+            }
             case FunctionSymbol f:
                 return callScript(f , call.Args , c , call.Pos , expected);
             case LibraryFunctionSymbol lf:
@@ -36,6 +62,14 @@ sealed partial class Checker
             {
                 // 멤버 호출: x.F a b는 값의 타입에 묶인 네임스페이스의 F x a b
                 var target = bindExpr(m.Target , c);
+                if (target is BError)
+                {
+                    foreach (var a in call.Args)
+                        bindExpr(a , c);
+                    return target;
+                }
+                if (Unifier.UserOf(target.Type) is TypeSymbol ut)
+                    return callUserMember(target , ut , m , call.Args , c , call.Pos);
                 if (extension(target , m.Name) is LibraryFunctionSymbol ext)
                     return callLibrary(ext , withReceiver(target , call.Args) , c , call.Pos , expected);
                 var callee = bindMember(target , m.Name , false , c , m.Pos);
@@ -47,6 +81,27 @@ sealed partial class Checker
                 return invokeDelegate(callee , call.Args , c , call.Pos);
             }
         }
+    }
+
+    // x.M a b: 클래스, 구조체, 인터페이스의 메서드 (필드에 담긴 함수 값도)
+    BExpr callUserMember(BExpr target , TypeSymbol t , MemberExpr m , IReadOnlyList<Expr> args , Ctx c , SourcePos pos)
+    {
+        ensureResolved(t);
+        if (target.Type.Find() is NullableType)
+        {
+            error(c , m.Pos , $"null일수 있는 값('{target.Type.Find().Show()}')의 메서드는 부를수 없습니다. null을 먼저 확인하세요.");
+            foreach (var a in args)
+                bindExpr(a , c);
+            return bad(m);
+        }
+        if (t.Methods.TryGetValue(m.Name , out var method))
+            return callMethod(target , method , args , c , pos);
+        if (t.FieldMap.TryGetValue(m.Name , out var fs))
+            return invokeDelegate(field(target , fs , false , m.Pos) , args , c , pos);
+        error(c , m.Pos , $"'{t.FullName}'에는 '{m.Name}'이(가) 없습니다.");
+        foreach (var a in args)
+            bindExpr(a , c);
+        return bad(m);
     }
 
     // ---------- 멤버 호출 (x.F) ----------
@@ -143,6 +198,7 @@ sealed partial class Checker
     // ---------- 스크립트 함수 ----------
     BExpr callScript(FunctionSymbol f , IReadOnlyList<Expr> args , Ctx c , SourcePos pos , JType? expected)
     {
+        ensureSignature(f);
         if (c.Constexpr && !f.Constexpr)
             error(c , pos , $"constexpr 함수에서는 constexpr이 아닌 함수 '{f.Name}'을(를) 부를수 없습니다.");
         int n = f.DeclaredParams.Length;
@@ -435,8 +491,20 @@ sealed partial class Checker
         var eft = expected?.Find() as FuncType;
         switch (sym)
         {
+            case FunctionSymbol { Owner: not null } method:
+                error(c , fr.Pos , $"메서드 '{method.Name}'은(는) 함수 값으로 쓸수 없습니다. 람다 {{ ... => {method.Name} ... }}를 쓰세요.");
+                return bad(fr);
+            case TypeSymbol t:
+                error(c , fr.Pos , $"'{t.FullName}'은(는) 타입이라서 함수 값으로 쓸수 없습니다. 람다를 쓰세요.");
+                return bad(fr);
+            case FieldSymbol fs:
+            {
+                var self = thisRead(c , fr.Pos);
+                return self is null ? bad(fr) : field(self , fs , false , fr.Pos);
+            }
             case FunctionSymbol f:
             {
+                ensureSignature(f);
                 if (c.Constexpr)
                     error(c , fr.Pos , "constexpr 함수에서는 함수 값을 쓸수 없습니다.");
                 int n = f.DeclaredParams.Length;
@@ -539,6 +607,7 @@ sealed partial class Checker
         lc.InFinally = false;
         lc.HasValueReturn = false;
         lc.CatchVariable = null;
+        lc.InCtor = false;
         var node = new BLambda { Body = body , Return = ret , Pos = l.Pos };
         var types = new List<JType>();
         for (int i = 0 ; i < l.Params.Count ; i++)
@@ -547,7 +616,7 @@ sealed partial class Checker
             JType t;
             if (p.Type is not null)
             {
-                t = resolveType(p.Type , c.Unit);
+                t = resolveType(p.Type , c.Unit , c.Namespace);
                 if (eft is not null && !Unifier.Unify(t , eft.Params[i]))
                     error(c , p.Pos , $"람다의 매개변수 '{p.Name}'의 타입이 넘기는 자리의 타입 '{eft.Params[i].Find().Show()}'와(과) 맞지 않습니다.");
             }

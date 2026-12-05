@@ -68,7 +68,11 @@ public sealed class BConvert : BExpr
     public ConvKind Kind;
 }
 
-public enum CallKind { Script, Library, Delegate }
+/// <summary>
+/// Script: 스크립트 함수 (메서드면 첫 인자가 this), Library: .NET 함수, Delegate: 함수 값,
+/// Virtual: 클래스의 가상 함수 (첫 인자가 받는 객체, <see cref="BCall.Slot"/>), Interface: 인터페이스 메서드 (<see cref="BCall.Interface"/>의 Slot번째)
+/// </summary>
+public enum CallKind { Script, Library, Delegate, Virtual, Interface }
 
 public sealed class BCall : BExpr
 {
@@ -84,6 +88,53 @@ public sealed class BCall : BExpr
     public List<BExpr> Args = new();
     /// <summary>constexpr 함수를 상수 인자로 부름 (마무리 뒤 미리 계산)</summary>
     public bool FoldRequired;
+    /// <summary>Virtual: 가상 함수 자리, Interface: 인터페이스 안의 메서드 순서</summary>
+    public int Slot;
+    /// <summary>Interface: 부르는 인터페이스</summary>
+    public TypeSymbol? Interface;
+    /// <summary>첫 인자가 받는 객체 (메서드와 생성자): 구조체여도 복사하거나 잘라내지 않음</summary>
+    public bool Receiver;
+    /// <summary>Script 호출의 받는 객체가 null인지 인자보다 먼저 확인 (클래스 값, this 빼고)</summary>
+    public bool NullCheck;
+}
+
+/// <summary>객체 만들기: 새 객체에 생성자를 부름 (<c>Cat "meow"</c>)</summary>
+public sealed class BNew : BExpr
+{
+    public TypeSymbol Class = null!;
+    /// <summary>null이면 생성자를 부르지 않음 (구조체의 처음 값)</summary>
+    public FunctionInstance? Ctor;
+    /// <summary>생성자의 인자 (this 빼고)</summary>
+    public List<BExpr> Args = new();
+}
+
+/// <summary>필드 읽기 (대입의 대상도 됨)</summary>
+public sealed class BField : BExpr
+{
+    public BExpr Target = null!;
+    public FieldSymbol Field = null!;
+    /// <summary><c>?.</c> (대상이 null이면 null)</summary>
+    public bool NullConditional;
+}
+
+/// <summary>구조체 값의 복사본 (변수, 필드, 인자, 리스트에 넣을 때)</summary>
+public sealed class BCopy : BExpr
+{
+    public BExpr Operand = null!;
+}
+
+/// <summary>자식 구조체 값을 부모 구조체로 (부모 필드만 복사한 새 값)</summary>
+public sealed class BSlice : BExpr
+{
+    public BExpr Operand = null!;
+    public TypeSymbol Target = null!;
+}
+
+/// <summary><c>a -&gt; Cat</c>: 실행할 때 타입을 확인 (아니면 null)</summary>
+public sealed class BAs : BExpr
+{
+    public BExpr Operand = null!;
+    public TypeSymbol Target = null!;
 }
 
 /// <summary>함수 값 <c>:F</c></summary>
@@ -180,6 +231,8 @@ public sealed class BFor : BStmt
     public BExpr Source = null!;
     public ForKind Kind;
     public BBlock Body = null!;
+    /// <summary>원소가 구조체: 변수에 복사본을 넣음</summary>
+    public bool CopyElement;
 }
 
 public sealed class BBreak : BStmt { }

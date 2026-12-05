@@ -33,6 +33,8 @@ Console.WriteLine total
 Calls are `F a b` (no parentheses or commas), a function value is `:F`, and a lambda is `{ x => x * 2 }`.
 Library functions can be called as members: `s.Trim`, `xs.Add 4`. Scripts can start threads with `Jyuno.Thread { }`
 (opt-in through `JyunoLibrary.Thread`), and `yield { }` / `lock { }` mark where a thread may be paused or stopped and what runs under a lock.
+Scripts can declare classes, structs and interfaces: the body is the constructor (`class Animal { sound => ... }`), `base = Animal "meow"` inherits,
+class methods are virtual, structs are copied like C# structs, and `a -> Cat` casts (null on failure).
 See the [language document](https://github.com/jyunrcaea/Jyuno/blob/next/Language/README.md) (in Korean).
 
 ## Usage
