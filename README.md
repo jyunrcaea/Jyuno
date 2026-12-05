@@ -22,6 +22,7 @@ Jyuno 스크립트는 프로그램이 넣어준 함수만 쓸수 있으므로, �
 - 실행 방식 두 가지 (Interpret, JIT). 결과는 같고, JIT가 더 빠릅니다.
 - 멤버 호출 `s.Trim`, `xs.Add 4`와 스레드 `Jyuno.Thread { }`, `yield { }`, `lock { }` (프리뷰)
 - AOT(Native C#)와 Native JS: 스크립트를 C# 코드나 JavaScript 파일 하나로 바꿈 (프리뷰)
+- 클래스, 구조체, 인터페이스: 상속 `base = Animal "meow"`, 가상 함수, 형변환 `a -> Cat`, `this` (프리뷰)
 
 언어 문법은 [Language/README.md](Language/README.md)를 보세요.
 
