@@ -261,8 +261,8 @@ sealed class Interpreter : Backend
                 var clr = f.Source.Clr;
                 return f.Kind switch {
                     ForKind.String => new ForString(source , slot , inner),
-                    ForKind.Array => makeS(typeof(ForArray<>) , new[] { clr.GetElementType()! } , source , slot , inner),
-                    _ => makeS(typeof(ForList<>) , new[] { clr.GetGenericArguments()[0] } , source , slot , inner)
+                    ForKind.Array => makeS(typeof(ForArray<>) , new[] { clr.GetElementType()! } , source , slot , inner , f.CopyElement),
+                    _ => makeS(typeof(ForList<>) , new[] { clr.GetGenericArguments()[0] } , source , slot , inner , f.CopyElement)
                 };
             }
             case BBreak:
@@ -339,6 +339,22 @@ sealed class Interpreter : Backend
                 setTarget.Line = setIndex.Line = store.Line = a.Line;
                 return new Block(new[] { setTarget , setIndex , store });
             }
+            case BField fl:
+            {
+                var target = expr(fl.Target , body);
+                if (!a.Compound)
+                    return makeS(typeof(AssignField<>) , new[] { fl.Clr } , target , fl.Field.Index , expr(a.Value , body));
+                // 복합 대입: 객체를 한번만 계산
+                int ts = body.Temp();
+                var setTarget = makeS(typeof(SetTemp<>) , new[] { typeof(ScriptObject) } , ts , target);
+                var readTarget = make(typeof(Local<>) , new[] { typeof(ScriptObject) } , ts);
+                body.Subst[fl.Target] = readTarget;
+                var value = expr(a.Value , body);
+                body.Subst.Remove(fl.Target);
+                var store = makeS(typeof(AssignField<>) , new[] { fl.Clr } , readTarget , fl.Field.Index , value);
+                setTarget.Line = store.Line = a.Line;
+                return new Block(new[] { setTarget , store });
+            }
             default:
                 throw new InvalidOperationException("대입할수 없는 대상");
         }
@@ -410,6 +426,26 @@ sealed class Interpreter : Backend
             }
             case BList list:
                 return make(typeof(ListLiteral<>) , new[] { list.Element.Find().Clr } , (object)list.Items.Select(i => expr(i , body)).ToArray());
+            case BNew n:
+            {
+                var cls = new ClassRef(program , n.Class);
+                if (n.Ctor is null)
+                    return new NewObject(cls , -1 , null);
+                int slot = body.Temp();
+                var args = new ArgInit[n.Args.Count + 1];
+                args[0] = new ArgInit<ScriptObject>(new Local<ScriptObject>(slot));
+                for (int i = 0 ; i < n.Args.Count ; i++)
+                    args[i + 1] = argInit(n.Args[i] , body);
+                return new NewObject(cls , slot , make(typeof(CallScript<>) , new[] { nodeType(n.Ctor.ReturnType.Clr) } , this , n.Ctor , args));
+            }
+            case BField fl:
+                return make(typeof(FieldGet<>) , new[] { t } , expr(fl.Target , body) , fl.Field.Index , fl.NullConditional);
+            case BCopy cp:
+                return new CopyNode(expr(cp.Operand , body));
+            case BSlice sl:
+                return new SliceNode(expr(sl.Operand , body) , new ClassRef(program , sl.Target));
+            case BAs a:
+                return new AsNode(expr(a.Operand , body) , new ClassRef(program , a.Target));
             default:
                 throw new InvalidOperationException("알수 없는 식: " + e.GetType().Name);
         }
@@ -509,8 +545,18 @@ sealed class Interpreter : Backend
                 var inst = c.Function!;
                 var args = new ArgInit[c.Args.Count];
                 for (int i = 0 ; i < args.Length ; i++)
-                    args[i] = (ArgInit)Activator.CreateInstance(typeof(ArgInit<>).MakeGenericType(c.Args[i].Clr) , expr(c.Args[i] , body))!;
+                    args[i] = i == 0 && c.NullCheck
+                        ? new ArgInit<ScriptObject>(new NotNullNode(expr(c.Args[0] , body)))
+                        : argInit(c.Args[i] , body);
                 return make(typeof(CallScript<>) , new[] { nodeType(c.Clr) } , this , inst , args);
+            }
+            case CallKind.Virtual:
+            case CallKind.Interface:
+            {
+                var args = new ArgInit[c.Args.Count - 1];
+                for (int i = 0 ; i < args.Length ; i++)
+                    args[i] = argInit(c.Args[i + 1] , body);
+                return make(typeof(CallMethod<>) , new[] { nodeType(c.Clr) } , this , program , expr(c.Args[0] , body) , args , c.Slot , c.Interface);
             }
             case CallKind.Library:
             {
@@ -535,6 +581,9 @@ sealed class Interpreter : Backend
             }
         }
     }
+
+    ArgInit argInit(BExpr a , Body body) =>
+        (ArgInit)Activator.CreateInstance(typeof(ArgInit<>).MakeGenericType(a.Clr) , expr(a , body))!;
 
     static Node invoke(Node target , List<Type> ps , Type ret , Node[] args , bool host)
     {
