@@ -110,7 +110,9 @@ sealed class JavaScriptGenerator
         file.Line("return {");
         file.Line("    files: $files,");
         file.Line("    /** io: { write(text), readLine() → string|null, host: { '전체 이름': 함수 }, callDepthLimit (없으면 만들 때의 값) } */");
-        file.Line($"    run(io) {{ return $.run(io, $files, $program, {program.Runtime.CallDepthLimit.ToString(CultureInfo.InvariantCulture)}); }},");
+        var rt = program.Runtime;
+        string limits = string.Join(", " , new[] { rt.MaxStringLength , rt.MaxCollectionCount , rt.MaxBigIntegerBits , rt.MaxJsonDepth }.Select(n => n.ToString(CultureInfo.InvariantCulture)));
+        file.Line($"    run(io) {{ return $.run(io, $files, $program, {rt.CallDepthLimit.ToString(CultureInfo.InvariantCulture)}, [{limits}]); }},");
         file.Line("    show: $.show,");
         file.Line("};");
         file.Line("})();");
@@ -527,12 +529,56 @@ sealed class JavaScriptGenerator
         return name;
     }
 
+    readonly Dictionary<string , string> shapes = new();
+    readonly HashSet<TypeSymbol> classShapes = new();
+
+    /// <summary>타입의 모양 상수 (Json.Deserialize가 받음, 원소의 모양이 먼저)</summary>
+    string shape(JType of)
+    {
+        var t = of.Find();
+        string key = t.Show();
+        if (shapes.TryGetValue(key , out var name))
+            return name;
+        string kind;
+        string element = "null", keyShape = "null", cls = "null";
+        switch (t)
+        {
+            case NullableType n: kind = "nullable"; element = shape(n.Inner); break;
+            case PrimType p when p.Kind != Prim.Void:
+                check(t.Clr);
+                kind = p.Kind == Prim.BigInt ? "bigint" : p.Kind.ToString().ToLowerInvariant();
+                break;
+            case ListType l: kind = "list"; element = shape(l.Element); break;
+            case ArrayType a: kind = "array"; element = shape(a.Element); break;
+            case ClrType c when c.Definition == typeof(Dictionary<,>):
+                kind = "dict";
+                element = shape(c.Args[1]);
+                keyShape = shape(c.Args[0]);
+                break;
+            case ClrType c when c.Definition == typeof(HashSet<>): kind = "set"; element = shape(c.Args[0]); break;
+            case ClrType c when c.Definition == typeof(Library.JsonValue): kind = "json"; break;
+            case ClrType c when c.Definition == typeof(DateTime): kind = "datetime"; break;
+            case ClrType c when c.Definition == typeof(TimeSpan): kind = "timespan"; break;
+            case UserType u: kind = "class"; cls = classOf(u.Symbol); break;
+            default: kind = "unsupported"; break;
+        }
+        name = fresh("$S");
+        shapes[key] = name;
+        prelude.Add($"const {name} = $.S({quote(kind)}, {quote(key)}, {element}, {keyShape}, {cls}, {(kind == "unsupported" ? "null" : descriptor(t.Clr))});");
+        if (t is UserType ut && classShapes.Add(ut.Symbol))
+        {
+            var parts = ut.Symbol.Fields.Select(f => shape(Unifier.Resolve(f.Type))).ToList();
+            prelude.Add($"{cls}.shapes = () => [{string.Join(", " , parts)}];");
+        }
+        return name;
+    }
+
     string variable(VariableSymbol v) =>
         names.TryGetValue(v , out var n) ? n : throw new InvalidOperationException($"변수 '{v.Name}'의 자리가 없습니다.");
 
     // ================= 타입 =================
 
-    enum K { I8, U8, I16, U16, I32, U32, I64, U64, F32, F64, Char, Bool, String, Decimal, Object, Ref }
+    enum K { I8, U8, I16, U16, I32, U32, I64, U64, F32, F64, Char, Bool, String, Decimal, Object, Ref, Big }
 
     static K kind(Type t)
     {
@@ -551,6 +597,7 @@ sealed class JavaScriptGenerator
         if (t == typeof(string)) return K.String;
         if (t == typeof(decimal)) return K.Decimal;
         if (t == typeof(object)) return K.Object;
+        if (t == typeof(System.Numerics.BigInteger)) return K.Big;
         return K.Ref;
     }
 
@@ -575,14 +622,33 @@ sealed class JavaScriptGenerator
             return "null";
         if (t.IsArray || t.IsGenericType && t.GetGenericTypeDefinition() == typeof(List<>))
             return elementIsFloat(t) ? "$.floats([])" : "[]";
+        // 빈 것을 만드는 라이브러리 타입 (Dictionary 등): 그 라이브러리의 New
+        if (Values.CreatesDefault(t))
+        {
+            var lib = t.IsGenericType ? t.GetGenericTypeDefinition() : t;
+            string name = defaultLibraries.TryGetValue(lib , out var n) ? n : throw unsupported($"{t.Name} 타입을");
+            var args = t.IsGenericType ? t.GetGenericArguments().Select(descriptor) : Enumerable.Empty<string>();
+            return $"$.L.{name}.New_0({string.Join(", " , args)})";
+        }
+        if (t == typeof(DateTime))
+            return "$.T.date.def";
+        if (t == typeof(TimeSpan))
+            return "$.T.span.def";
         return kind(t) switch {
             K.Bool => "false",
             K.Char => "'\\0'",
             K.String => "''",
             K.Object or K.Ref => "null",
+            K.Big => "0n",
             _ => "0"
         };
     }
+
+    static readonly Dictionary<Type , string> defaultLibraries = new() {
+        [typeof(Dictionary<,>)] = nameof(DictionaryLibrary), [typeof(HashSet<>)] = nameof(HashSetLibrary),
+        [typeof(Queue<>)] = nameof(QueueLibrary), [typeof(Stack<>)] = nameof(StackLibrary),
+        [typeof(Library.PriorityQueue<,>)] = nameof(PriorityQueueLibrary), [typeof(System.Text.StringBuilder)] = "StringBuilderLibrary", [typeof(System.Diagnostics.Stopwatch)] = nameof(StopwatchLibrary),
+    };
 
     static bool elementIsFloat(Type t)
     {
@@ -607,10 +673,15 @@ sealed class JavaScriptGenerator
         }
         if (t == typeof(ScriptObject))
             return "$.T.user";
+        if (t == typeof(DateTime))
+            return "$.T.date";
+        if (t == typeof(TimeSpan))
+            return "$.T.span";
         return "$.T." + kind(t) switch {
             K.I8 => "i8", K.U8 => "u8", K.I16 => "i16", K.U16 => "u16", K.I32 => "i32", K.U32 => "u32",
             K.I64 => "i64", K.U64 => "u64", K.F32 => "f32", K.F64 => "f64", K.Char => "char", K.Bool => "bool",
-            K.String => "string", K.Object => "obj", _ => "ref"
+            K.String => "string", K.Object => "obj", K.Big => "big",
+            _ => t.IsValueType ? "val" : "ref"
         };
     }
 
@@ -626,6 +697,8 @@ sealed class JavaScriptGenerator
                 return literal(lit.Value , lit.Clr);
             case BDefault:
                 return defaultValue(e.Clr);
+            case BShape sh:
+                return shape(sh.Of);
             case BVar v:
                 if (v.Symbol.Const && v.Symbol.ConstReady)
                     return literal(v.Symbol.ConstValue , v.Clr);
@@ -768,6 +841,10 @@ sealed class JavaScriptGenerator
         };
         switch (k)
         {
+            case K.Big:
+                return op is BinaryOp.Mul or BinaryOp.Div or BinaryOp.Rem or BinaryOp.Shl or BinaryOp.Shr
+                    ? (a , b) => $"$.bi.{name}({a}, {b})"
+                    : (a , b) => $"({a} {sym} {b})";
             case K.I64:
                 return (a , b) => $"$.i64.{name}({a}, {b})";
             case K.U64:
@@ -871,11 +948,25 @@ sealed class JavaScriptGenerator
         return x;
     }
 
+    static string descriptorName(K k) => "$.T." + k switch {
+        K.I8 => "i8", K.U8 => "u8", K.I16 => "i16", K.U16 => "u16", K.I32 => "i32", K.U32 => "u32",
+        K.I64 => "i64", K.U64 => "u64", _ => throw new InvalidOperationException("bigint를 " + k + "(으)로 바꿀수 없습니다.")
+    };
+
     /// <summary>숫자 변환 (unchecked, 실수 → 정수는 범위에 맞춤)</summary>
     static string numeric(string x , K s , K t)
     {
         if (s == t)
             return x;
+        // bigint ↔ 숫자 (bigint → 정수는 범위를 넘으면 오류)
+        if (s == K.Big)
+            return t switch {
+                K.F64 => $"Number({x})",
+                K.F32 => $"Math.fround(Number({x}))",
+                _ => $"$.bi.to({x}, {descriptorName(t)})"
+            };
+        if (t == K.Big)
+            return isReal(s) ? $"$.bi.fromReal({x})" : $"BigInt({x})";
         if (s == K.Char)
             return numeric($"$.cv.code({x})" , K.U16 , t);
         if (isReal(s))
@@ -1052,6 +1143,7 @@ sealed class JavaScriptGenerator
             float f => real(f),
             double d => real(d),
             decimal => throw unsupported("decimal을"),
+            System.Numerics.BigInteger v => v.ToString(CultureInfo.InvariantCulture) + "n",
             _ => throw unsupported(value.GetType().Name + " 상수를")
         };
         if (text.StartsWith("-" , StringComparison.Ordinal))

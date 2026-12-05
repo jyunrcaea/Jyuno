@@ -488,6 +488,7 @@ sealed class Finalizer
             Prim.Float => (float)v,
             Prim.Double => (double)v,
             Prim.Decimal => (decimal)v,
+            Prim.BigInt => v,
             _ => (long)v
         };
     }
@@ -594,7 +595,7 @@ sealed class Finalizer
         var p = Unifier.Underlying(u.Type) as PrimType;
         if (p is null || !(p.IsNumeric))
             error(u.Pos , $"'{u.Type.Show()}'에는 이 연산자를 쓸수 없습니다.");
-        else if (u.Op == UnaryOp.Complement && !p.IsIntegral)
+        else if (u.Op == UnaryOp.Complement && !p.IsIntegral && !p.IsBigInt)
             error(u.Pos , $"'{u.Type.Show()}'에는 ~를 쓸수 없습니다.");
         else if (u.Op == UnaryOp.Negate && p.Kind == Prim.ULong)
             error(u.Pos , "ulong에는 단항 -를 쓸수 없습니다.");
@@ -647,7 +648,7 @@ sealed class Finalizer
             {
                 var lu = Unifier.Underlying(lt) as PrimType;
                 var promoted = lu is null ? null : Unifier.PromoteUnary(lu);
-                if (promoted is null || !promoted.IsIntegral)
+                if (promoted is null || !promoted.IsIntegral && !promoted.IsBigInt)
                 {
                     error(b.Pos , $"'{lt.Show()}'에는 비트 이동을 쓸수 없습니다.");
                     b.OpType = typeof(long);
@@ -686,7 +687,7 @@ sealed class Finalizer
             b.Clr = b.Type.Clr;
             return b;
         }
-        if (b.Op is BinaryOp.And or BinaryOp.Or or BinaryOp.Xor && !p.IsIntegral)
+        if (b.Op is BinaryOp.And or BinaryOp.Or or BinaryOp.Xor && !p.IsIntegral && !p.IsBigInt)
             error(b.Pos , $"'{p.Show()}'에는 '{opText(b.Op)}'를 쓸수 없습니다. (정수만)");
         JType operand = lifted ? new NullableType(p) : p;
         b.Left = conv(b.Left , operand);
@@ -793,7 +794,7 @@ sealed class Finalizer
                 }
                 c.Method = m;
                 var ps = m.GetParameters();
-                int skip = o.NeedsContext ? 1 : 0;
+                int skip = o.Hidden;
                 for (int i = 0 ; i < c.Args.Count ; i++)
                 {
                     var x = X(c.Args[i]);
@@ -801,6 +802,14 @@ sealed class Finalizer
                         x = new BCopy { Operand = x , Type = x.Type , Clr = typeof(ScriptObject) , Pos = x.Pos , Done = true };
                     var pt = ps[i + skip].ParameterType;
                     c.Args[i] = x.Clr == pt ? x : convTo(x , pt);
+                }
+                if (o.Shape)
+                {
+                    // 첫 타입 인자의 모양 (실행 문맥 다음 자리)
+                    var of = rt(c.TypeArgs![0]);
+                    if (Library.TypeShape.Problem(of) is string problem)
+                        error(c.Pos , problem);
+                    c.Args.Insert(0 , new BShape { Of = of , Type = new ClrType(typeof(Library.TypeShape)) , Clr = typeof(Library.TypeShape) , Pos = c.Pos , Done = true });
                 }
                 c.Clr = m.ReturnType;
                 if (c.Type.Clr != c.Clr && c.Clr != typeof(void))
@@ -849,7 +858,7 @@ sealed class Finalizer
             fv.Method = m;
             // 델리게이트 타입과 메서드의 모양이 같아야 함
             var ft = (FuncType)fv.Type;
-            var ps = m.GetParameters().Skip(fv.Overload.NeedsContext ? 1 : 0).Select(p => p.ParameterType).ToList();
+            var ps = m.GetParameters().Skip(fv.Overload.Hidden).Select(p => p.ParameterType).ToList();
             bool same = ps.Count == ft.Params.Count && ps.Zip(ft.Params , (a , b) => a == b.Find().Clr).All(x => x)
                 && (Unifier.IsVoid(ft.Return) ? m.ReturnType == typeof(void) : m.ReturnType == ft.Return.Find().Clr);
             if (!same)
@@ -1116,7 +1125,7 @@ sealed class Finalizer
         {
             return lit(Interpret.Interpreter.Evaluate(program , e) , e);
         }
-        catch (Exception ex) when (ex is not OutOfMemoryException and not JyunoLimitException)
+        catch (Exception ex) when (ex is not OutOfMemoryException)
         {
             return e;
         }

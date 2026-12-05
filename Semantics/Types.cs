@@ -18,7 +18,9 @@ public abstract class JType
 
 public enum Prim
 {
-    SByte, Byte, Short, UShort, Int, UInt, Long, ULong, Float, Double, Decimal, Char, Bool, String, Object, Void
+    SByte, Byte, Short, UShort, Int, UInt, Long, ULong, Float, Double, Decimal, Char, Bool, String, Object, Void,
+    /// <summary>크기 제한 없는 정수 (.NET의 BigInteger)</summary>
+    BigInt
 }
 
 public sealed class PrimType : JType
@@ -51,18 +53,21 @@ public sealed class PrimType : JType
     public static readonly PrimType String = new(Prim.String , typeof(string) , "string");
     public static readonly PrimType Object = new(Prim.Object , typeof(object) , "object");
     public static readonly PrimType Void = new(Prim.Void , typeof(void) , "void");
+    public static readonly PrimType BigInt = new(Prim.BigInt , typeof(BigInteger) , "bigint");
 
     public static PrimType? FromName(string name) => name switch {
         "sbyte" => SByte, "byte" => Byte, "short" => Short, "ushort" => UShort,
         "int" => Int, "uint" => UInt, "long" => Long, "ulong" => ULong,
         "float" => Float, "double" => Double, "decimal" => Decimal,
-        "char" => Char, "bool" => Bool, "string" => String, "object" => Object, "void" => Void,
+        "char" => Char, "bool" => Bool, "string" => String, "object" => Object, "void" => Void, "bigint" => BigInt,
         _ => null
     };
 
     public bool IsIntegral => Kind <= Prim.ULong;
     public bool IsFloating => Kind is Prim.Float or Prim.Double or Prim.Decimal;
-    public bool IsNumeric => Kind <= Prim.Decimal;
+    public bool IsNumeric => Kind <= Prim.Decimal || Kind == Prim.BigInt;
+    /// <summary>bigint (정수지만 인덱스, repeat 횟수, 정수 제네릭 매개변수에는 쓰지 않음)</summary>
+    public bool IsBigInt => Kind == Prim.BigInt;
     public bool IsValueType => Kind is not (Prim.String or Prim.Object or Prim.Void);
 }
 
@@ -150,13 +155,46 @@ public sealed class UserType : JType
     public override string Show() => Symbol.FullName;
 }
 
-/// <summary>호스트가 넘긴 그 밖의 .NET 타입 (멤버 접근은 할수 없음)</summary>
+/// <summary>
+/// 라이브러리나 호스트의 그 밖의 .NET 타입. 제네릭이면 <see cref="Definition"/>과 타입 인자 <see cref="Args"/>
+/// (Dictionary&lt;string, int&gt; 처럼 안에 아직 정해지지 않은 변수가 있을수 있음)
+/// </summary>
 public sealed class ClrType : JType
 {
-    public ClrType(Type type) => Type = type;
-    public Type Type { get; }
-    public override Type Clr => Type;
-    public override string Show() => Type.Name;
+    public ClrType(Type type)
+    {
+        if (type.IsGenericType && !type.IsGenericTypeDefinition)
+        {
+            Definition = type.GetGenericTypeDefinition();
+            Args = type.GetGenericArguments().Select(a => Unifier.FromClr(a , null)).ToArray();
+        }
+        else
+        {
+            Definition = type;
+            Args = Array.Empty<JType>();
+        }
+    }
+    public ClrType(Type definition , IReadOnlyList<JType> args)
+    {
+        Definition = definition;
+        Args = args;
+    }
+    /// <summary>제네릭이면 정의 (Dictionary&lt;,&gt;), 아니면 그 타입</summary>
+    public Type Definition { get; }
+    public IReadOnlyList<JType> Args { get; }
+    /// <summary>정해진 .NET 타입</summary>
+    public Type Type => Clr;
+    public override Type Clr => Args.Count == 0 ? Definition : Definition.MakeGenericType(Args.Select(a => a.Find().Clr).ToArray());
+    public override string Show()
+    {
+        var name = Library.TypeRegistry.DisplayNames.TryGetValue(Definition , out var n) ? n : stripArity(Definition.Name);
+        return Args.Count == 0 ? name : $"{name}<{string.Join(", " , Args.Select(a => a.Find().Show()))}>";
+    }
+    static string stripArity(string name)
+    {
+        int i = name.IndexOf('`');
+        return i < 0 ? name : name.Substring(0 , i);
+    }
 }
 
 /// <summary>타입 변수가 받을수 있는 값의 종류</summary>

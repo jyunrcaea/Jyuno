@@ -40,14 +40,19 @@ Console.WriteLine total
 | `object` | `Object` | 아무 값 |
 | `List<T>`, `T[]` | 리스트, 배열 | `[1, 2, 3]`은 리스트 |
 | `Func<...>`, `Action<...>` | 함수 값 | |
+| `bigint` | `BigInteger` | 크기 제한 없는 정수. `10n` |
 | `T?` | null 가능 타입 | `int?`는 `Nullable<int>` |
+| `Dictionary<K, V>`, `HashSet<T>`, `Queue<T>`, `Stack<T>`, `PriorityQueue<T, P>` | 컬렉션 | `["a": 1]`은 Dictionary, `[:]`는 빈 Dictionary ([9장](#컬렉션)) |
+| `DateTime`, `TimeSpan`, `Stopwatch` | 날짜와 시간 | [9장](#날짜와-시간) |
+| `JsonValue`, `StringBuilder`, `Random` | 라이브러리 타입 | [9장](#json) |
 | `Error` | catch의 오류 값 | `e.Message`, `e.Value`, `e.Line` |
 | 클래스, 구조체, 인터페이스 | 스크립트가 선언한 타입 | [11장](#11-클래스-구조체-인터페이스) |
 
 - 정수 `10`, `0xFF`, `0b1010`, `1_000_000`. 실수 `1.5`, `1e3`.
-- 접미사로 타입을 정합니다: `10u`(uint), `10L`(long), `10UL`(ulong), `1.5f`(float), `1.5d`(double), `1.5m`(decimal).
+- 접미사로 타입을 정합니다: `10u`(uint), `10L`(long), `10UL`(ulong), `10n`(bigint), `1.5f`(float), `1.5d`(double), `1.5m`(decimal).
 - 접미사가 없는 숫자는 쓰이는 곳에서 타입이 정해집니다. 정해진 타입에 들어가지 않으면 컴파일 오류입니다 (`byte b = 300`).
-- 값 없이 선언한 변수의 처음 값은 `string`이면 `""`, 리스트는 빈 리스트, 배열은 빈 배열, 구조체는 필드가 모두 처음 값인 구조체, 그 외는 0/false/null입니다.
+- 값 없이 선언한 변수의 처음 값은 `string`이면 `""`, 리스트는 빈 리스트, 배열은 빈 배열, 컬렉션과 `StringBuilder`, `Stopwatch`는 빈 것, `DateTime`은 `0001-01-01 00:00:00`, `TimeSpan`은 0, 구조체는 필드가 모두 처음 값인 구조체, 그 외는 0/false/null입니다.
+- `bigint`는 `+ - * / % & | ^ ~ << >>`와 비교를 씁니다. 나눗셈은 0 쪽으로 버립니다. 정수와 섞으면 `bigint`가 되고, 다른 타입으로는 `(long)b`, `(double)b`처럼 형변환합니다 (범위를 넘으면 오류). 크기는 `Runtime.MaxBigIntegerBits`(기본 262144비트)까지입니다.
 
 ## 3. 변수와 타입 추론
 
@@ -278,26 +283,134 @@ Game.Items.Spawn "shield"
 
 ## 9. 라이브러리
 
-이름은 .NET을 따릅니다. `using Jyuno`를 쓰면 앞의 `Jyuno.`를 생략합니다.
+이름은 .NET을 따릅니다. `using Jyuno`를 쓰면 앞의 `Jyuno.`를 생략합니다. 라이브러리 타입의 값은 멤버로 부를 수 있습니다 (`s.Trim`, `d.ContainsKey "a"`).
 
 | 네임스페이스 | 함수 | 기본 포함 |
 |---|---|---|
 | `Jyuno` | `Add`, `Sub` | 항상 |
-| `Jyuno.String` | `Trim`, `Split`, `Join`, `Repeat`, `Contains`, `StartsWith`, `EndsWith`, `IndexOf`, `Replace`, `Substring`, `ToUpper`, `ToLower`, `Reverse`, `Compare`, `PadLeft`, `ToCharArray` 등 | 항상 |
+| `Jyuno.String` | `Trim`, `Split`, `Join`, `Repeat`, `Contains`, `StartsWith`, `EndsWith`, `IndexOf`, `Replace`, `Substring`, `ToUpper`, `ToLower`, `Reverse`, `Compare`, `PadLeft`, `PadRight`, `ToCharArray`, `IsNullOrWhiteSpace`, `Insert`, `Remove`, `EqualsIgnoreCase`, `Format` 등 | 항상 |
 | `Jyuno.Char` | `IsDigit`, `IsLetter`, `IsWhiteSpace`, `ToUpper` 등 | 항상 |
-| `Jyuno.Convert` | `ToInt32`, `ToInt64`, `ToDouble`, `ToDecimal`, `ToBoolean`, `ToString` | 항상 |
-| `Jyuno.List` | `New`, `Add`, `Insert`, `RemoveAt`, `Remove`, `Contains`, `IndexOf`, `Sort`, `Reverse`, `Copy`, `Concat`, `Except`, `ForEach`, `Any`, `All`, `Count`, `Where`, `Select`, `Aggregate`, `FindIndex`, `First`, `Last`, `Sum`, `Max`, `Min`, `ToArray` | 항상 |
-| `Jyuno.Array` | `Range`, `New`, `Sort`, `Reverse`, `IndexOf`, `ToList` | 항상 |
+| `Jyuno.Convert` | `ToInt32`, `ToInt64`, `ToDouble`, `ToDecimal`, `ToBoolean`, `ToString`, `TryToInt32`, `TryToInt64`, `TryToDouble`, `TryToBoolean` | 항상 |
+| `Jyuno.List` | `New`, `Add`, `Insert`, `RemoveAt`, `Remove`, `Contains`, `IndexOf`, `Sort`, `Reverse`, `Copy`, `Concat`, `Except`, `ForEach`, `Any`, `All`, `Count`, `Where`, `Select`, `Aggregate`, `FindIndex`, `Find`, `First`, `Last`, `Sum`, `Max`, `Min`, `Average`, `ToArray`, `Slice`, `Take`, `Skip`, `Distinct`, `OrderBy`, `OrderByDescending`, `GroupBy`, `ToDictionary`, `ToHashSet`, `RemoveAll`, `Pop`, `Zip`, `BinarySearch`, `Shuffle` | 항상 |
+| `Jyuno.Array` | `Range`, `New`, `Sort`, `Reverse`, `IndexOf`, `ToList`, `Fill`, `Copy`, `Slice`, `Contains`, `BinarySearch` | 항상 |
+| `Jyuno.Dictionary`, `HashSet`, `Queue`, `Stack`, `PriorityQueue` | [컬렉션](#컬렉션) | 항상 |
+| `Jyuno.BigInt` | `Pow`, `ModPow`, `Gcd`, `Sqrt`, `BitLength`, `Parse`, `TryParse`, `ToString` | 항상 |
+| `Jyuno.Json` | `Parse`, `Stringify`, `Deserialize` ([Json](#json)) | 항상 |
+| `Jyuno.DateTime`, `TimeSpan` | [날짜와 시간](#날짜와-시간) (`DateTime.Now`, `UtcNow`, `Today`는 `JyunoLibrary.Time`) | 항상 |
+| `Jyuno.StringBuilder`, `Base64`, `Hash` | [문자열 서식과 유틸](#문자열-서식과-유틸) | 항상 |
+| `Jyuno.Random` | `New` (시드를 정한 난수) | 항상 |
 | `Jyuno.Console` | `Write`, `WriteLine`, `ReadLine` | `JyunoLibrary.Console` |
-| `Jyuno.Math` | `Abs`, `Max`, `Min`, `Sign`, `Clamp`, `Sqrt`, `Pow`, 삼각함수, `Log`, `Exp`, `Floor`, `Ceiling`, `Round`, `Truncate`, `PI`, `E`, `Tau` | `JyunoLibrary.Math` |
-| `Jyuno.Random` | `Next`, `NextDouble`, `Secure` | `JyunoLibrary.Random` |
-| `Jyuno` | `Wait` (밀리초) | `JyunoLibrary.Time` |
+| `Jyuno.Math` | `Abs`, `Max`, `Min`, `Sign`, `Clamp`, `Sqrt`, `Cbrt`, `Pow`, `Hypot`, 삼각함수, `Sinh`, `Cosh`, `Tanh`, `Log`, `Log2`, `Log10`, `Exp`, `Floor`, `Ceiling`, `Round`, `Truncate`, `IsNaN`, `IsInfinity`, `IsFinite`, `Lerp`, `Gcd`, `Lcm`, `PI`, `E`, `Tau` | `JyunoLibrary.Math` |
+| `Jyuno.Random` | `Next`, `NextDouble`, `Secure`, `Guid.New`, `xs.Shuffle` (실행마다 다른 것) | `JyunoLibrary.Random` |
+| `Jyuno` | `Wait` (밀리초), `DateTime.Now`, `Stopwatch` | `JyunoLibrary.Time` |
 | `Jyuno` | `Thread` | `JyunoLibrary.Thread` |
 | `Jyuno.Threading` | `Run`, `Pause`, `Resume`, `Stop`, `Join`, `State`, `IsAlive` | `JyunoLibrary.Thread` |
 
 - 길이는 `s.Length`, `array.Length`, `list.Count`로 읽습니다.
 - `Wait 500`은 0.5초 동안 기다립니다. 실행이 취소되거나 바깥 `ttl`의 시간이 되면 끝까지 기다리지 않고 바로 깨어납니다. 음수는 오류입니다. 스레드의 `yield` 안에서는 중지 요청에도 바로 깹니다.
 - `Array.Sort`와 `List.Sort`는 안정 정렬이고, 문자열은 서수 비교입니다. 비교 함수 `{ a, b => a < b }`를 넘길 수 있습니다.
+- 문자열 길이와 원소 개수에는 상한이 있습니다 (`Runtime.MaxStringLength`, `MaxCollectionCount`, 기본 2^26). 넘으면 스크립트가 잡을 수 없는 오류입니다.
+
+### 컬렉션
+
+```
+using Jyuno
+ages = ["mimi": 3, "bo": 5]        // Dictionary<string, long>
+ages["ro"] = 9
+ages["mimi"] += 1
+for p in ages {
+    Console.WriteLine (p.Key + "=" + p.Value)
+}
+Dictionary<string, List<int>> groups = [:]
+HashSet<int> seen
+seen.Add 3
+q = Queue.New
+q.Enqueue "a"
+PriorityQueue<string, int> jobs
+jobs.Enqueue "low" 9
+jobs.Enqueue "high" 1
+Console.WriteLine jobs.Dequeue      // high
+```
+
+- `Dictionary`: `d[k]`(없으면 오류), `d[k] = v`, `Add`(이미 있으면 오류), `TryAdd`, `Remove`, `ContainsKey`, `ContainsValue`, `GetOrDefault k 기본값`, `Count`, `Keys`, `Values`, `Clear`, `Copy`, `FromLists`. `for p in d`는 넣은 순서로 `KeyValuePair`(`p.Key`, `p.Value`)를 돕니다.
+- `HashSet`: `Add`(새로 넣었으면 true), `Remove`, `Contains`, `Count`, `UnionWith`, `IntersectWith`, `ExceptWith`, `IsSubsetOf`, `IsSupersetOf`, `Overlaps`, `SetEquals`.
+- `Queue`(`Enqueue`, `Dequeue`, `Peek`), `Stack`(`Push`, `Pop`, `Peek`), `PriorityQueue`(`Enqueue 값 우선순위`, `Dequeue`, `Peek`, `PeekPriority`, 우선순위가 작은 것부터). 모두 `Count`, `Contains`, `Clear`, `Copy`, `ToList`, `for`가 됩니다.
+- 키는 값으로 비교합니다 (문자열은 내용, 구조체는 필드). 키가 null이면 오류입니다.
+
+### Json
+
+```
+using Jyuno
+class Pet { name, age =>
+    string Name = name
+    int Age = age
+    List<string> Tags = []
+}
+p = Pet "Mimi" 3
+text = Json.Stringify p              // {"Name":"Mimi","Age":3,"Tags":[]}
+Console.WriteLine (Json.Stringify p 2)   // 들여쓰기 2칸
+Pet q = Json.Deserialize text        // 받는 자리의 타입으로 읽음
+List<int> nums = Json.Deserialize "[1, 2, 3]"
+
+j = Json.Parse "{\"items\": [{\"id\": 7}], \"ok\": true}"
+Console.WriteLine j["items"][0]["id"].Int    // 7
+Console.WriteLine (j.Has "ok")
+for item in j["items"] { Console.WriteLine item }
+```
+
+- `Json.Stringify`는 숫자, 문자열, bool, null, 리스트, 배열, `Dictionary`(키는 문자열로), `HashSet`, 클래스와 구조체(필드 이름 순서), `DateTime`(`2024-01-02T03:04:05`), `TimeSpan`, `JsonValue`를 바꿉니다. NaN과 무한대, 함수는 오류입니다.
+- `Json.Deserialize`는 받는 자리의 타입(변수 선언, 함수 인자, 반환값)으로 읽습니다. 클래스와 구조체는 생성자를 실행하지 않고 필드를 이름으로 채우고, 없는 필드는 처음 값, 모르는 키는 건너뜁니다. 타입이 맞지 않으면 `$.Items[2]: Json의 문자열을 'int'(으)로 바꿀수 없습니다.`처럼 자리를 알려주는 오류입니다. 인터페이스, 함수, `object` 키의 Dictionary 같은 타입은 컴파일 오류입니다.
+- `Json.Parse`는 `JsonValue`를 돌려줍니다: `j.Kind`(`"object"`, `"array"`, `"string"`, `"number"`, `"bool"`, `"null"`), `j.IsNull`, `j["키"]`, `j[0]`, `j.Get "키"`(없으면 null), `j.Has`, `j.Count`, `j.Keys`, `for x in j`, `j.String`, `j.Bool`, `j.Int`, `j.Long`, `j.Double`, `j.BigInt`.
+- 읽기는 RFC 8259를 엄격하게 따릅니다 (주석, 끝의 쉼표, 작은따옴표는 오류). 깊이는 `Runtime.MaxJsonDepth`(기본 64)까지입니다.
+
+### 날짜와 시간
+
+```
+using Jyuno
+d = DateTime.New 2024 2 29 13 5 9
+Console.WriteLine d                          // 2024-02-29 13:05:09
+Console.WriteLine (d.AddMonths 1)
+Console.WriteLine (d.ToString "yyyy/MM/dd ddd HH:mm")
+span = (DateTime.New 2025 1 1) - d           // TimeSpan
+Console.WriteLine span.TotalDays
+t = TimeSpan.FromMinutes 90
+Console.WriteLine (d + t)
+w = Stopwatch.StartNew
+Console.WriteLine w.ElapsedMilliseconds
+```
+
+- `DateTime`: `New 년 월 일 [시 분 초 [밀리초]]`, `Parse`/`TryParse`(`2024-03-01`, `2024-03-01T10:20:30.5`, 끝에 `Z`나 `+09:00`이면 UTC로 바꿈), `Year`…`Millisecond`, `DayOfWeek`(일요일 0), `DayOfYear`, `Ticks`, `Date`, `TimeOfDay`, `AddYears`…`AddMilliseconds`, `Add`, `ToString 형식`, `IsLeapYear`, `DaysInMonth`. `+ - == < >`를 씁니다. 시간대는 없습니다 (`Now`는 컴퓨터의 시간, `UtcNow`는 UTC).
+- `TimeSpan`: `New 시 분 초`/`New 일 시 분 초 [밀리초]`, `FromDays`…`FromMilliseconds`, `Parse`(`1.02:03:04.5`), `Days`…`Milliseconds`, `TotalDays`…`TotalMilliseconds`, `Duration`, `Negate`, `+ - == <`, 단항 `-`.
+- `Stopwatch`(`JyunoLibrary.Time`): `New`, `StartNew`, `Start`, `Stop`, `Reset`, `Restart`, `IsRunning`, `Elapsed`, `ElapsedMilliseconds`.
+- 형식 문자열: `yyyy yy MM M MMM MMMM dd d ddd dddd HH H hh h mm m ss s f~fffffff tt t`, `'글자'`, `\x`.
+
+### 문자열 서식과 유틸
+
+```
+using Jyuno
+Console.WriteLine (String.Format "{0} + {1} = {2:F2}" 1 2 3.14159)   // 1 + 2 = 3.14
+Console.WriteLine ("[{0,5}] [{0,-5}] {1:X4} {2:N0}".Format 42 255 1234567)
+Console.WriteLine (Convert.ToString 0.256 "0.0%")      // 25.6%
+Console.WriteLine (Convert.ToString 255L 2)            // 11111111
+n = Convert.TryToInt32 "12a"                          // null
+sb = StringBuilder.New
+sb.Append "a"
+sb.AppendLine 1
+Console.Write sb.ToString
+rng = Random.New 42                                   // 같은 시드는 어디서나 같은 수열
+xs = [1, 2, 3, 4]
+xs.Shuffle rng
+Console.WriteLine (Base64.Encode "안녕")
+Console.WriteLine (Hash.Sha256 "abc")
+```
+
+- `String.Format`(인자 5개까지)과 `Convert.ToString 값 서식`: `{번호[,너비][:서식]}`, `{{`와 `}}`는 괄호 하나. 서식은 `D`(정수, 자릿수), `X`/`x`(16진수, 음수는 2의 보수), `F`(소수 자리, 기본 2), `N`(천 단위 쉼표), `E`(지수), `P`(백분율), 그리고 `0 # , . %`와 `'글자'`로 만든 사용자 지정 서식입니다. 날짜는 날짜 형식을 씁니다. 반올림은 값의 정확한 십진수에서 0.5를 0에서 먼 쪽으로 합니다 (`2.675`는 실제로 `2.67499…`이므로 `2.67`). 반올림해서 0이 되면 `-`를 붙이지 않습니다.
+- 문자열: `IsNullOrWhiteSpace`, `PadLeft 너비 문자`, `PadRight 너비 문자`, `IndexOf 값 시작`, `Insert 위치 값`, `Remove 시작 [개수]`, `EqualsIgnoreCase`.
+- `Convert`: `TryToInt32`, `TryToInt64`, `TryToDouble`, `TryToBoolean`은 읽지 못하면 null입니다. `ToString 정수 진법`과 `ToInt64 문자열 진법`은 2~36진법이고 음수는 앞에 `-`입니다.
+- `StringBuilder`: `New`, `Append`, `AppendLine`, `Insert`, `Remove`, `Clear`, `Length`, `ToString`.
+- `Random.New 시드`: `Next`, `Next 최대`, `Next 최소 최대`, `NextDouble`. xoshiro128**라서 Interpret, JIT, AOT, Native JS가 같은 수열을 만듭니다. `xs.Shuffle rng`도 같은 순서입니다. 시드 없는 `xs.Shuffle`, `Guid.New`는 `JyunoLibrary.Random`입니다.
+- `Base64.Encode`/`Decode`는 UTF-8 문자열을 다룹니다 (형식이나 UTF-8이 틀리면 오류). `Hash.Sha256`은 소문자 16진수, `Hash.Crc32`는 `uint`입니다.
+- `Math.Cbrt`는 네 방식이 같은 값입니다. 다른 삼각함수, 로그, 거듭제곱은 Native JS에서 마지막 자리가 다를 수 있습니다.
 
 ## 10. 스레드, yield, lock
 
@@ -438,4 +551,4 @@ Console.WriteLine s.Show
 
 ## 12. 아직 없는 것
 
-연산자 오버로딩, private 멤버, 딕셔너리, 날짜와 파일 라이브러리, 메모리 한도, 1.x 변환기(`jyuno migrate`)는 다음 단계에서 정합니다.
+연산자 오버로딩, private 멤버, 파일 라이브러리, 정규식, 메모리 한도, 1.x 변환기(`jyuno migrate`)는 다음 단계에서 정합니다.

@@ -26,7 +26,11 @@ static class Unifier
     };
 
     /// <summary>값 타입인지 (.NET 기준)</summary>
-    public static bool IsValueType(JType t) => t.Find() is PrimType p && p.IsValueType;
+    public static bool IsValueType(JType t) => t.Find() switch {
+        PrimType p => p.IsValueType,
+        ClrType ct => ct.Definition.IsValueType,
+        _ => false
+    };
 
     static VarKind? merge(VarKind a , VarKind b)
     {
@@ -75,6 +79,7 @@ static class Unifier
             ListType l => occurs(v , l.Element),
             ArrayType a => occurs(v , a.Element),
             FuncType f => f.Params.Any(p => occurs(v , p)) || occurs(v , f.Return),
+            ClrType ct => ct.Args.Any(a => occurs(v , a)),
             _ => false
         };
     }
@@ -114,7 +119,12 @@ static class Unifier
             case ErrorType when b is ErrorType:
                 return true;
             case ClrType ca when b is ClrType cb:
-                return ca.Type == cb.Type;
+                if (ca.Definition != cb.Definition || ca.Args.Count != cb.Args.Count)
+                    return false;
+                for (int i = 0 ; i < ca.Args.Count ; i++)
+                    if (!Unify(ca.Args[i] , cb.Args[i]))
+                        return false;
+                return true;
             case UserType ua when b is UserType ub:
                 return ua.Symbol == ub.Symbol;
         }
@@ -196,6 +206,10 @@ static class Unifier
                     Resolve(p);
                 Resolve(f.Return);
                 return t;
+            case ClrType ct:
+                foreach (var a in ct.Args)
+                    Resolve(a);
+                return t;
             default:
                 return t;
         }
@@ -208,6 +222,11 @@ static class Unifier
     {
         if (from == to)
             return true;
+        // 정수 → bigint (bigint → 다른 타입은 명시적)
+        if (to == Prim.BigInt)
+            return from <= Prim.ULong;
+        if (from == Prim.BigInt)
+            return false;
         return from switch {
             Prim.SByte => to is Prim.Short or Prim.Int or Prim.Long or Prim.Float or Prim.Double or Prim.Decimal,
             Prim.Byte => to is Prim.Short or Prim.UShort or Prim.Int or Prim.UInt or Prim.Long or Prim.ULong or Prim.Float or Prim.Double or Prim.Decimal,
@@ -224,7 +243,9 @@ static class Unifier
 
     /// <summary>C#의 명시적 숫자 변환 (모든 숫자와 char 사이)</summary>
     public static bool ExplicitNumeric(Prim from , Prim to) =>
-        (from <= Prim.Decimal || from == Prim.Char) && (to <= Prim.Decimal || to == Prim.Char);
+        from == Prim.BigInt || to == Prim.BigInt
+            ? (from <= Prim.Decimal || from == Prim.BigInt) && (to <= Prim.Decimal || to == Prim.BigInt)
+            : (from <= Prim.Decimal || from == Prim.Char) && (to <= Prim.Decimal || to == Prim.Char);
 
     /// <summary>암시적 변환이 있는지 (둘 다 정해진 타입)</summary>
     public static bool Implicit(JType from , JType to)
@@ -286,7 +307,7 @@ static class Unifier
             (FuncType x, FuncType y) => x.Params.Count == y.Params.Count
                 && x.Params.Zip(y.Params , SameType).All(s => s) && SameType(x.Return , y.Return),
             (ErrorType, ErrorType) => true,
-            (ClrType x, ClrType y) => x.Type == y.Type,
+            (ClrType x, ClrType y) => x.Definition == y.Definition && x.Args.Count == y.Args.Count && x.Args.Zip(y.Args , SameType).All(s => s),
             (UserType x, UserType y) => x.Symbol == y.Symbol,
             _ => false
         };
@@ -299,6 +320,9 @@ static class Unifier
     {
         if (!(a.IsNumeric || a.Kind == Prim.Char) || !(b.IsNumeric || b.Kind == Prim.Char))
             return null;
+        // bigint와 정수는 bigint (실수, decimal, char와는 섞을수 없음)
+        if (a.IsBigInt || b.IsBigInt)
+            return (a.IsBigInt || a.IsIntegral) && (b.IsBigInt || b.IsIntegral) ? PrimType.BigInt : null;
         if (a.Kind == Prim.Decimal || b.Kind == Prim.Decimal)
             return a.Kind is Prim.Float or Prim.Double || b.Kind is Prim.Float or Prim.Double ? null : PrimType.Decimal;
         if (a.Kind == Prim.Double || b.Kind == Prim.Double)
@@ -348,7 +372,7 @@ static class Unifier
         TypeCode.Char => PrimType.Char,
         TypeCode.Boolean => PrimType.Bool,
         TypeCode.String => PrimType.String,
-        _ => t == typeof(object) ? PrimType.Object : t == typeof(void) ? PrimType.Void : null
+        _ => t == typeof(object) ? PrimType.Object : t == typeof(void) ? PrimType.Void : t == typeof(BigInteger) ? PrimType.BigInt : null
     };
 
     /// <summary>
@@ -376,6 +400,7 @@ static class Unifier
                 return new FuncType(args.Take(args.Length - 1).Select(a => FromClr(a , generics)).ToList() , FromClr(args[^1] , generics));
             if (DelegateTypes.IsAction(t))
                 return new FuncType(args.Select(a => FromClr(a , generics)).ToList() , PrimType.Void);
+            return new ClrType(def , args.Select(a => FromClr(a , generics)).ToArray());
         }
         if (t == typeof(Action))
             return new FuncType(Array.Empty<JType>() , PrimType.Void);

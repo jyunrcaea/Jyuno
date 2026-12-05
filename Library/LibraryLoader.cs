@@ -27,6 +27,38 @@ static class LibraryLoader
         return ns;
     }
 
+    static readonly System.Collections.Concurrent.ConcurrentDictionary<(MemberInfo, int) , bool> nullableParams = new();
+
+    /// <summary>참조 타입 매개변수가 null을 받는지 (C#의 string? 같은 nullable 주석)</summary>
+    public static bool AcceptsNull(ParameterInfo p)
+    {
+        var t = p.ParameterType;
+        // object는 원래 null을 받음
+        if (t.IsValueType || t.IsGenericParameter || t.ContainsGenericParameters || t == typeof(object))
+            return false;
+        return nullableParams.GetOrAdd((p.Member, p.Position) , _ => {
+            byte? flag = nullableFlag(p.CustomAttributes , "NullableAttribute");
+            for (MemberInfo? m = p.Member ; flag is null && m is not null ; m = m.DeclaringType)
+                flag = nullableFlag(m.CustomAttributes , "NullableContextAttribute");
+            return flag == 2;
+        });
+    }
+
+    static byte? nullableFlag(IEnumerable<CustomAttributeData> attributes , string name)
+    {
+        foreach (var a in attributes)
+        {
+            if (a.AttributeType.Namespace != "System.Runtime.CompilerServices" || a.AttributeType.Name != name || a.ConstructorArguments.Count != 1)
+                continue;
+            var value = a.ConstructorArguments[0].Value;
+            if (value is byte b)
+                return b;
+            if (value is IReadOnlyCollection<CustomAttributeTypedArgument> list && list.Count > 0 && list.First().Value is byte first)
+                return first;
+        }
+        return null;
+    }
+
     static (NamespaceSymbol ns, string name) split(NamespaceSymbol root , string fullName)
     {
         if (string.IsNullOrWhiteSpace(fullName))
@@ -41,12 +73,13 @@ static class LibraryLoader
     static bool validName(string s) => s.Length > 0 && (char.IsLetter(s[0]) || s[0] == '_') && s.All(c => char.IsLetterOrDigit(c) || c == '_');
 
     /// <summary>정적 클래스의 public static 메서드, 상수, 프로퍼티를 넣음</summary>
-    /// <param name="extensions">멤버 호출: 값의 타입 → 그 값에 부를 함수가 있는 네임스페이스</param>
-    public static void AddType(NamespaceSymbol root , Type type , bool host , Dictionary<Type , List<string>> extensions)
+    /// <param name="registry">값의 타입에 묶인 것 (멤버 호출, 타입 이름, 연산자, 인덱서, for)</param>
+    public static void AddType(NamespaceSymbol root , Type type , bool host , TypeRegistry registry)
     {
         var attr = type.GetCustomAttribute<JyunoNamespaceAttribute>();
         string nsName = attr?.Name ?? type.Name;
         var ns = GetNamespace(root , nsName.Split('.'));
+        var extensions = registry.Extensions;
         foreach (var ext in type.GetCustomAttributes<JyunoExtendsAttribute>())
         {
             var key = ExtensionKey(ext.Type);
@@ -55,10 +88,15 @@ static class LibraryLoader
             if (!list.Contains(ns.FullName))
                 list.Add(ns.FullName);
         }
+        foreach (var named in type.GetCustomAttributes<JyunoTypeAttribute>())
+            registry.AddName(named.Name ?? stripArity(named.Type.Name) , named.Type , host);
         bool pureClass = type.GetCustomAttribute<PureAttribute>() is not null;
         foreach (var m in type.GetMethods(BindingFlags.Public | BindingFlags.Static))
         {
-            if (m.IsSpecialName || m.GetCustomAttribute<HiddenAttribute>() is not null)
+            // 숨긴 함수는 이름 없이 연산자, 인덱서, for로만 쓸수 있음
+            bool hidden = m.GetCustomAttribute<HiddenAttribute>() is not null;
+            if (m.IsSpecialName || hidden && m.GetCustomAttribute<JyunoOperatorAttribute>() is null
+                && m.GetCustomAttribute<JyunoIndexerAttribute>() is null && m.GetCustomAttribute<JyunoForEachAttribute>() is null)
                 continue;
             if (!supported(m))
                 continue;
@@ -67,7 +105,13 @@ static class LibraryLoader
             };
             var ps = m.GetParameters();
             overload.NeedsContext = ps.Length > 0 && ps[0].ParameterType == typeof(ExecContext);
-            addOverload(ns , m.Name , overload);
+            int k = overload.NeedsContext ? 1 : 0;
+            overload.Shape = ps.Length > k && ps[k].ParameterType == typeof(TypeShape);
+            if (overload.Shape && !(m.IsGenericMethodDefinition && m.GetGenericArguments().Length >= 1))
+                throw new ArgumentException($"'{m.Name}'의 TypeShape 매개변수는 제네릭 메서드에서만 쓸수 있습니다. (첫 타입 인자의 모양)");
+            if (!hidden)
+                addOverload(ns , m.Name , overload);
+            register(registry , ns , m , overload);
         }
         foreach (var f in type.GetFields(BindingFlags.Public | BindingFlags.Static))
         {
@@ -99,6 +143,45 @@ static class LibraryLoader
         }
     }
 
+    static string stripArity(string name)
+    {
+        int i = name.IndexOf('`');
+        return i < 0 ? name : name.Substring(0 , i);
+    }
+
+    // 연산자, 인덱서, for로 쓰는 함수
+    static void register(TypeRegistry registry , NamespaceSymbol ns , MethodInfo m , LibraryOverload overload)
+    {
+        var ps = overload.Parameters;
+        string full = ns.FullName + "." + m.Name;
+        foreach (var op in m.GetCustomAttributes<JyunoOperatorAttribute>())
+        {
+            bool unary = op.Op.EndsWith("x");
+            if (ps.Length != (unary ? 1 : 2) || m.ReturnType == typeof(void))
+                throw new ArgumentException($"연산자 함수 '{full}'은(는) 매개변수가 {(unary ? 1 : 2)}개이고 값을 돌려주어야 합니다.");
+            registry.AddOperator(op.Op , ps[0].ParameterType , overload , ns.FullName);
+            if (!unary && ExtensionKey(ps[1].ParameterType) != ExtensionKey(ps[0].ParameterType))
+                registry.AddOperator(op.Op , ps[1].ParameterType , overload , ns.FullName);
+        }
+        if (m.GetCustomAttribute<JyunoIndexerAttribute>() is not null)
+        {
+            if (ps.Length == 2 && m.ReturnType != typeof(void))
+                TypeRegistry.AddTo(registry.Getters , ps[0].ParameterType , overload , full);
+            else if (ps.Length == 3 && m.ReturnType == typeof(void))
+                TypeRegistry.AddTo(registry.Setters , ps[0].ParameterType , overload , full);
+            else
+                throw new ArgumentException($"인덱서 함수 '{full}'은(는) (값, 인덱스) → 원소 또는 (값, 인덱스, 원소) → void여야 합니다.");
+        }
+        if (m.GetCustomAttribute<JyunoForEachAttribute>() is not null)
+        {
+            var rt = m.ReturnType;
+            bool list = rt.IsArray || rt.IsGenericType && rt.GetGenericTypeDefinition() == typeof(List<>);
+            if (ps.Length != 1 || !list)
+                throw new ArgumentException($"for 함수 '{full}'은(는) 매개변수가 하나이고 리스트나 배열을 돌려주어야 합니다.");
+            TypeRegistry.AddTo(registry.ForEach , ps[0].ParameterType , overload , full);
+        }
+    }
+
     /// <summary>멤버 호출을 찾는 타입 (리스트는 List&lt;&gt;, 배열은 Array)</summary>
     public static Type ExtensionKey(Type t)
     {
@@ -106,6 +189,8 @@ static class LibraryLoader
             return typeof(Array);
         if (t.IsGenericType)
             return t.GetGenericTypeDefinition();
+        if (t.IsByRef)
+            return ExtensionKey(t.GetElementType()!);
         return t;
     }
 

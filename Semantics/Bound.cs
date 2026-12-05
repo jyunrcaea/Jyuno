@@ -26,6 +26,12 @@ public sealed class BLiteral : BExpr
 /// <summary>기본값 (<c>int x</c>처럼 값 없이 선언한 변수)</summary>
 public sealed class BDefault : BExpr { }
 
+/// <summary>타입의 모양 (Json.Deserialize처럼 TypeShape를 받는 라이브러리 함수에 마무리 단계가 넣는 인자)</summary>
+public sealed class BShape : BExpr
+{
+    public JType Of = null!;
+}
+
 public sealed class BVar : BExpr
 {
     public VariableSymbol Symbol = null!;

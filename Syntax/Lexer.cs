@@ -16,7 +16,7 @@ public sealed class Lexer
         "auto", "void", "true", "false", "null",
         "class", "struct", "interface", "base", "this",
         "sbyte", "byte", "short", "ushort", "int", "uint", "long", "ulong",
-        "float", "double", "decimal", "char", "bool", "string", "object",
+        "float", "double", "decimal", "char", "bool", "string", "object", "bigint",
     };
 
     readonly string src;
@@ -189,17 +189,10 @@ public sealed class Lexer
                 error(at , "숫자가 없습니다.");
                 body = "0";
             }
-            ulong value = 0;
-            bool overflow = false;
+            System.Numerics.BigInteger value = 0;
             foreach (char d in body)
-            {
-                ulong digit = (ulong)Convert.ToInt32(d.ToString() , 16);
-                ulong next = unchecked(value * (hex ? 16UL : 2UL) + digit);
-                if ((hex && value > ulong.MaxValue / 16) || (!hex && value > ulong.MaxValue / 2))
-                    overflow = true;
-                value = next;
-            }
-            if (overflow)
+                value = value * (hex ? 16 : 2) + Convert.ToInt32(d.ToString() , 16);
+            if (value > ulong.MaxValue && suffix != "n")
                 error(at , $"정수 상수 '{src.Substring(start , pos - start)}'가 너무 큽니다.");
             add(TokenKind.Integer , value.ToString(CultureInfo.InvariantCulture) , at , space , suffix);
             return;
@@ -268,6 +261,12 @@ public sealed class Lexer
                 advance();
                 s = "ul";
             }
+        }
+        else if (peek() == 'n')
+        {
+            // 123n: bigint
+            advance();
+            s = "n";
         }
         return s;
     }

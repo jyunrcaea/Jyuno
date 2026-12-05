@@ -23,6 +23,7 @@ Jyuno 스크립트는 프로그램이 넣어준 함수만 쓸수 있으므로, �
 - 멤버 호출 `s.Trim`, `xs.Add 4`와 스레드 `Jyuno.Thread { }`, `yield { }`, `lock { }` (프리뷰)
 - AOT(Native C#)와 Native JS: 스크립트를 C# 코드나 JavaScript 파일 하나로 바꿈 (프리뷰)
 - 클래스, 구조체, 인터페이스: 상속 `base = Animal "meow"`, 가상 함수, 형변환 `a -> Cat`, `this` (프리뷰)
+- 표준 API: Dictionary 리터럴 `["a": 1]`과 HashSet, Queue, Stack, PriorityQueue, 크기 제한 없는 정수 `bigint`(`10n`), Json(`Parse`, `Stringify`, 타입으로 읽는 `Deserialize`), `DateTime`/`TimeSpan`/`Stopwatch`, `String.Format`과 `StringBuilder`, 시드를 정한 `Random.New 42`, Base64, SHA-256 (프리뷰)
 
 언어 문법은 [Language/README.md](Language/README.md)를 보세요.
 
@@ -66,7 +67,7 @@ object? result = script.Run();                       // 최상위의 return 값
 
 | 멤버 | |
 |---|---|
-| `AddLibrary(JyunoLibrary...)` | Jyuno의 라이브러리 묶음. `new Runtime()`에는 계산만 하는 묶음(String, Char, Convert, List, Array)과 `Jyuno.Add`/`Jyuno.Sub`만 있고, `JyunoLibrary.Console`, `Math`, `Random`, `Time`(묶은 것 `Default`)은 넣어야 씁니다. 스레드 `JyunoLibrary.Thread`는 `Default`에 없습니다 (아래). |
+| `AddLibrary(JyunoLibrary...)` | Jyuno의 라이브러리 묶음. `new Runtime()`에는 계산만 하는 묶음(String, Char, Convert, List, Array, 컬렉션, BigInt, Json, DateTime/TimeSpan 계산, StringBuilder, Base64, Hash, 시드 Random)과 `Jyuno.Add`/`Jyuno.Sub`만 있고, `JyunoLibrary.Console`, `Math`, `Random`(시드 없는 난수, Guid), `Time`(Wait, `DateTime.Now`, Stopwatch, 묶은 것 `Default`)은 넣어야 씁니다. 스레드 `JyunoLibrary.Thread`는 `Default`에 없습니다 (아래). |
 | `AddFunction(name, delegate, pure)` | 호스트 함수. `"Game.Spawn"`처럼 점이 있으면 `Game` 네임스페이스에 들어갑니다. 같은 이름에 여러번 넣으면 오버로드가 됩니다. |
 | `AddVariadicFunction(name, Func<object?[], object?>)` | 인자 개수와 타입을 검사하지 않는 함수 |
 | `AddProperty<T>(name, getter, setter)` | 스크립트가 읽고(쓰는) 값 |
@@ -75,6 +76,8 @@ object? result = script.Run();                       // 최상위의 return 값
 | `Out`, `In` | Console 함수가 쓰는 곳 |
 | `CallDepthLimit` | 함수 호출 깊이의 상한 (기본 1000) |
 | `MaxThreads` | 스크립트가 한번에 실행할수 있는 스레드 수 (기본 16) |
+| `MaxStringLength`, `MaxCollectionCount` | 라이브러리가 만드는 문자열 길이와 컬렉션 원소 수의 상한 (기본 2^26). 넘으면 `JyunoLimitException` |
+| `MaxBigIntegerBits`, `MaxJsonDepth` | `bigint`의 비트 수 (기본 262144)와 Json 깊이 (기본 64)의 상한 |
 | `Import`, `ImportBase` | import 허용 설정 (아래) |
 | `DefaultMode` | 실행 방식의 기본값 (Interpret) |
 | `Compile(source, file, mode)`, `CompileFile(path, mode)`, `Run(source)` | 컴파일과 실행 |
@@ -167,14 +170,14 @@ const r = JyunoProgram.run({
 - 출력, 오류 메시지, 줄 번호를 Interpret, JIT와 같게 맞췄습니다 (숫자 표시, 정수 넘침, 실수를 정수로 바꾸기, 문자열과 리스트 함수). 테스트가 예제를 Node.js로도 실행해서 비교합니다.
 - `long`과 `ulong`은 2^53 미만이면 number, 그보다 크면 BigInt입니다. `object`에 담은 숫자와 문자는 .NET처럼 타입을 기억합니다 (`object`에 담은 `1`과 `1.0`은 같지 않음). 호스트 함수에는 그냥 값(number, BigInt, string, boolean, 배열)이 넘어갑니다.
 - 만들 때 오류가 나는 것: 스레드(`Jyuno.Thread`), `decimal`, 실행 중에 경로를 정하는 `import`, 호스트 속성(`AddProperty`). 호스트 상수(`AddConstant`)는 만들 때 값이 들어갑니다. 경로가 상수인 `import`는 그 파일을 함께 넣습니다.
-- `Random`은 `Math.random`(`Secure`는 `crypto`)을 씁니다. 삼각함수, 로그, 거듭제곱은 JavaScript 엔진의 결과라서 마지막 자리가 다를 수 있습니다. .NET 버전마다 다른 동작(실수를 `byte`로 바꾸기, `Math.Round`의 자릿수 반올림)은 .NET 11을 따릅니다.
+- 시드 없는 `Random`은 `Math.random`(`Secure`는 `crypto`)을 씁니다. `Random.New 시드`는 .NET과 같은 수열입니다. 삼각함수, 로그, 거듭제곱은 JavaScript 엔진의 결과라서 마지막 자리가 다를 수 있습니다. .NET 버전마다 다른 동작(실수를 `byte`로 바꾸기, `Math.Round`의 자릿수 반올림)은 .NET 11을 따릅니다.
 - `ttl`과 호출 깊이 제한(만들 때 `Runtime.CallDepthLimit`, `run`의 `callDepthLimit`)이 됩니다. `Wait`는 Node.js와 웹 워커에서는 `Atomics.wait`로, 브라우저의 메인 스레드에서는 바쁜 대기로 기다립니다.
 
 ### 실행 중단과 오류
 - 컴파일 오류: `JyunoCompileException` (`Errors`에 오류마다 파일, 줄, 칸)
 - 스크립트의 실행 오류: `JyunoException` (`Line`, `File`). 스크립트의 `catch`로 잡을수 있음
 - 잡지 않은 `throw`: `JyunoThrownException` (`Value`)
-- 한도(호출 깊이, 스택, 스레드 수): `JyunoLimitException`. 스크립트가 잡을수 없음
+- 한도(호출 깊이, 스택, 스레드 수, 문자열 길이, 원소 수, bigint 비트 수, Json 깊이): `JyunoLimitException`. 스크립트가 잡을수 없음
 - 취소: `Run(token)`의 토큰이 취소되면 `OperationCanceledException`. 반복과 함수 호출마다 확인하며 `finally` 안에서도 확인함
 - 호스트 함수가 던진 예외는 스크립트가 잡을수 없고, 실행 밖으로 원래 예외 그대로 나옵니다.
 

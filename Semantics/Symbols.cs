@@ -196,7 +196,11 @@ public sealed class LibraryOverload
     /// <summary>인자를 object?[]로 받는 호스트 함수 (인자 개수와 타입 검사 없음)</summary>
     public bool Variadic;
     public bool Host;
-    public ParameterInfo[] Parameters => NeedsContext ? Method.GetParameters().Skip(1).ToArray() : Method.GetParameters();
+    /// <summary>(실행 문맥 다음) 매개변수가 첫 타입 인자의 모양(TypeShape): 마무리 단계가 넣음</summary>
+    public bool Shape;
+    /// <summary>스크립트가 넣는 매개변수 (실행 문맥과 타입 모양은 뺌)</summary>
+    public ParameterInfo[] Parameters => Method.GetParameters().Skip(Hidden).ToArray();
+    public int Hidden => (NeedsContext ? 1 : 0) + (Shape ? 1 : 0);
 }
 
 public sealed class LibraryFunctionSymbol : Symbol

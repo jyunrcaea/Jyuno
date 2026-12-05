@@ -17,6 +17,8 @@ sealed partial class Checker
             return new BUnary { Op = u.Op , Operand = condition(u.Operand , c) , Type = PrimType.Bool };
         var x = bindExpr(u.Operand , c);
         var t = x.Type.Find();
+        if (t is ClrType && libraryOperator(u.Op switch { UnaryOp.Negate => "-x" , UnaryOp.Complement => "~x" , _ => "+x" } , new[] { x } , c , u.Pos) is BExpr userOp)
+            return userOp;
         var inner = Unifier.Underlying(t);
         bool lifted = t is NullableType;
         if (inner is TypeVar v)
@@ -30,7 +32,7 @@ sealed partial class Checker
         {
             if (u.Op == UnaryOp.Negate && p.Kind == Prim.ULong)
                 error(c , u.Pos , "ulong에는 단항 -를 쓸수 없습니다.");
-            else if (u.Op == UnaryOp.Complement && !r.IsIntegral)
+            else if (u.Op == UnaryOp.Complement && !r.IsIntegral && !r.IsBigInt)
                 error(c , u.Pos , $"'{p.Show()}'에는 ~를 쓸수 없습니다.");
             if (u.Op == UnaryOp.Negate && r.Kind == Prim.UInt)
                 r = PrimType.Long;
@@ -82,6 +84,10 @@ sealed partial class Checker
         }
         var lt = l.Type.Find();
         var rt = r.Type.Find();
+        // 라이브러리 타입의 연산자 (TimeSpan + TimeSpan 등). 문자열 잇기가 먼저
+        if ((lt is ClrType || rt is ClrType) && !(op == BinaryOp.Add && (Unifier.IsString(lt) || Unifier.IsString(rt)))
+            && libraryOperator(opText(op) , new[] { l , r } , c , pos) is BExpr userOp)
+            return userOp;
         switch (op)
         {
             case BinaryOp.Add when Unifier.IsString(lt) || Unifier.IsString(rt):
@@ -128,8 +134,10 @@ sealed partial class Checker
                         error(c , pos , "비트 이동의 왼쪽은 정수여야 합니다.");
                     node.Type = lt;
                 }
-                else if (lu is PrimType p && p.IsIntegral || lu is PrimType { Kind: Prim.Char })
+                else if (lu is PrimType p && (p.IsIntegral || p.IsBigInt) || lu is PrimType { Kind: Prim.Char })
                 {
+                    if (lt is NullableType && ((PrimType)lu).IsBigInt)
+                        error(c , pos , "null일수 있는 bigint에는 비트 이동을 쓸수 없습니다. null을 먼저 확인하세요.");
                     var promoted = Unifier.PromoteUnary((PrimType)lu)!;
                     node.Type = lt is NullableType ? new NullableType(promoted) : promoted;
                 }
@@ -145,6 +153,53 @@ sealed partial class Checker
         error(c , pos , "알수 없는 연산자입니다.");
         node.Type = new TypeVar();
         return node;
+    }
+
+    /// <summary>
+    /// 라이브러리 타입(<see cref="ClrType"/>) 값의 연산자 (<see cref="Library.JyunoOperatorAttribute"/>나 호스트 타입의 .NET 연산자).
+    /// 없으면 null. != 만 없으면 ==의 반대
+    /// </summary>
+    BExpr? libraryOperator(string op , BExpr[] operands , Ctx c , SourcePos pos)
+    {
+        var table = program.Runtime.Registry.Operators;
+        if (table.Count == 0)
+            return null;
+        var args = operands.Select(o => (Expr)new PreboundExpr { Bound = o , Pos = o.Pos }).ToList();
+        // 받을수 있는 오버로드가 없으면 기본 연산 (object == DateTime 등)
+        bool usable(LibraryFunctionSymbol f) =>
+            f.Overloads.Any(o => !o.Variadic && o.Parameters.Length == operands.Length && applicable(o , operands , args) >= 0);
+        LibraryFunctionSymbol? found = find(op);
+        if (found is not null && !usable(found))
+            found = null;
+        if (found is null && op == "!=" && find("==") is LibraryFunctionSymbol eq && usable(eq))
+        {
+            var call = callLibrary(eq , args , c , pos , null);
+            return new BUnary { Op = UnaryOp.Not , Operand = call , Type = PrimType.Bool , Pos = pos };
+        }
+        if (found is null)
+            return null;
+        return callLibrary(found , args , c , pos , null);
+
+        LibraryFunctionSymbol? find(string op)
+        {
+            LibraryFunctionSymbol? result = null;
+            foreach (var x in operands)
+            {
+                var t = x.Type.Find();
+                if (t is not ClrType)
+                    continue;
+                foreach (var key in extensionKeys(t))
+                {
+                    if (!table.TryGetValue((key, op) , out var sym))
+                        continue;
+                    result ??= new LibraryFunctionSymbol { Name = sym.Name , FullName = sym.FullName };
+                    foreach (var o in sym.Overloads)
+                        if (!result.Overloads.Any(e => e.Method == o.Method))
+                            result.Overloads.Add(o);
+                }
+            }
+            return result;
+        }
     }
 
     /// <summary>숫자 연산: 정해지지 않은 쪽은 상대 타입을 따르고, 둘 다 정해졌으면 C#의 숫자 승격</summary>
@@ -165,6 +220,11 @@ sealed partial class Checker
             }
             return lifted ? new NullableType(lv) : lv;
         }
+        // 정수만 되는 값(인덱스, 범위 등)과 bigint: 그 값은 기본 타입(long)으로 정하고 bigint로 승격
+        if (lu is TypeVar { Kind: VarKind.Integral } iv && ru is PrimType { IsBigInt: true })
+            lu = Unifier.Resolve(iv);
+        else if (ru is TypeVar { Kind: VarKind.Integral } iv2 && lu is PrimType { IsBigInt: true })
+            ru = Unifier.Resolve(iv2);
         if (lu is TypeVar v1)
         {
             if (!(ru is PrimType p1 && (p1.IsNumeric || p1.Kind == Prim.Char)) || !Unifier.Unify(v1 , ru))
@@ -185,7 +245,12 @@ sealed partial class Checker
         }
         if (lu is PrimType a && ru is PrimType b && Unifier.Promote(a , b) is PrimType p)
         {
-            if (integral && !p.IsIntegral)
+            if (lifted && p.IsBigInt && op is not (BinaryOp.Lt or BinaryOp.Gt or BinaryOp.Le or BinaryOp.Ge))
+            {
+                error(c , pos , $"null일수 있는 bigint에는 '{opText(op)}'를 쓸수 없습니다. null을 먼저 확인하세요.");
+                return p;
+            }
+            if (integral && !p.IsIntegral && !p.IsBigInt)
             {
                 error(c , pos , $"'{a.Show()}'와(과) '{b.Show()}'에는 '{opText(op)}'를 쓸수 없습니다. (정수만)");
                 return p;

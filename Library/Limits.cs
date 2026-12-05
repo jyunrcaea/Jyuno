@@ -1,0 +1,82 @@
+using System.Numerics;
+using Jyuno.Execution;
+
+namespace Jyuno.Library;
+
+/// <summary>
+/// 라이브러리 함수가 만드는 값의 크기 상한 (<see cref="Runtime.MaxStringLength"/> 등). 넘으면 잡을수 없는 <see cref="JyunoLimitException"/>.
+/// 실행 중이 아니면 (컴파일할 때 상수 계산) 기본값을 씁니다. Native JS 런타임도 같은 상한과 메시지를 씁니다.
+/// </summary>
+public static class Limits
+{
+    public const int DefaultMaxStringLength = 1 << 26;
+    public const int DefaultMaxCollectionCount = 1 << 26;
+    public const int DefaultMaxBigIntegerBits = 1 << 18;
+    public const int DefaultMaxJsonDepth = 64;
+
+    static Runtime? runtime => ExecContext.Current?.Runtime;
+
+    public static int MaxStringLength => runtime?.MaxStringLength ?? DefaultMaxStringLength;
+    public static int MaxCollectionCount => runtime?.MaxCollectionCount ?? DefaultMaxCollectionCount;
+    public static int MaxBigIntegerBits => runtime?.MaxBigIntegerBits ?? DefaultMaxBigIntegerBits;
+    public static int MaxJsonDepth => runtime?.MaxJsonDepth ?? DefaultMaxJsonDepth;
+
+    /// <summary>만들 문자열의 길이 확인</summary>
+    public static void Length(long length)
+    {
+        int max = MaxStringLength;
+        if (length > max)
+            throw new JyunoLimitException($"문자열이 너무 깁니다. (최대 {max}자)");
+    }
+
+    /// <summary>만든 문자열 확인 (그대로 돌려줌)</summary>
+    public static string Checked(string s)
+    {
+        Length(s.Length);
+        return s;
+    }
+
+    /// <summary>만들 리스트, 배열, 컬렉션의 원소 수 확인</summary>
+    public static void Count(long count)
+    {
+        int max = MaxCollectionCount;
+        if (count > max)
+            throw new JyunoLimitException($"원소가 너무 많습니다. (최대 {max}개)");
+    }
+
+    /// <summary>BigInteger의 크기 확인 (부호를 뺀 비트 수)</summary>
+    public static BigInteger Bits(BigInteger value)
+    {
+        int max = MaxBigIntegerBits;
+        if (BitLength(value) > max)
+            throw new JyunoLimitException($"bigint가 너무 큽니다. (최대 {max}비트)");
+        return value;
+    }
+
+    /// <summary>절댓값의 비트 수 (0은 0)</summary>
+    public static long BitLength(BigInteger value)
+    {
+        if (value.IsZero)
+            return 0;
+        var abs = BigInteger.Abs(value);
+#if NET5_0_OR_GREATER
+        return (long)abs.GetBitLength();
+#else
+        var bytes = abs.ToByteArray();
+        int last = bytes.Length - 1;
+        while (last > 0 && bytes[last] == 0)
+            last--;
+        int top = bytes[last];
+        int bits = 0;
+        while (top != 0)
+        {
+            bits++;
+            top >>= 1;
+        }
+        return (long)last * 8 + bits;
+#endif
+    }
+
+    /// <summary>오래 걸리는 라이브러리 함수 안에서 가끔 부름: 취소와 ttl의 시간만 확인 (스레드의 일시정지, 중지는 받지 않음)</summary>
+    public static void Poll() => ExecContext.Current?.Poll();
+}

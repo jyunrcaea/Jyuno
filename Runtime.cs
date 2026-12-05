@@ -36,20 +36,23 @@ public sealed class JyunoLibrary
     public static JyunoLibrary Console { get; } = new("Console" , typeof(ConsoleLibrary));
     /// <summary>Jyuno.Math (Abs, Max, Pow, Sqrt, PI 등)</summary>
     public static JyunoLibrary Math { get; } = new("Math" , typeof(MathLibrary));
-    /// <summary>Jyuno.Random (Next, NextDouble, Secure)</summary>
-    public static JyunoLibrary Random { get; } = new("Random" , typeof(RandomLibrary));
-    /// <summary>Jyuno.Wait (밀리초 동안 기다림. 취소와 ttl의 시간이 되면 바로 깨어남)</summary>
-    public static JyunoLibrary Time { get; } = new("Time" , typeof(TimeLibrary));
+    /// <summary>Jyuno.Random (Next, NextDouble, Secure), Guid.New, xs.Shuffle() (시드 없는 것)</summary>
+    public static JyunoLibrary Random { get; } = new("Random" , typeof(RandomLibrary) , typeof(ShuffleLibrary) , typeof(GuidLibrary));
+    /// <summary>Jyuno.Wait (밀리초 동안 기다림. 취소와 ttl의 시간이 되면 바로 깨어남), DateTime.Now/UtcNow/Today, Stopwatch</summary>
+    public static JyunoLibrary Time { get; } = new("Time" , typeof(TimeLibrary) , typeof(ClockLibrary) , typeof(StopwatchLibrary));
     /// <summary>
     /// 스레드: <c>Jyuno.Thread { }</c>와 <c>Jyuno.Threading</c> (t.Run, t.Pause, t.Resume, t.Stop, t.Join, t.State).
     /// 스크립트가 OS 스레드를 만들므로 <see cref="Default"/>에 없습니다. 메인 스레드에서만 API를 부를수 있는 호스트는 넣지 마세요.
     /// </summary>
     public static JyunoLibrary Thread { get; } = new("Thread" , typeof(ThreadLibrary) , typeof(ThreadingLibrary));
     /// <summary>Console, Math, Random, Time</summary>
-    public static JyunoLibrary Default { get; } = new("Default" , typeof(ConsoleLibrary) , typeof(MathLibrary) , typeof(RandomLibrary) , typeof(TimeLibrary));
+    public static JyunoLibrary Default { get; } = new("Default" , typeof(ConsoleLibrary) , typeof(MathLibrary) , typeof(RandomLibrary) , typeof(ShuffleLibrary) , typeof(GuidLibrary) , typeof(TimeLibrary) , typeof(ClockLibrary) , typeof(StopwatchLibrary));
 
     internal static readonly Type[] Essentials = {
-        typeof(StringLibrary), typeof(CharLibrary), typeof(ConvertLibrary), typeof(ListLibrary), typeof(ArrayLibrary)
+        typeof(StringLibrary), typeof(CharLibrary), typeof(ConvertLibrary), typeof(ListLibrary), typeof(ArrayLibrary),
+        typeof(DictionaryLibrary), typeof(KeyValuePairLibrary), typeof(HashSetLibrary), typeof(QueueLibrary), typeof(StackLibrary),
+        typeof(PriorityQueueLibrary), typeof(BigIntLibrary), typeof(JsonLibrary), typeof(JsonValueLibrary), typeof(DateTimeLibrary), typeof(TimeSpanLibrary),
+        typeof(StringBuilderLibrary), typeof(Base64Library), typeof(HashLibrary), typeof(SeededRandomLibrary),
     };
 }
 
@@ -59,13 +62,14 @@ public sealed class JyunoLibrary
 public sealed class Runtime
 {
     internal readonly NamespaceSymbol Root = new() { Name = "" };
-    /// <summary>멤버 호출(<c>x.F</c>): 값의 타입 → 함수를 찾을 네임스페이스 (<see cref="JyunoExtendsAttribute"/>)</summary>
-    internal readonly Dictionary<Type , List<string>> Extensions = new();
+    /// <summary>값의 타입에 묶인 것: 멤버 호출(<c>x.F</c>), 타입 이름, 연산자, 인덱서, for</summary>
+    internal readonly TypeRegistry Registry = new();
+    internal Dictionary<Type , List<string>> Extensions => Registry.Extensions;
 
     public Runtime()
     {
         foreach (var t in JyunoLibrary.Essentials)
-            LibraryLoader.AddType(Root , t , host: false , Extensions);
+            LibraryLoader.AddType(Root , t , host: false , Registry);
     }
 
     /// <summary>Console.Write가 쓰는 곳 (기본값 <see cref="System.Console.Out"/>)</summary>
@@ -76,6 +80,14 @@ public sealed class Runtime
     public int CallDepthLimit { get; set; } = 1000;
     /// <summary>스크립트가 한번에 실행할수 있는 스레드 수 (<see cref="JyunoLibrary.Thread"/>, 넘으면 <see cref="JyunoLimitException"/>)</summary>
     public int MaxThreads { get; set; } = 16;
+    /// <summary>라이브러리 함수가 만드는 문자열의 최대 길이 (String.Repeat, StringBuilder 등, 넘으면 <see cref="JyunoLimitException"/>)</summary>
+    public int MaxStringLength { get; set; } = Limits.DefaultMaxStringLength;
+    /// <summary>라이브러리 함수가 한번에 만드는 리스트, 배열, 컬렉션의 최대 원소 수 (넘으면 <see cref="JyunoLimitException"/>)</summary>
+    public int MaxCollectionCount { get; set; } = Limits.DefaultMaxCollectionCount;
+    /// <summary>bigint 값의 최대 비트 수 (곱셈, 거듭제곱, 비트 이동의 결과, 넘으면 <see cref="JyunoLimitException"/>)</summary>
+    public int MaxBigIntegerBits { get; set; } = Limits.DefaultMaxBigIntegerBits;
+    /// <summary>Json으로 읽고 쓰는 값의 최대 깊이 (넘으면 잡을수 있는 오류)</summary>
+    public int MaxJsonDepth { get; set; } = Limits.DefaultMaxJsonDepth;
     /// <summary>import를 어디까지 허용할지 (기본값 <see cref="ImportPolicy.Disabled"/>)</summary>
     public ImportPolicy Import { get; set; } = ImportPolicy.Disabled;
     /// <summary>문자열로 넘긴 코드의 import가 상대 경로를 찾는 기준 디렉토리 (null이면 현재 디렉토리)</summary>
@@ -90,7 +102,7 @@ public sealed class Runtime
     {
         foreach (var lib in libraries)
             foreach (var t in lib.Types)
-                LibraryLoader.AddType(Root , t , host: false , Extensions);
+                LibraryLoader.AddType(Root , t , host: false , Registry);
         return this;
     }
 
@@ -100,7 +112,7 @@ public sealed class Runtime
     /// </summary>
     public Runtime AddType(Type staticClass)
     {
-        LibraryLoader.AddType(Root , staticClass , host: true , Extensions);
+        LibraryLoader.AddType(Root , staticClass , host: true , Registry);
         return this;
     }
 

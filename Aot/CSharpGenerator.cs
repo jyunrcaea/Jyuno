@@ -525,6 +525,53 @@ sealed class CSharpGenerator
         return name;
     }
 
+    const string shapeType = "global::Jyuno.Library.TypeShape";
+    readonly Dictionary<string , string> shapes = new();
+    readonly HashSet<TypeSymbol> classShapes = new();
+
+    /// <summary>타입의 모양을 담은 필드 (Json.Deserialize가 받음, 원소의 모양이 먼저)</summary>
+    string shape(JType of)
+    {
+        var t = of.Find();
+        string key = t.Show();
+        if (shapes.TryGetValue(key , out var name))
+            return name;
+        string kind;
+        string element = "null", keyShape = "null", cls = "null";
+        Type clr = t.Clr;
+        switch (t)
+        {
+            case NullableType n: kind = "Nullable"; element = shape(n.Inner); break;
+            case PrimType p when p.Kind != Prim.Void:
+                kind = p.Kind == Prim.BigInt ? "BigInt" : ((Library.ShapeKind)(int)p.Kind).ToString();
+                break;
+            case ListType l: kind = "List"; element = shape(l.Element); break;
+            case ArrayType a: kind = "Array"; element = shape(a.Element); break;
+            case ClrType c when c.Definition == typeof(Dictionary<,>):
+                kind = "Dictionary";
+                element = shape(c.Args[1]);
+                keyShape = shape(c.Args[0]);
+                break;
+            case ClrType c when c.Definition == typeof(HashSet<>): kind = "HashSet"; element = shape(c.Args[0]); break;
+            case ClrType c when c.Definition == typeof(Library.JsonValue): kind = "Json"; break;
+            case ClrType c when c.Definition == typeof(DateTime): kind = "DateTime"; break;
+            case ClrType c when c.Definition == typeof(TimeSpan): kind = "TimeSpan"; break;
+            case UserType u: kind = "Class"; cls = classOf(u.Symbol); break;
+            default: kind = "Unsupported"; clr = typeof(object); break;
+        }
+        name = fresh("__s");
+        shapes[key] = name;
+        fields.Add($"readonly {shapeType} {name};");
+        init.Add($"{name} = new {shapeType}(global::Jyuno.Library.ShapeKind.{kind}, typeof({type(clr)}), {literal(key , typeof(string))}, {element}, {keyShape}, {cls});");
+        // 필드의 모양은 처음 쓸 때 만듦 (자기 자신을 가리키는 클래스)
+        if (t is UserType ut && classShapes.Add(ut.Symbol))
+        {
+            var parts = ut.Symbol.Fields.Select(f => shape(Unifier.Resolve(f.Type))).ToList();
+            init.Add($"{cls}.Shapes = () => new {shapeType}[] {{ {string.Join(", " , parts)} }};");
+        }
+        return name;
+    }
+
     /// <summary>새 객체를 만들고 생성자를 부르는 메서드</summary>
     string newObject(BNew n , Body body)
     {
@@ -580,6 +627,8 @@ sealed class CSharpGenerator
                 return literal(lit.Value , lit.Clr);
             case BDefault:
                 return defaultValue(e.Clr);
+            case BShape sh:
+                return shape(sh.Of);
             case BVar v:
                 if (v.Symbol.Const && v.Symbol.ConstReady)
                     return literal(v.Symbol.ConstValue , v.Clr);
@@ -664,6 +713,12 @@ sealed class CSharpGenerator
                     return $"({l} {(b.Op == BinaryOp.Eq ? "==" : "!=")} {r})";
                 return b.Op == BinaryOp.Eq ? eq : $"(!{eq})";
             }
+            case BinaryOp.Mul when b.OpType == typeof(System.Numerics.BigInteger):
+                return $"global::Jyuno.Library.BigOps.Mul({l}, {r})";
+            case BinaryOp.Shl when b.OpType == typeof(System.Numerics.BigInteger):
+                return $"global::Jyuno.Library.BigOps.Shl({l}, {r})";
+            case BinaryOp.Shr when b.OpType == typeof(System.Numerics.BigInteger):
+                return $"global::Jyuno.Library.BigOps.Shr({l}, {r})";
             case BinaryOp.Lt: return $"({l} < {r})";
             case BinaryOp.Gt: return $"({l} > {r})";
             case BinaryOp.Le: return $"({l} <= {r})";
@@ -701,6 +756,8 @@ sealed class CSharpGenerator
                     return $"global::Jyuno.Execution.Values.Index({x})";
                 return $"unchecked((int)({x}))";
             default:
+                if (s == typeof(System.Numerics.BigInteger) && (t == typeof(double) || t == typeof(float)))
+                    return $"global::Jyuno.Library.BigOps.{(t == typeof(double) ? "ToDouble" : "ToSingle")}({x})";
                 return $"unchecked(({type(t)})({x}))";
         }
     }
@@ -801,6 +858,8 @@ sealed class CSharpGenerator
             init.Add($"{field} = __p.{find}<{delegateType}>({literal(fullName(f) , typeof(string))}, {typeArray(userParams.Select(p => p.ParameterType))});");
             call = $"{field}({string.Join(", " , ps.Select((_ , i) => "a" + i))})";
         }
+        else if (Library.TypeRegistry.ClrOperator(m) is string op)
+            call = op.EndsWith("x" , StringComparison.Ordinal) ? $"{op.Substring(0 , op.Length - 1)}a0" : $"a0 {op} a1"; // .NET 연산자 메서드는 이름으로 부를수 없음
         else
             call = $"{methodName(m)}({string.Join(", " , ps.Select((_ , i) => "a" + i))})";
         string list = string.Join(", " , ps.Select((p , i) => $"{type(p.ParameterType)} a{i}"));
@@ -951,7 +1010,7 @@ sealed class CSharpGenerator
             return "\"\"";
         if (t.IsArray && t.GetArrayRank() == 1)
             return $"global::System.Array.Empty<{type(t.GetElementType()!)}>()";
-        if (t.IsGenericType && t.GetGenericTypeDefinition() == typeof(List<>))
+        if (Values.CreatesDefault(t))
             return $"new {type(t)}()";
         return $"default({type(t)})";
     }
@@ -959,6 +1018,7 @@ sealed class CSharpGenerator
     static bool canWrite(object? value , Type t) => value switch {
         null => !t.IsValueType || Nullable.GetUnderlyingType(t) is not null,
         bool or char or string or sbyte or byte or short or ushort or int or uint or long or ulong or float or double or decimal => true,
+        System.Numerics.BigInteger => true,
         _ => false
     };
 
@@ -983,6 +1043,9 @@ sealed class CSharpGenerator
             float v => real(v , "F"),
             double v => real(v , "D"),
             decimal v => $"({v.ToString(CultureInfo.InvariantCulture)}M)",
+            System.Numerics.BigInteger v => v >= long.MinValue && v <= long.MaxValue
+                ? $"new global::System.Numerics.BigInteger({(long)v}L)"
+                : $"global::System.Numerics.BigInteger.Parse({quote(v.ToString(CultureInfo.InvariantCulture))}, global::System.Globalization.CultureInfo.InvariantCulture)",
             _ => throw unsupported(value.GetType().Name + " 상수")
         };
         // 값의 타입과 자리의 타입이 다르면 (예: object 자리의 숫자) 바꿈

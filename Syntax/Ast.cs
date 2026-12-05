@@ -129,6 +129,13 @@ public sealed class ListExpr : Expr
     public required IReadOnlyList<Expr> Items { get; init; }
 }
 
+/// <summary>Dictionary 상수 <c>["a": 1, "b": 2]</c>, 빈 것은 <c>[:]</c></summary>
+public sealed class DictExpr : Expr
+{
+    public required IReadOnlyList<Expr> Keys { get; init; }
+    public required IReadOnlyList<Expr> Values { get; init; }
+}
+
 /// <summary>람다 <c>{ a, b => 본문 }</c></summary>
 public sealed class LambdaExpr : Expr
 {

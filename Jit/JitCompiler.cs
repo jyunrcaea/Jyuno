@@ -509,6 +509,8 @@ sealed class JitCompiler : Backend
                 return E.Constant(lit.Value , lit.Clr);
             case BDefault:
                 return E.Call(typeof(Values).GetMethod(nameof(Values.Default))!.MakeGenericMethod(e.Clr));
+            case BShape sh:
+                return E.Constant(Library.TypeShape.From(sh.Of , program.RuntimeClass) , typeof(Library.TypeShape));
             case BVar v:
                 if (v.Symbol.Const && v.Symbol.ConstReady)
                     return E.Constant(v.Symbol.ConstValue , v.Clr);
@@ -609,6 +611,13 @@ sealed class JitCompiler : Backend
                     return b.Op == BinaryOp.Eq ? E.Equal(l , r , false , null) : E.NotEqual(l , r , false , null);
                 return b.Op == BinaryOp.Eq ? eq : E.Not(eq);
             }
+            // bigint의 곱셈과 비트 이동은 크기 상한을 확인
+            case BinaryOp.Mul when b.OpType == typeof(System.Numerics.BigInteger):
+                return E.Multiply(l , r , typeof(Library.BigOps).GetMethod(nameof(Library.BigOps.Mul))!);
+            case BinaryOp.Shl when b.OpType == typeof(System.Numerics.BigInteger):
+                return E.LeftShift(l , r , typeof(Library.BigOps).GetMethod(nameof(Library.BigOps.Shl))!);
+            case BinaryOp.Shr when b.OpType == typeof(System.Numerics.BigInteger):
+                return E.RightShift(l , r , typeof(Library.BigOps).GetMethod(nameof(Library.BigOps.Shr))!);
             case BinaryOp.Lt: return E.LessThan(l , r , false , null);
             case BinaryOp.Gt: return E.GreaterThan(l , r , false , null);
             case BinaryOp.Le: return E.LessThanOrEqual(l , r , false , null);
@@ -647,6 +656,9 @@ sealed class JitCompiler : Backend
                 return index is not null ? E.Call(index , x) : E.Convert(x , typeof(int));
             }
             default:
+                // bigint → 실수는 .NET 버전과 관계없이 가장 가까운 값
+                if (s == typeof(System.Numerics.BigInteger) && (t == typeof(double) || t == typeof(float)))
+                    return E.Call(typeof(Library.BigOps).GetMethod(t == typeof(double) ? nameof(Library.BigOps.ToDouble) : nameof(Library.BigOps.ToSingle))! , x);
                 return E.Convert(x , t);
         }
     }

@@ -13,25 +13,28 @@ public sealed class Parser
     readonly List<Diagnostic> diagnostics;
     readonly string? file;
     int index;
-    /// <summary>이 파일이 선언한 타입 이름 (<c>Animal Make { }</c>를 함수 선언으로 읽기 위해)</summary>
+    /// <summary>이 파일이 선언한 타입과 라이브러리의 제네릭이 아닌 타입 이름 (<c>Animal Make { }</c>를 함수 선언으로 읽기 위해)</summary>
     readonly HashSet<string> typeNames = new();
 
     sealed class ParseError : Exception { }
 
-    Parser(List<Token> tokens , string? file , List<Diagnostic> diagnostics)
+    Parser(List<Token> tokens , string? file , List<Diagnostic> diagnostics , IEnumerable<string>? knownTypes)
     {
         this.tokens = tokens;
         this.file = file;
         this.diagnostics = diagnostics;
+        if (knownTypes is not null)
+            typeNames.UnionWith(knownTypes);
         for (int i = 0 ; i + 1 < tokens.Count ; i++)
             if (tokens[i].Kind == TokenKind.Keyword && tokens[i].Text is "class" or "struct" or "interface" && tokens[i + 1].Kind == TokenKind.Identifier)
                 typeNames.Add(tokens[i + 1].Text);
     }
 
-    public static CompilationUnit Parse(string source , string? file , List<Diagnostic> diagnostics)
+    /// <param name="knownTypes">라이브러리의 타입 이름 (<c>DateTime d</c>를 처음 값으로 선언하는 문장으로 읽음)</param>
+    public static CompilationUnit Parse(string source , string? file , List<Diagnostic> diagnostics , IEnumerable<string>? knownTypes = null)
     {
         var tokens = Lexer.Tokenize(source , file , diagnostics);
-        var parser = new Parser(tokens , file , diagnostics);
+        var parser = new Parser(tokens , file , diagnostics , knownTypes);
         return new CompilationUnit { Statements = parser.statements(top: true) , File = file };
     }
 
@@ -276,7 +279,7 @@ public sealed class Parser
     }
 
     static bool isTypeKeyword(string word) => word is "sbyte" or "byte" or "short" or "ushort" or "int" or "uint"
-        or "long" or "ulong" or "float" or "double" or "decimal" or "char" or "bool" or "string" or "object";
+        or "long" or "ulong" or "float" or "double" or "decimal" or "char" or "bool" or "string" or "object" or "bigint";
 
     // 식별자로 시작하는 문장이 List<int> xs = ... 같은 선언인지
     bool looksLikeTypedDeclaration()
@@ -619,10 +622,28 @@ public sealed class Parser
 
     static bool canCall(Expr head) => head is NameExpr or MemberExpr or IndexExpr or CallExpr;
 
+    // 대괄호 상수의 원소 (Dictionary의 키일수 있음: 바로 붙은 ':'는 함수 값 인자가 아니라 키와 값 사이)
+    bool keyColon;
+    Expr bracketItem()
+    {
+        bool saved = keyColon;
+        keyColon = true;
+        try
+        {
+            return fullExpr(noLambda: false);
+        }
+        finally
+        {
+            keyColon = saved;
+        }
+    }
+
     // 다음 토큰이 인자의 시작인지 (연산자는 인자를 시작하지 않음: F -1 은 F - 1)
     bool argStart(bool noLambda)
     {
         var t = peek();
+        if (keyColon && t.Kind == TokenKind.Colon && !t.SpaceBefore)
+            return false;
         return t.Kind switch {
             TokenKind.Identifier or TokenKind.Integer or TokenKind.Real or TokenKind.String or TokenKind.Char
                 or TokenKind.LParen or TokenKind.Colon or TokenKind.ColonColon or TokenKind.Bang or TokenKind.Tilde => true,
@@ -823,12 +844,32 @@ public sealed class Parser
             case TokenKind.LBracket:
             {
                 next();
+                // [:] 는 빈 Dictionary
+                if (at(TokenKind.Colon) && peek(1).Kind == TokenKind.RBracket)
+                {
+                    next();
+                    next();
+                    return new DictExpr { Keys = Array.Empty<Expr>() , Values = Array.Empty<Expr>() , Pos = t.Pos };
+                }
                 var items = new List<Expr>();
                 if (!at(TokenKind.RBracket))
                 {
-                    do
+                    items.Add(bracketItem());
+                    // ["a": 1, "b": 2] 는 Dictionary
+                    if (accept(TokenKind.Colon))
+                    {
+                        var values = new List<Expr> { fullExpr(noLambda: false) };
+                        while (accept(TokenKind.Comma))
+                        {
+                            items.Add(bracketItem());
+                            expect(TokenKind.Colon , "Dictionary 상수의 ':'");
+                            values.Add(fullExpr(noLambda: false));
+                        }
+                        expect(TokenKind.RBracket , "닫는 대괄호(])");
+                        return new DictExpr { Keys = items , Values = values , Pos = t.Pos };
+                    }
+                    while (accept(TokenKind.Comma))
                         items.Add(fullExpr(noLambda: false));
-                    while (accept(TokenKind.Comma));
                 }
                 expect(TokenKind.RBracket , "닫는 대괄호(])");
                 return new ListExpr { Items = items , Pos = t.Pos };
