@@ -554,6 +554,8 @@ sealed class CSharpGenerator
                 break;
             case ClrType c when c.Definition == typeof(HashSet<>): kind = "HashSet"; element = shape(c.Args[0]); break;
             case ClrType c when c.Definition == typeof(Library.JsonValue): kind = "Json"; break;
+            case ClrType c when c.Definition == typeof(DateTime): kind = "DateTime"; break;
+            case ClrType c when c.Definition == typeof(TimeSpan): kind = "TimeSpan"; break;
             case UserType u: kind = "Class"; cls = classOf(u.Symbol); break;
             default: kind = "Unsupported"; clr = typeof(object); break;
         }

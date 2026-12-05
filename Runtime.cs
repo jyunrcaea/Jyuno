@@ -38,20 +38,20 @@ public sealed class JyunoLibrary
     public static JyunoLibrary Math { get; } = new("Math" , typeof(MathLibrary));
     /// <summary>Jyuno.Random (Next, NextDouble, Secure)</summary>
     public static JyunoLibrary Random { get; } = new("Random" , typeof(RandomLibrary));
-    /// <summary>Jyuno.Wait (밀리초 동안 기다림. 취소와 ttl의 시간이 되면 바로 깨어남)</summary>
-    public static JyunoLibrary Time { get; } = new("Time" , typeof(TimeLibrary));
+    /// <summary>Jyuno.Wait (밀리초 동안 기다림. 취소와 ttl의 시간이 되면 바로 깨어남), DateTime.Now/UtcNow/Today, Stopwatch</summary>
+    public static JyunoLibrary Time { get; } = new("Time" , typeof(TimeLibrary) , typeof(ClockLibrary) , typeof(StopwatchLibrary));
     /// <summary>
     /// 스레드: <c>Jyuno.Thread { }</c>와 <c>Jyuno.Threading</c> (t.Run, t.Pause, t.Resume, t.Stop, t.Join, t.State).
     /// 스크립트가 OS 스레드를 만들므로 <see cref="Default"/>에 없습니다. 메인 스레드에서만 API를 부를수 있는 호스트는 넣지 마세요.
     /// </summary>
     public static JyunoLibrary Thread { get; } = new("Thread" , typeof(ThreadLibrary) , typeof(ThreadingLibrary));
     /// <summary>Console, Math, Random, Time</summary>
-    public static JyunoLibrary Default { get; } = new("Default" , typeof(ConsoleLibrary) , typeof(MathLibrary) , typeof(RandomLibrary) , typeof(TimeLibrary));
+    public static JyunoLibrary Default { get; } = new("Default" , typeof(ConsoleLibrary) , typeof(MathLibrary) , typeof(RandomLibrary) , typeof(TimeLibrary) , typeof(ClockLibrary) , typeof(StopwatchLibrary));
 
     internal static readonly Type[] Essentials = {
         typeof(StringLibrary), typeof(CharLibrary), typeof(ConvertLibrary), typeof(ListLibrary), typeof(ArrayLibrary),
         typeof(DictionaryLibrary), typeof(KeyValuePairLibrary), typeof(HashSetLibrary), typeof(QueueLibrary), typeof(StackLibrary),
-        typeof(PriorityQueueLibrary), typeof(BigIntLibrary), typeof(JsonLibrary), typeof(JsonValueLibrary),
+        typeof(PriorityQueueLibrary), typeof(BigIntLibrary), typeof(JsonLibrary), typeof(JsonValueLibrary), typeof(DateTimeLibrary), typeof(TimeSpanLibrary),
     };
 }
 

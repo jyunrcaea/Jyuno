@@ -21,6 +21,9 @@ public static class Values
             case char c: return c.ToString();
             case double d: return d.ToString("R" , CultureInfo.InvariantCulture);
             case float f: return f.ToString("R" , CultureInfo.InvariantCulture);
+            case DateTime dt: return Library.TimeOps.Show(dt);
+            case TimeSpan ts: return Library.TimeOps.Show(ts);
+            case System.Diagnostics.Stopwatch sw: return Library.TimeOps.Show(sw.Elapsed);
             case IFormattable fmt: return fmt.ToString(null , CultureInfo.InvariantCulture);
             case Delegate: return "function";
             case JyunoError e: return e.Message;
@@ -114,7 +117,7 @@ public static class Values
         }
     }
 
-    /// <summary>값 없이 선언하면 빈 것을 만드는 타입 (리스트, Dictionary, HashSet, Queue, Stack, PriorityQueue, StringBuilder)</summary>
+    /// <summary>값 없이 선언하면 빈 것을 만드는 타입 (리스트, Dictionary, HashSet, Queue, Stack, PriorityQueue, StringBuilder, Stopwatch)</summary>
     public static bool CreatesDefault(Type t)
     {
         if (t.IsGenericType)
@@ -123,7 +126,7 @@ public static class Values
             return def == typeof(List<>) || def == typeof(Dictionary<,>) || def == typeof(HashSet<>) || def == typeof(Queue<>)
                 || def == typeof(Stack<>) || def == typeof(Library.PriorityQueue<,>);
         }
-        return t == typeof(StringBuilder);
+        return t == typeof(StringBuilder) || t == typeof(System.Diagnostics.Stopwatch);
     }
 
     /// <summary>object끼리의 ==: 값으로 비교 (숫자는 같은 타입일 때만 같음)</summary>

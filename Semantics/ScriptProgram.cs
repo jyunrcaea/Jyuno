@@ -96,7 +96,7 @@ sealed class ScriptProgram
 
     UnitInfo parse(string source , string? file , UnitInfo? previous = null)
     {
-        var syntax = Parser.Parse(source , file , Errors);
+        var syntax = Parser.Parse(source , file , Errors , Runtime.Registry.Names.Where(n => !n.Value.IsGenericTypeDefinition).Select(n => n.Key));
         return new UnitInfo { File = file , Syntax = syntax , Previous = previous };
     }
 

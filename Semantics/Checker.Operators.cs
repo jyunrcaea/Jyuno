@@ -164,15 +164,21 @@ sealed partial class Checker
         var table = program.Runtime.Registry.Operators;
         if (table.Count == 0)
             return null;
+        var args = operands.Select(o => (Expr)new PreboundExpr { Bound = o , Pos = o.Pos }).ToList();
+        // 받을수 있는 오버로드가 없으면 기본 연산 (object == DateTime 등)
+        bool usable(LibraryFunctionSymbol f) =>
+            f.Overloads.Any(o => !o.Variadic && o.Parameters.Length == operands.Length && applicable(o , operands , args) >= 0);
         LibraryFunctionSymbol? found = find(op);
-        if (found is null && op == "!=" && find("==") is LibraryFunctionSymbol eq)
+        if (found is not null && !usable(found))
+            found = null;
+        if (found is null && op == "!=" && find("==") is LibraryFunctionSymbol eq && usable(eq))
         {
-            var call = callLibrary(eq , operands.Select(o => (Expr)new PreboundExpr { Bound = o , Pos = o.Pos }).ToList() , c , pos , null);
+            var call = callLibrary(eq , args , c , pos , null);
             return new BUnary { Op = UnaryOp.Not , Operand = call , Type = PrimType.Bool , Pos = pos };
         }
         if (found is null)
             return null;
-        return callLibrary(found , operands.Select(o => (Expr)new PreboundExpr { Bound = o , Pos = o.Pos }).ToList() , c , pos , null);
+        return callLibrary(found , args , c , pos , null);
 
         LibraryFunctionSymbol? find(string op)
         {

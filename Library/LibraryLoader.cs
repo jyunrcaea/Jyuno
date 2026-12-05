@@ -61,7 +61,9 @@ static class LibraryLoader
         bool pureClass = type.GetCustomAttribute<PureAttribute>() is not null;
         foreach (var m in type.GetMethods(BindingFlags.Public | BindingFlags.Static))
         {
-            if (m.IsSpecialName || m.GetCustomAttribute<HiddenAttribute>() is not null)
+            // 숨긴 함수는 이름 없이 연산자로만 쓸수 있음
+            bool hidden = m.GetCustomAttribute<HiddenAttribute>() is not null;
+            if (m.IsSpecialName || hidden && m.GetCustomAttribute<JyunoOperatorAttribute>() is null)
                 continue;
             if (!supported(m))
                 continue;
@@ -74,7 +76,8 @@ static class LibraryLoader
             overload.Shape = ps.Length > k && ps[k].ParameterType == typeof(TypeShape);
             if (overload.Shape && !(m.IsGenericMethodDefinition && m.GetGenericArguments().Length >= 1))
                 throw new ArgumentException($"'{m.Name}'의 TypeShape 매개변수는 제네릭 메서드에서만 쓸수 있습니다. (첫 타입 인자의 모양)");
-            addOverload(ns , m.Name , overload);
+            if (!hidden)
+                addOverload(ns , m.Name , overload);
             register(registry , ns , m , overload);
         }
         foreach (var f in type.GetFields(BindingFlags.Public | BindingFlags.Static))

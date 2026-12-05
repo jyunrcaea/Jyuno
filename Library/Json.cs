@@ -12,7 +12,7 @@ namespace Jyuno.Library;
 public enum ShapeKind
 {
     SByte, Byte, Short, UShort, Int, UInt, Long, ULong, Float, Double, Decimal, Char, Bool, String, Object, BigInt,
-    Nullable, List, Array, Dictionary, HashSet, Class, Json, Unsupported
+    Nullable, List, Array, Dictionary, HashSet, Class, Json, DateTime, TimeSpan, Unsupported
 }
 
 /// <summary>
@@ -74,6 +74,10 @@ public sealed class TypeShape
                 return new TypeShape(ShapeKind.HashSet , t.Clr , name , From(c.Args[0] , classOf));
             case ClrType c when c.Definition == typeof(JsonValue):
                 return new TypeShape(ShapeKind.Json , t.Clr , name);
+            case ClrType c when c.Definition == typeof(DateTime):
+                return new TypeShape(ShapeKind.DateTime , t.Clr , name);
+            case ClrType c when c.Definition == typeof(TimeSpan):
+                return new TypeShape(ShapeKind.TimeSpan , t.Clr , name);
             case UserType u:
                 return new TypeShape(ShapeKind.Class , t.Clr , name , cls: classOf(u.Symbol));
             default:
@@ -106,7 +110,7 @@ public sealed class TypeShape
             }
             case ClrType c when c.Definition == typeof(HashSet<>):
                 return problem(c.Args[0] , seen);
-            case ClrType c when c.Definition == typeof(JsonValue):
+            case ClrType c when c.Definition == typeof(JsonValue) || c.Definition == typeof(DateTime) || c.Definition == typeof(TimeSpan):
                 return null;
             case UserType u:
             {
@@ -506,6 +510,8 @@ sealed class JsonWriter
                 sb.Append(Values.Show(v));
                 return;
             case JsonValue j: json(j , depth); return;
+            case DateTime dt: quote(TimeOps.Show(dt , 'T')); return;
+            case TimeSpan ts: quote(TimeOps.Show(ts)); return;
             case ScriptObject o:
             {
                 open('{' , depth);
@@ -703,6 +709,10 @@ static class JsonReader
                 if (j.Kind == JsonValue.Kinds.Number && decimal.TryParse(j.Text! , NumberStyles.Float , CultureInfo.InvariantCulture , out var m))
                     return m;
                 throw mismatch(j , s);
+            case ShapeKind.DateTime:
+                return j.Kind == JsonValue.Kinds.String ? TimeOps.ParseDate(j.Text!) ?? throw mismatch(j , s) : throw mismatch(j , s);
+            case ShapeKind.TimeSpan:
+                return j.Kind == JsonValue.Kinds.String ? TimeOps.ParseSpan(j.Text!) ?? throw mismatch(j , s) : throw mismatch(j , s);
             case ShapeKind.List:
             {
                 if (j.Kind != JsonValue.Kinds.Array)

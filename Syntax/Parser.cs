@@ -13,25 +13,28 @@ public sealed class Parser
     readonly List<Diagnostic> diagnostics;
     readonly string? file;
     int index;
-    /// <summary>이 파일이 선언한 타입 이름 (<c>Animal Make { }</c>를 함수 선언으로 읽기 위해)</summary>
+    /// <summary>이 파일이 선언한 타입과 라이브러리의 제네릭이 아닌 타입 이름 (<c>Animal Make { }</c>를 함수 선언으로 읽기 위해)</summary>
     readonly HashSet<string> typeNames = new();
 
     sealed class ParseError : Exception { }
 
-    Parser(List<Token> tokens , string? file , List<Diagnostic> diagnostics)
+    Parser(List<Token> tokens , string? file , List<Diagnostic> diagnostics , IEnumerable<string>? knownTypes)
     {
         this.tokens = tokens;
         this.file = file;
         this.diagnostics = diagnostics;
+        if (knownTypes is not null)
+            typeNames.UnionWith(knownTypes);
         for (int i = 0 ; i + 1 < tokens.Count ; i++)
             if (tokens[i].Kind == TokenKind.Keyword && tokens[i].Text is "class" or "struct" or "interface" && tokens[i + 1].Kind == TokenKind.Identifier)
                 typeNames.Add(tokens[i + 1].Text);
     }
 
-    public static CompilationUnit Parse(string source , string? file , List<Diagnostic> diagnostics)
+    /// <param name="knownTypes">라이브러리의 타입 이름 (<c>DateTime d</c>를 처음 값으로 선언하는 문장으로 읽음)</param>
+    public static CompilationUnit Parse(string source , string? file , List<Diagnostic> diagnostics , IEnumerable<string>? knownTypes = null)
     {
         var tokens = Lexer.Tokenize(source , file , diagnostics);
-        var parser = new Parser(tokens , file , diagnostics);
+        var parser = new Parser(tokens , file , diagnostics , knownTypes);
         return new CompilationUnit { Statements = parser.statements(top: true) , File = file };
     }
 

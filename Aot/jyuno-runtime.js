@@ -701,6 +701,358 @@ const $ = (() => {
         cmp: (a, b) => a === null ? (b === null ? 0 : -1) : b === null ? 1 : inner.cmp(a, b),
     });
 
+    // ---------- 날짜와 시간 (.NET의 TimeOps와 같은 규칙과 메시지) ----------
+    const TPMS = 10000n, TPS = 10000000n, TPM = 600000000n, TPH = 36000000000n, TPD = 864000000000n;
+    const MAX_DATE = 3155378975999999999n, I64_MAX = 9223372036854775807n;
+    const dateRange = () => err('날짜가 범위를 벗어났습니다.');
+    const isLeap = (y) => y % 4 === 0 && (y % 100 !== 0 || y % 400 === 0);
+    const monthDays = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+    const daysIn = (y, m) => m === 2 && isLeap(y) ? 29 : monthDays[m - 1];
+    const pad = (v, w) => String(v).padStart(w, '0');
+    /** 0001-01-01부터 지난 날 → [년, 월, 일] (그레고리력) */
+    function civil(days) {
+        const z = days + 306;
+        const era = Math.floor(z / 146097);
+        const doe = z - era * 146097;
+        const yoe = Math.floor((doe - Math.floor(doe / 1460) + Math.floor(doe / 36524) - Math.floor(doe / 146096)) / 365);
+        const doy = doe - (365 * yoe + Math.floor(yoe / 4) - Math.floor(yoe / 100));
+        const mp = Math.floor((5 * doy + 2) / 153);
+        const d = doy - Math.floor((153 * mp + 2) / 5) + 1;
+        const m = mp < 10 ? mp + 3 : mp - 9;
+        const y = yoe + era * 400;
+        return [m <= 2 ? y + 1 : y, m, d];
+    }
+    /** 년 월 일 → 0001-01-01부터 지난 날 */
+    function daysFrom(y, m, d) {
+        if (m <= 2) y--;
+        const era = Math.floor(y / 400);
+        const yoe = y - era * 400;
+        const doy = Math.floor((153 * (m > 2 ? m - 3 : m + 9) + 2) / 5) + d - 1;
+        return era * 146097 + yoe * 365 + Math.floor(yoe / 4) - Math.floor(yoe / 100) + doy - 306;
+    }
+    /** 날짜 (DateTime): 0001-01-01부터 100나노초 단위 (BigInt) */
+    class JDate extends JVal {
+        constructor(t) { super(); this.t = t; }
+        parts() {
+            const days = Number(this.t / TPD), tod = Number(this.t % TPD);
+            const [y, m, d] = civil(days);
+            return { y, m, d, h: Math.floor(tod / 36000000000), mi: Math.floor(tod / 600000000) % 60, s: Math.floor(tod / 10000000) % 60, f: tod % 10000000, days };
+        }
+        show() { return showDate(this, ' '); }
+        equals(o) { return o instanceof JDate && o.t === this.t; }
+        compare(o) { return this.t < o.t ? -1 : this.t > o.t ? 1 : 0; }
+        key() { return 'D' + this.t; }
+    }
+    /** 시간 간격 (TimeSpan): 100나노초 단위 (BigInt) */
+    class JSpan extends JVal {
+        constructor(t) { super(); this.t = t; }
+        show() { return showSpan(this.t); }
+        equals(o) { return o instanceof JSpan && o.t === this.t; }
+        compare(o) { return this.t < o.t ? -1 : this.t > o.t ? 1 : 0; }
+        key() { return 'S' + this.t; }
+    }
+    T.date = { name: 'DateTime', def: new JDate(0n), eq: (a, b) => a.t === b.t, cmp: (a, b) => a.compare(b), show: (v) => v.show() };
+    T.span = { name: 'TimeSpan', def: new JSpan(0n), eq: (a, b) => a.t === b.t, cmp: (a, b) => a.compare(b), show: (v) => v.show() };
+    function showDate(d, sep) {
+        const p = d.parts();
+        const f = p.f === 0 ? '' : '.' + pad(p.f, 7).replace(/0+$/, '');
+        return pad(p.y, 4) + '-' + pad(p.m, 2) + '-' + pad(p.d, 2) + sep + pad(p.h, 2) + ':' + pad(p.mi, 2) + ':' + pad(p.s, 2) + f;
+    }
+    function showSpan(t) {
+        let r = '';
+        if (t < 0n) { r = '-'; t = -t; }
+        const days = t / TPD, rem = Number(t % TPD);
+        if (days > 0n) r += days + '.';
+        r += pad(Math.floor(rem / 36000000000), 2) + ':' + pad(Math.floor(rem / 600000000) % 60, 2) + ':' + pad(Math.floor(rem / 10000000) % 60, 2);
+        const f = rem % 10000000;
+        if (f > 0) r += '.' + pad(f, 7);
+        return r;
+    }
+    function addTicks(d, delta) {
+        const t = d.t + delta;
+        if (t < 0n || t > MAX_DATE) throw dateRange();
+        return new JDate(t);
+    }
+    /** 실수 × 단위 → 틱 (가장 가까운 정수, 0.5는 0에서 먼 쪽). 범위를 넘으면 null */
+    function roundTicks(value, unit) {
+        const t = value * unit;
+        if (t !== t || t >= 9223372036854775807 || t < -9223372036854775808) return null;
+        const r = t >= 0 ? Math.floor(t + 0.5) : -Math.floor(-t + 0.5);
+        if (r >= 9223372036854775807) return null;
+        return BigInt(r);
+    }
+    function addUnits(d, value, unit) {
+        const r = roundTicks(value, unit);
+        if (r === null) throw dateRange();
+        return addTicks(d, r);
+    }
+    function spanOf(value, unit) {
+        const r = roundTicks(value, unit);
+        if (r === null) throw overflow();
+        return new JSpan(r);
+    }
+    const checkSpan = (t) => { if (t > I64_MAX || t < I64_MIN) throw overflow(); return new JSpan(t); };
+    function addMonths(d, months) {
+        if (months < -120000 || months > 120000) throw dateRange();
+        const p = d.parts();
+        let m = p.m - 1 + months;
+        const y = p.y + Math.floor(m / 12);
+        m = ((m % 12) + 12) % 12 + 1;
+        if (y < 1 || y > 9999) throw dateRange();
+        const day = Math.min(p.d, daysIn(y, m));
+        return new JDate(BigInt(daysFrom(y, m, day)) * TPD + d.t % TPD);
+    }
+    function newDate(y, m, d, h, mi, s, ms) {
+        if (y < 1 || y > 9999 || m < 1 || m > 12 || d < 1 || d > daysIn(y, m) || h < 0 || h > 23 || mi < 0 || mi > 59 || s < 0 || s > 59 || ms < 0 || ms > 999)
+            throw err('날짜나 시간이 올바르지 않습니다.');
+        return new JDate(BigInt(daysFrom(y, m, d)) * TPD + BigInt(h) * TPH + BigInt(mi) * TPM + BigInt(s) * TPS + BigInt(ms) * TPMS);
+    }
+    const newSpan = (days, h, mi, s, ms) =>
+        checkSpan((((BigInt(days) * 24n + BigInt(h)) * 60n + BigInt(mi)) * 60n + BigInt(s)) * TPS + BigInt(ms) * TPMS);
+    const dayNames = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+    const monthNames = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+    /** 사용자 지정 형식 (yyyy, MM, dd, HH, hh, mm, ss, f~fffffff, tt, ddd, MMMM 등) */
+    function formatDate(d, format) {
+        if (format === null || format === undefined) throw nullRef();
+        const p = d.parts(), dow = (p.days + 1) % 7;
+        const bad = () => err('날짜 형식 문자열이 올바르지 않습니다.');
+        let r = '', i = 0;
+        while (i < format.length) {
+            const ch = format[i];
+            let run = 1;
+            while (i + run < format.length && format[i + run] === ch) run++;
+            switch (ch) {
+                case 'y': r += run <= 2 ? pad(p.y % 100, run) : pad(p.y, run); break;
+                case 'M': r += run <= 2 ? pad(p.m, run) : run === 3 ? monthNames[p.m - 1].slice(0, 3) : monthNames[p.m - 1]; break;
+                case 'd': r += run <= 2 ? pad(p.d, run) : run === 3 ? dayNames[dow].slice(0, 3) : dayNames[dow]; break;
+                case 'H': r += pad(p.h, Math.min(run, 2)); break;
+                case 'h': r += pad(p.h % 12 === 0 ? 12 : p.h % 12, Math.min(run, 2)); break;
+                case 'm': r += pad(p.mi, Math.min(run, 2)); break;
+                case 's': r += pad(p.s, Math.min(run, 2)); break;
+                case 't': { const ampm = p.h < 12 ? 'AM' : 'PM'; r += run === 1 ? ampm[0] : ampm; break; }
+                case 'f':
+                    if (run > 7) throw bad();
+                    r += pad(p.f, 7).slice(0, run);
+                    break;
+                case "'": case '"': {
+                    const end = format.indexOf(ch, i + 1);
+                    if (end < 0) throw bad();
+                    r += format.slice(i + 1, end);
+                    i = end + 1;
+                    continue;
+                }
+                case '\\':
+                    if (i + 1 >= format.length) throw bad();
+                    r += format[i + 1];
+                    i += 2;
+                    continue;
+                default:
+                    r += ch;
+                    i++;
+                    continue;
+            }
+            i += run;
+        }
+        return checkedString(r);
+    }
+    // 읽기: 숫자 count자리 (아니면 -1), 소수 1~7자리 → 틱 (없으면 -1)
+    function readDigits(st, count) {
+        const s = st.s;
+        if (st.i + count > s.length) return -1;
+        let v = 0;
+        for (let k = 0; k < count; k++) {
+            const x = s.charCodeAt(st.i + k);
+            if (x < 48 || x > 57) return -1;
+            v = v * 10 + (x - 48);
+        }
+        st.i += count;
+        return v;
+    }
+    const isDigitAt = (s, k) => k < s.length && s.charCodeAt(k) >= 48 && s.charCodeAt(k) <= 57;
+    function readFraction(st) {
+        const s = st.s, start = st.i;
+        let v = 0;
+        while (isDigitAt(s, st.i) && st.i - start < 7) v = v * 10 + (s.charCodeAt(st.i++) - 48);
+        const n = st.i - start;
+        if (n === 0) return -1;
+        for (let k = n; k < 7; k++) v *= 10;
+        return v;
+    }
+    /** 시:분[:초[.소수]] 다음 (st.i는 시의 앞) → 틱, 틀리면 null */
+    function readClock(st, hourDigits) {
+        const s = st.s;
+        const h = readDigits(st, hourDigits);
+        if (h < 0 || h > 23 || st.i >= s.length || s[st.i++] !== ':') return null;
+        const mi = readDigits(st, 2);
+        if (mi < 0 || mi > 59) return null;
+        let t = BigInt(h) * TPH + BigInt(mi) * TPM;
+        if (st.i < s.length && s[st.i] === ':') {
+            st.i++;
+            const sec = readDigits(st, 2);
+            if (sec < 0 || sec > 59) return null;
+            t += BigInt(sec) * TPS;
+            if (st.i < s.length && s[st.i] === '.') {
+                st.i++;
+                const f = readFraction(st);
+                if (f < 0) return null;
+                t += BigInt(f);
+            }
+        }
+        return t;
+    }
+    function parseDate(s) {
+        if (s === null || s === undefined) throw nullRef();
+        const st = { s, i: 0 };
+        const y = readDigits(st, 4);
+        if (y < 1 || st.i >= s.length || s[st.i++] !== '-') return null;
+        const m = readDigits(st, 2);
+        if (m < 1 || m > 12 || st.i >= s.length || s[st.i++] !== '-') return null;
+        const d = readDigits(st, 2);
+        if (d < 1 || d > daysIn(y, m)) return null;
+        let t = BigInt(daysFrom(y, m, d)) * TPD;
+        if (st.i === s.length) return new JDate(t);
+        if (s[st.i] !== 'T' && s[st.i] !== ' ') return null;
+        st.i++;
+        const clock = readClock(st, 2);
+        if (clock === null) return null;
+        t += clock;
+        if (st.i < s.length && s[st.i] === 'Z') st.i++;
+        else if (st.i < s.length && (s[st.i] === '+' || s[st.i] === '-')) {
+            const sign = s[st.i++] === '+' ? 1n : -1n;
+            const oh = readDigits(st, 2);
+            if (oh < 0 || oh > 23 || st.i >= s.length || s[st.i++] !== ':') return null;
+            const om = readDigits(st, 2);
+            if (om < 0 || om > 59) return null;
+            t -= sign * (BigInt(oh) * TPH + BigInt(om) * TPM);
+            if (t < 0n || t > MAX_DATE) return null;
+        }
+        return st.i === s.length ? new JDate(t) : null;
+    }
+    function parseSpan(s) {
+        if (s === null || s === undefined) throw nullRef();
+        const st = { s, i: 0 };
+        const negative = s.length > 0 && s[0] === '-';
+        if (negative) st.i++;
+        let start = st.i;
+        while (isDigitAt(s, st.i)) st.i++;
+        let days = 0n;
+        if (st.i < s.length && s[st.i] === '.') {
+            if (st.i === start || st.i - start > 8) return null;
+            days = BigInt(s.slice(start, st.i));
+            start = ++st.i;
+            while (isDigitAt(s, st.i)) st.i++;
+        }
+        const n = st.i - start;
+        if (n < 1 || n > 2) return null;
+        st.i = start;
+        const clock = readClock(st, n);
+        if (clock === null || st.i !== s.length) return null;
+        let t = days * TPD + clock;
+        if (negative) t = -t;
+        return t > I64_MAX || t < I64_MIN ? null : new JSpan(t);
+    }
+    const localTicks = (d) => BigInt(daysFrom(d.getFullYear(), d.getMonth() + 1, d.getDate())) * TPD
+        + BigInt(((d.getHours() * 60 + d.getMinutes()) * 60 + d.getSeconds()) * 1000 + d.getMilliseconds()) * TPMS;
+    const dateCmp = (a, b) => a.t < b.t ? -1 : a.t > b.t ? 1 : 0;
+    const DateTimeLibrary = {
+        New_3: (y, m, d) => newDate(y, m, d, 0, 0, 0, 0),
+        New_6: (y, m, d, h, mi, s) => newDate(y, m, d, h, mi, s, 0),
+        New_7: (y, m, d, h, mi, s, ms) => newDate(y, m, d, h, mi, s, ms),
+        FromTicks_1: (t) => { const b = BigInt(t); if (b < 0n || b > MAX_DATE) throw dateRange(); return new JDate(b); },
+        Parse_1: (s) => { const r = parseDate(s); if (r === null) throw err('날짜 형식이 올바르지 않습니다.'); return r; },
+        TryParse_1: (s) => parseDate(s),
+        IsLeapYear_1: (y) => { if (y < 1 || y > 9999) throw dateRange(); return isLeap(y); },
+        DaysInMonth_2: (y, m) => { if (y < 1 || y > 9999 || m < 1 || m > 12) throw dateRange(); return daysIn(y, m); },
+        Year_1: (d) => d.parts().y,
+        Month_1: (d) => d.parts().m,
+        Day_1: (d) => d.parts().d,
+        Hour_1: (d) => d.parts().h,
+        Minute_1: (d) => d.parts().mi,
+        Second_1: (d) => d.parts().s,
+        Millisecond_1: (d) => Math.floor(d.parts().f / 10000),
+        DayOfWeek_1: (d) => (d.parts().days + 1) % 7,
+        DayOfYear_1: (d) => { const p = d.parts(); return p.days - daysFrom(p.y, 1, 1) + 1; },
+        Ticks_1: (d) => lnorm(d.t),
+        Date_1: (d) => new JDate(d.t - d.t % TPD),
+        TimeOfDay_1: (d) => new JSpan(d.t % TPD),
+        AddYears_2: (d, n) => { if (n < -10000 || n > 10000) throw dateRange(); return addMonths(d, n * 12); },
+        AddMonths_2: (d, n) => addMonths(d, n),
+        AddDays_2: (d, v) => addUnits(d, v, 864000000000),
+        AddHours_2: (d, v) => addUnits(d, v, 36000000000),
+        AddMinutes_2: (d, v) => addUnits(d, v, 600000000),
+        AddSeconds_2: (d, v) => addUnits(d, v, 10000000),
+        AddMilliseconds_2: (d, v) => addUnits(d, v, 10000),
+        Add_2: (d, s) => addTicks(d, s.t),
+        Subtract_2: (a, b) => new JSpan(a.t - b.t),
+        Compare_2: dateCmp,
+        ToString_2: (d, f) => formatDate(d, f),
+        Plus_2: (d, s) => addTicks(d, s.t),
+        Minus_2: (d, s) => { if (s.t === I64_MIN) throw dateRange(); return addTicks(d, -s.t); },
+        Eq_2: (a, b) => a.t === b.t,
+        Lt_2: (a, b) => a.t < b.t,
+        Le_2: (a, b) => a.t <= b.t,
+        Gt_2: (a, b) => a.t > b.t,
+        Ge_2: (a, b) => a.t >= b.t,
+    };
+    const TimeSpanLibrary = {
+        New_3: (h, m, s) => newSpan(0, h, m, s, 0),
+        New_4: (d, h, m, s) => newSpan(d, h, m, s, 0),
+        New_5: (d, h, m, s, ms) => newSpan(d, h, m, s, ms),
+        FromTicks_1: (t) => new JSpan(BigInt(t)),
+        FromDays_1: (v) => spanOf(v, 864000000000),
+        FromHours_1: (v) => spanOf(v, 36000000000),
+        FromMinutes_1: (v) => spanOf(v, 600000000),
+        FromSeconds_1: (v) => spanOf(v, 10000000),
+        FromMilliseconds_1: (v) => spanOf(v, 10000),
+        Parse_1: (s) => { const r = parseSpan(s); if (r === null) throw err('시간 간격 형식이 올바르지 않습니다.'); return r; },
+        TryParse_1: (s) => parseSpan(s),
+        Days_1: (t) => Number(t.t / TPD),
+        Hours_1: (t) => Number(t.t / TPH % 24n),
+        Minutes_1: (t) => Number(t.t / TPM % 60n),
+        Seconds_1: (t) => Number(t.t / TPS % 60n),
+        Milliseconds_1: (t) => Number(t.t / TPMS % 1000n),
+        Ticks_1: (t) => lnorm(t.t),
+        TotalDays_1: (t) => Number(t.t) / 864000000000,
+        TotalHours_1: (t) => Number(t.t) / 36000000000,
+        TotalMinutes_1: (t) => Number(t.t) / 600000000,
+        TotalSeconds_1: (t) => Number(t.t) / 10000000,
+        TotalMilliseconds_1: (t) => Number(t.t) / 10000,
+        Duration_1: (t) => { if (t.t === I64_MIN) throw overflow(); return new JSpan(t.t < 0n ? -t.t : t.t); },
+        Negate_1: (t) => { if (t.t === I64_MIN) throw overflow(); return new JSpan(-t.t); },
+        Compare_2: dateCmp,
+        Add_2: (a, b) => checkSpan(a.t + b.t),
+        Subtract_2: (a, b) => checkSpan(a.t - b.t),
+        Neg_1: (t) => { if (t.t === I64_MIN) throw overflow(); return new JSpan(-t.t); },
+        Eq_2: (a, b) => a.t === b.t,
+        Lt_2: (a, b) => a.t < b.t,
+        Le_2: (a, b) => a.t <= b.t,
+        Gt_2: (a, b) => a.t > b.t,
+        Ge_2: (a, b) => a.t >= b.t,
+    };
+    const ClockLibrary = {
+        Now_0: () => new JDate(localTicks(new Date())),
+        UtcNow_0: () => new JDate(621355968000000000n + BigInt(Date.now()) * TPMS),
+        Today_0: () => { const t = localTicks(new Date()); return new JDate(t - t % TPD); },
+    };
+    /** 스톱워치: 밀리초 (performance.now) */
+    class JWatch extends JVal {
+        constructor() { super(); this.run = false; this.begin = 0; this.acc = 0; }
+        ms() { return this.acc + (this.run ? now() - this.begin : 0); }
+        ticks() { return BigInt(Math.round(this.ms() * 10000)); }
+        show() { return showSpan(this.ticks()); }
+    }
+    const StopwatchLibrary = {
+        New_0: () => new JWatch(),
+        StartNew_0: () => { const w = new JWatch(); w.run = true; w.begin = now(); return w; },
+        Start_1: (w) => { if (!nn(w).run) { w.run = true; w.begin = now(); } },
+        Stop_1: (w) => { if (nn(w).run) { w.acc += now() - w.begin; w.run = false; } },
+        Reset_1: (w) => { nn(w).run = false; w.acc = 0; },
+        Restart_1: (w) => { nn(w).acc = 0; w.run = true; w.begin = now(); },
+        IsRunning_1: (w) => nn(w).run,
+        Elapsed_1: (w) => new JSpan(nn(w).ticks()),
+        ElapsedMilliseconds_1: (w) => Math.floor(nn(w).ms()),
+    };
+
     // ---------- 문자 (.NET 규칙) ----------
     const isWhite = (code) => (code >= 9 && code <= 13) || code === 32 || code === 0x85 || code === 0xA0 || code === 0x1680 ||
         (code >= 0x2000 && code <= 0x200A) || code === 0x2028 || code === 0x2029 || code === 0x202F || code === 0x205F || code === 0x3000;
@@ -1263,6 +1615,8 @@ const $ = (() => {
             }
             if (v instanceof JBox) { count--; write(v.v, depth, !!v.t.float); return; }
             if (v instanceof JJson) { json(v, depth); return; }
+            if (v instanceof JDate) { quote(showDate(v, 'T')); return; }
+            if (v instanceof JSpan) { quote(v.show()); return; }
             if (v instanceof JObj) {
                 const cls = v.$c;
                 open('{', depth);
@@ -1370,6 +1724,11 @@ const $ = (() => {
             case 'bigint': if (j.k !== 2 || !isJsonInteger(j.v)) throw jsonMismatch(j, s); return jsonBig(j.v);
             case 'double': if (j.k !== 2) throw jsonMismatch(j, s); return Number(j.v);
             case 'float': if (j.k !== 2) throw jsonMismatch(j, s); return Math.fround(Number(j.v));
+            case 'datetime': case 'timespan': {
+                const r = j.k === 3 ? (s.k === 'datetime' ? parseDate(j.v) : parseSpan(j.v)) : null;
+                if (r === null) throw jsonMismatch(j, s);
+                return r;
+            }
             case 'list': case 'array': {
                 if (j.k !== 4) throw jsonMismatch(j, s);
                 const r = new Array(j.v.length);
@@ -1616,6 +1975,10 @@ const $ = (() => {
         BigIntLibrary,
         JsonLibrary,
         JsonValueLibrary,
+        DateTimeLibrary,
+        TimeSpanLibrary,
+        ClockLibrary,
+        StopwatchLibrary,
         ArrayLibrary: {
             Range_1: (t, n) => newList(t, range(t, 0, n)),
             Range_2: (t, s, n) => newList(t, range(t, s, n)),

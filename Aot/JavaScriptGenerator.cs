@@ -557,6 +557,8 @@ sealed class JavaScriptGenerator
                 break;
             case ClrType c when c.Definition == typeof(HashSet<>): kind = "set"; element = shape(c.Args[0]); break;
             case ClrType c when c.Definition == typeof(Library.JsonValue): kind = "json"; break;
+            case ClrType c when c.Definition == typeof(DateTime): kind = "datetime"; break;
+            case ClrType c when c.Definition == typeof(TimeSpan): kind = "timespan"; break;
             case UserType u: kind = "class"; cls = classOf(u.Symbol); break;
             default: kind = "unsupported"; break;
         }
@@ -628,6 +630,10 @@ sealed class JavaScriptGenerator
             var args = t.IsGenericType ? t.GetGenericArguments().Select(descriptor) : Enumerable.Empty<string>();
             return $"$.L.{name}.New_0({string.Join(", " , args)})";
         }
+        if (t == typeof(DateTime))
+            return "$.T.date.def";
+        if (t == typeof(TimeSpan))
+            return "$.T.span.def";
         return kind(t) switch {
             K.Bool => "false",
             K.Char => "'\\0'",
@@ -641,7 +647,7 @@ sealed class JavaScriptGenerator
     static readonly Dictionary<Type , string> defaultLibraries = new() {
         [typeof(Dictionary<,>)] = nameof(DictionaryLibrary), [typeof(HashSet<>)] = nameof(HashSetLibrary),
         [typeof(Queue<>)] = nameof(QueueLibrary), [typeof(Stack<>)] = nameof(StackLibrary),
-        [typeof(Library.PriorityQueue<,>)] = nameof(PriorityQueueLibrary), [typeof(System.Text.StringBuilder)] = "StringBuilderLibrary",
+        [typeof(Library.PriorityQueue<,>)] = nameof(PriorityQueueLibrary), [typeof(System.Text.StringBuilder)] = "StringBuilderLibrary", [typeof(System.Diagnostics.Stopwatch)] = nameof(StopwatchLibrary),
     };
 
     static bool elementIsFloat(Type t)
@@ -667,6 +673,10 @@ sealed class JavaScriptGenerator
         }
         if (t == typeof(ScriptObject))
             return "$.T.user";
+        if (t == typeof(DateTime))
+            return "$.T.date";
+        if (t == typeof(TimeSpan))
+            return "$.T.span";
         return "$.T." + kind(t) switch {
             K.I8 => "i8", K.U8 => "u8", K.I16 => "i16", K.U16 => "u16", K.I32 => "i32", K.U32 => "u32",
             K.I64 => "i64", K.U64 => "u64", K.F32 => "f32", K.F64 => "f64", K.Char => "char", K.Bool => "bool",
