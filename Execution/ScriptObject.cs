@@ -41,6 +41,11 @@ public sealed class ScriptClass
     internal Func<int , Delegate>? Resolver;
     /// <summary>검사기의 타입 (Interpret 엔진이 씀)</summary>
     internal object? Symbol;
+    /// <summary>필드마다 타입의 모양을 만드는 함수 (Json.Deserialize가 처음 쓸 때 부름)</summary>
+    [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
+    public Func<Library.TypeShape[]>? Shapes;
+    Library.TypeShape[]? fieldShapes;
+    internal Library.TypeShape[] FieldShapes => fieldShapes ??= Shapes?.Invoke() ?? throw new InvalidOperationException($"'{Name}'의 필드 모양이 없습니다.");
 
     /// <summary>이 타입이 <paramref name="target"/>이거나 그 자식(구현)인지</summary>
     public bool Is(ScriptClass target)

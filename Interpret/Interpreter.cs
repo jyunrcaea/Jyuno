@@ -378,6 +378,8 @@ sealed class Interpreter : Backend
                 return make(typeof(Const<>) , new[] { t } , lit.Value);
             case BDefault:
                 return make(typeof(DefaultValue<>) , new[] { t });
+            case BShape sh:
+                return new Const<Library.TypeShape>(Library.TypeShape.From(sh.Of , program.RuntimeClass));
             case BVar v:
                 if (v.Symbol.Const && v.Symbol.ConstReady)
                     return make(typeof(Const<>) , new[] { t } , v.Symbol.ConstValue);

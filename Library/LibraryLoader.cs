@@ -70,6 +70,10 @@ static class LibraryLoader
             };
             var ps = m.GetParameters();
             overload.NeedsContext = ps.Length > 0 && ps[0].ParameterType == typeof(ExecContext);
+            int k = overload.NeedsContext ? 1 : 0;
+            overload.Shape = ps.Length > k && ps[k].ParameterType == typeof(TypeShape);
+            if (overload.Shape && !(m.IsGenericMethodDefinition && m.GetGenericArguments().Length >= 1))
+                throw new ArgumentException($"'{m.Name}'의 TypeShape 매개변수는 제네릭 메서드에서만 쓸수 있습니다. (첫 타입 인자의 모양)");
             addOverload(ns , m.Name , overload);
             register(registry , ns , m , overload);
         }

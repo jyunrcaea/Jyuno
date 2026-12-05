@@ -561,7 +561,7 @@ sealed partial class Checker
 
     BExpr libraryFuncValue(LibraryFunctionSymbol lf , FuncType? eft , Ctx c , SourcePos pos)
     {
-        var usable = lf.Overloads.Where(o => !o.Variadic).ToList();
+        var usable = lf.Overloads.Where(o => !o.Variadic && !o.Shape).ToList();
         if (c.Constexpr)
             error(c , pos , "constexpr 함수에서는 함수 값을 쓸수 없습니다.");
         LibraryOverload? chosen = null;

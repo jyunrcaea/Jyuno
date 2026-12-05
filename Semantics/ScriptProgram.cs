@@ -217,6 +217,7 @@ sealed class ScriptProgram
             }).ToArray();
             var rc = new Execution.ScriptClass(t.FullName , t.IsStruct ? 1 : t.IsInterface ? 2 : 0 , baseClass ,
                 t.Fields.Select(f => f.Name).ToArray() , defaults , interfaces) { Symbol = t };
+            rc.Shapes = () => t.Fields.Select(f => Library.TypeShape.From(Unifier.Resolve(f.Type) , RuntimeClass)).ToArray();
             if (t.IsClass)
             {
                 rc.Table = new Delegate?[t.Slots.Count];

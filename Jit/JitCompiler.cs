@@ -509,6 +509,8 @@ sealed class JitCompiler : Backend
                 return E.Constant(lit.Value , lit.Clr);
             case BDefault:
                 return E.Call(typeof(Values).GetMethod(nameof(Values.Default))!.MakeGenericMethod(e.Clr));
+            case BShape sh:
+                return E.Constant(Library.TypeShape.From(sh.Of , program.RuntimeClass) , typeof(Library.TypeShape));
             case BVar v:
                 if (v.Symbol.Const && v.Symbol.ConstReady)
                     return E.Constant(v.Symbol.ConstValue , v.Clr);

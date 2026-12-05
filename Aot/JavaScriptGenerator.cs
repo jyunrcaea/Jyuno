@@ -529,6 +529,48 @@ sealed class JavaScriptGenerator
         return name;
     }
 
+    readonly Dictionary<string , string> shapes = new();
+    readonly HashSet<TypeSymbol> classShapes = new();
+
+    /// <summary>타입의 모양 상수 (Json.Deserialize가 받음, 원소의 모양이 먼저)</summary>
+    string shape(JType of)
+    {
+        var t = of.Find();
+        string key = t.Show();
+        if (shapes.TryGetValue(key , out var name))
+            return name;
+        string kind;
+        string element = "null", keyShape = "null", cls = "null";
+        switch (t)
+        {
+            case NullableType n: kind = "nullable"; element = shape(n.Inner); break;
+            case PrimType p when p.Kind != Prim.Void:
+                check(t.Clr);
+                kind = p.Kind == Prim.BigInt ? "bigint" : p.Kind.ToString().ToLowerInvariant();
+                break;
+            case ListType l: kind = "list"; element = shape(l.Element); break;
+            case ArrayType a: kind = "array"; element = shape(a.Element); break;
+            case ClrType c when c.Definition == typeof(Dictionary<,>):
+                kind = "dict";
+                element = shape(c.Args[1]);
+                keyShape = shape(c.Args[0]);
+                break;
+            case ClrType c when c.Definition == typeof(HashSet<>): kind = "set"; element = shape(c.Args[0]); break;
+            case ClrType c when c.Definition == typeof(Library.JsonValue): kind = "json"; break;
+            case UserType u: kind = "class"; cls = classOf(u.Symbol); break;
+            default: kind = "unsupported"; break;
+        }
+        name = fresh("$S");
+        shapes[key] = name;
+        prelude.Add($"const {name} = $.S({quote(kind)}, {quote(key)}, {element}, {keyShape}, {cls}, {(kind == "unsupported" ? "null" : descriptor(t.Clr))});");
+        if (t is UserType ut && classShapes.Add(ut.Symbol))
+        {
+            var parts = ut.Symbol.Fields.Select(f => shape(Unifier.Resolve(f.Type))).ToList();
+            prelude.Add($"{cls}.shapes = () => [{string.Join(", " , parts)}];");
+        }
+        return name;
+    }
+
     string variable(VariableSymbol v) =>
         names.TryGetValue(v , out var n) ? n : throw new InvalidOperationException($"변수 '{v.Name}'의 자리가 없습니다.");
 
@@ -645,6 +687,8 @@ sealed class JavaScriptGenerator
                 return literal(lit.Value , lit.Clr);
             case BDefault:
                 return defaultValue(e.Clr);
+            case BShape sh:
+                return shape(sh.Of);
             case BVar v:
                 if (v.Symbol.Const && v.Symbol.ConstReady)
                     return literal(v.Symbol.ConstValue , v.Clr);

@@ -525,6 +525,51 @@ sealed class CSharpGenerator
         return name;
     }
 
+    const string shapeType = "global::Jyuno.Library.TypeShape";
+    readonly Dictionary<string , string> shapes = new();
+    readonly HashSet<TypeSymbol> classShapes = new();
+
+    /// <summary>타입의 모양을 담은 필드 (Json.Deserialize가 받음, 원소의 모양이 먼저)</summary>
+    string shape(JType of)
+    {
+        var t = of.Find();
+        string key = t.Show();
+        if (shapes.TryGetValue(key , out var name))
+            return name;
+        string kind;
+        string element = "null", keyShape = "null", cls = "null";
+        Type clr = t.Clr;
+        switch (t)
+        {
+            case NullableType n: kind = "Nullable"; element = shape(n.Inner); break;
+            case PrimType p when p.Kind != Prim.Void:
+                kind = p.Kind == Prim.BigInt ? "BigInt" : ((Library.ShapeKind)(int)p.Kind).ToString();
+                break;
+            case ListType l: kind = "List"; element = shape(l.Element); break;
+            case ArrayType a: kind = "Array"; element = shape(a.Element); break;
+            case ClrType c when c.Definition == typeof(Dictionary<,>):
+                kind = "Dictionary";
+                element = shape(c.Args[1]);
+                keyShape = shape(c.Args[0]);
+                break;
+            case ClrType c when c.Definition == typeof(HashSet<>): kind = "HashSet"; element = shape(c.Args[0]); break;
+            case ClrType c when c.Definition == typeof(Library.JsonValue): kind = "Json"; break;
+            case UserType u: kind = "Class"; cls = classOf(u.Symbol); break;
+            default: kind = "Unsupported"; clr = typeof(object); break;
+        }
+        name = fresh("__s");
+        shapes[key] = name;
+        fields.Add($"readonly {shapeType} {name};");
+        init.Add($"{name} = new {shapeType}(global::Jyuno.Library.ShapeKind.{kind}, typeof({type(clr)}), {literal(key , typeof(string))}, {element}, {keyShape}, {cls});");
+        // 필드의 모양은 처음 쓸 때 만듦 (자기 자신을 가리키는 클래스)
+        if (t is UserType ut && classShapes.Add(ut.Symbol))
+        {
+            var parts = ut.Symbol.Fields.Select(f => shape(Unifier.Resolve(f.Type))).ToList();
+            init.Add($"{cls}.Shapes = () => new {shapeType}[] {{ {string.Join(", " , parts)} }};");
+        }
+        return name;
+    }
+
     /// <summary>새 객체를 만들고 생성자를 부르는 메서드</summary>
     string newObject(BNew n , Body body)
     {
@@ -580,6 +625,8 @@ sealed class CSharpGenerator
                 return literal(lit.Value , lit.Clr);
             case BDefault:
                 return defaultValue(e.Clr);
+            case BShape sh:
+                return shape(sh.Of);
             case BVar v:
                 if (v.Symbol.Const && v.Symbol.ConstReady)
                     return literal(v.Symbol.ConstValue , v.Clr);

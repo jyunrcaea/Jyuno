@@ -1014,6 +1014,429 @@ const $ = (() => {
         },
     };
 
+    // ---------- Json (.NET의 JsonParser, JsonWriter, JsonReader와 같은 규칙과 메시지) ----------
+    /** Json 값. k: 0 null, 1 bool, 2 숫자(원문), 3 문자열, 4 배열, 5 객체 (keys: 키 순서, index: 키 → 자리) */
+    class JJson extends JVal {
+        constructor(k, v, keys, index) { super(); this.k = k; this.v = v; this.keys = keys; this.index = index; }
+        show() { return jsonWrite(this, 0, null); }
+    }
+    const J_NULL = new JJson(0, null), J_TRUE = new JJson(1, true), J_FALSE = new JJson(1, false);
+    const jsonKinds = ['null', 'bool', 'number', 'string', 'array', 'object'];
+    const tooDeep = () => err(`Json이 너무 깊습니다. (최대 ${c.maxJsonDepth}단계)`);
+
+    function jsonParse(s) {
+        if (s === null || s === undefined) throw nullRef();
+        const n = s.length;
+        let i = 0, depth = 0;
+        const fail = (reason, at) => {
+            let line = 1, col = 1;
+            for (let k = 0; k < at && k < n; k++) {
+                if (s.charCodeAt(k) === 10) { line++; col = 1; }
+                else col++;
+            }
+            return err(`Json 형식이 올바르지 않습니다: ${reason} (${line}줄 ${col}칸)`);
+        };
+        const display = (ch) => { const x = ch.charCodeAt(0); return x < 0x20 ? '\\u' + x.toString(16).toUpperCase().padStart(4, '0') : ch; };
+        const unexpected = (at) => at >= n ? fail('Json이 중간에 끝났습니다', at) : fail(`'${display(s[at])}'을(를) 예상하지 못했습니다`, at);
+        const skip = () => {
+            while (i < n) {
+                const x = s.charCodeAt(i);
+                if (x === 32 || x === 9 || x === 10 || x === 13) i++;
+                else break;
+            }
+        };
+        const isDigit = (k) => { if (k >= n) return false; const x = s.charCodeAt(k); return x >= 48 && x <= 57; };
+        const digits = () => { while (isDigit(i)) i++; };
+        const hex = (ch) => { const x = ch.charCodeAt(0); return x >= 48 && x <= 57 ? x - 48 : x >= 97 && x <= 102 ? x - 87 : x >= 65 && x <= 70 ? x - 55 : -1; };
+        function word(w) {
+            for (let k = 0; k < w.length; k++)
+                if (i + k >= n || s[i + k] !== w[k]) throw unexpected(i + k);
+            i += w.length;
+        }
+        function number() {
+            const start = i;
+            if (s[i] === '-') i++;
+            if (i < n && s[i] === '0') i++;
+            else if (i < n && s[i] >= '1' && s[i] <= '9') digits();
+            else throw fail('숫자 형식이 잘못되었습니다', i);
+            if (i < n && s[i] === '.') {
+                i++;
+                if (!isDigit(i)) throw fail('숫자 형식이 잘못되었습니다', i);
+                digits();
+            }
+            if (i < n && (s[i] === 'e' || s[i] === 'E')) {
+                i++;
+                if (i < n && (s[i] === '+' || s[i] === '-')) i++;
+                if (!isDigit(i)) throw fail('숫자 형식이 잘못되었습니다', i);
+                digits();
+            }
+            return s.slice(start, i);
+        }
+        function str() {
+            i++;
+            const start = i;
+            while (i < n) {
+                const x = s.charCodeAt(i);
+                if (x === 34 || x === 92 || x < 0x20) break;
+                i++;
+            }
+            if (i < n && s.charCodeAt(i) === 34) return s.slice(start, i++);
+            let r = s.slice(start, i);
+            while (true) {
+                if (i >= n) throw unexpected(i);
+                const x = s.charCodeAt(i);
+                if (x === 34) { i++; return r; }
+                if (x < 0x20) throw fail('문자열 안에 제어 문자가 있습니다', i);
+                if (x !== 92) { r += s[i++]; continue; }
+                const at = i;
+                if (i + 1 >= n) throw unexpected(i + 1);
+                const e = s[i + 1];
+                i += 2;
+                switch (e) {
+                    case '"': r += '"'; break;
+                    case '\\': r += '\\'; break;
+                    case '/': r += '/'; break;
+                    case 'b': r += '\b'; break;
+                    case 'f': r += '\f'; break;
+                    case 'n': r += '\n'; break;
+                    case 'r': r += '\r'; break;
+                    case 't': r += '\t'; break;
+                    case 'u': {
+                        let code = 0;
+                        for (let k = 0; k < 4; k++) {
+                            if (i >= n) throw unexpected(i);
+                            const h = hex(s[i]);
+                            if (h < 0) throw fail('잘못된 이스케이프입니다', at);
+                            code = code * 16 + h;
+                            i++;
+                        }
+                        r += String.fromCharCode(code);
+                        break;
+                    }
+                    default: throw fail('잘못된 이스케이프입니다', at);
+                }
+            }
+        }
+        function enter() {
+            if (++depth > c.maxJsonDepth) throw tooDeep();
+            if ((depth & 15) === 0) poll();
+        }
+        function value() {
+            if (i >= n) throw unexpected(i);
+            const ch = s[i];
+            switch (ch) {
+                case 'n': word('null'); return J_NULL;
+                case 't': word('true'); return J_TRUE;
+                case 'f': word('false'); return J_FALSE;
+                case '"': return new JJson(3, str());
+                case '[': return array();
+                case '{': return object();
+            }
+            if (ch === '-' || (ch >= '0' && ch <= '9')) return new JJson(2, number());
+            throw unexpected(i);
+        }
+        function array() {
+            enter();
+            i++;
+            const items = [];
+            skip();
+            if (i < n && s[i] === ']') { i++; depth--; return new JJson(4, items); }
+            while (true) {
+                skip();
+                items.push(value());
+                skip();
+                if (i < n && s[i] === ',') { i++; continue; }
+                if (i < n && s[i] === ']') { i++; depth--; return new JJson(4, items); }
+                throw unexpected(i);
+            }
+        }
+        function object() {
+            enter();
+            i++;
+            const keys = [], values = [], index = new Map();
+            skip();
+            if (i < n && s[i] === '}') { i++; depth--; return new JJson(5, values, keys, index); }
+            while (true) {
+                skip();
+                if (!(i < n && s[i] === '"')) throw unexpected(i);
+                const key = str();
+                skip();
+                if (!(i < n && s[i] === ':')) throw unexpected(i);
+                i++;
+                skip();
+                const v = value();
+                // 같은 키가 또 나오면 처음 자리에 나중 값
+                const at = index.get(key);
+                if (at !== undefined) values[at] = v;
+                else { index.set(key, keys.length); keys.push(key); values.push(v); }
+                skip();
+                if (i < n && s[i] === ',') { i++; continue; }
+                if (i < n && s[i] === '}') { i++; depth--; return new JJson(5, values, keys, index); }
+                throw unexpected(i);
+            }
+        }
+        skip();
+        const v = value();
+        skip();
+        if (i < n) throw fail('Json 값 뒤에 다른 내용이 있습니다', i);
+        return v;
+    }
+
+    /** 값 → Json 문자열 (JSON.stringify의 모양, 숫자는 출력과 같은 모양). t: 값의 타입 (float인지) */
+    function jsonWrite(value, indent, t) {
+        if (indent < 0 || indent > 10) throw err('들여쓰기는 0부터 10까지입니다.');
+        const max = c.maxJsonDepth;
+        let out = '', count = 0;
+        const tooLong = () => limitFail(`문자열이 너무 깁니다. (최대 ${c.maxString}자)`);
+        const nl = (depth) => '\n' + ' '.repeat(depth * indent);
+        const open = (ch, depth) => { if (depth + 1 > max) throw tooDeep(); out += ch; };
+        const close = (ch, n, depth) => { if (n > 0 && indent > 0) out += nl(depth); out += ch; };
+        function item(k, v, depth, f) {
+            if (k > 0) out += ',';
+            if (indent > 0) out += nl(depth);
+            write(v, depth, f);
+        }
+        function member(k, key, v, depth, f) {
+            if (k > 0) out += ',';
+            if (indent > 0) out += nl(depth);
+            quote(key);
+            out += indent > 0 ? ': ' : ':';
+            write(v, depth, f);
+        }
+        // JSON.stringify와 같은 이스케이프 (짝 없는 서로게이트는 \udxxx)
+        function quote(s) {
+            let r = '"';
+            for (let k = 0; k < s.length; k++) {
+                const x = s.charCodeAt(k);
+                switch (x) {
+                    case 34: r += '\\"'; continue;
+                    case 92: r += '\\\\'; continue;
+                    case 8: r += '\\b'; continue;
+                    case 12: r += '\\f'; continue;
+                    case 10: r += '\\n'; continue;
+                    case 13: r += '\\r'; continue;
+                    case 9: r += '\\t'; continue;
+                }
+                if (x < 0x20) r += '\\u' + x.toString(16).padStart(4, '0');
+                else if (x >= 0xD800 && x <= 0xDBFF) {
+                    const y = k + 1 < s.length ? s.charCodeAt(k + 1) : 0;
+                    if (y >= 0xDC00 && y <= 0xDFFF) { r += s[k] + s[k + 1]; k++; }
+                    else r += '\\u' + x.toString(16);
+                }
+                else if (x >= 0xDC00 && x <= 0xDFFF) r += '\\u' + x.toString(16);
+                else r += s[k];
+            }
+            out += r + '"';
+            if (out.length > c.maxString) throw tooLong();
+        }
+        function items(list, depth, f) {
+            open('[', depth);
+            for (let k = 0; k < list.length; k++) item(k, list[k], depth + 1, f);
+            close(']', list.length, depth);
+        }
+        function json(j, depth) {
+            switch (j.k) {
+                case 0: out += 'null'; return;
+                case 1: out += j.v ? 'true' : 'false'; return;
+                case 2: out += j.v; return;
+                case 3: quote(j.v); return;
+                case 4: items(j.v, depth, false); return;
+                default:
+                    open('{', depth);
+                    for (let k = 0; k < j.keys.length; k++) member(k, j.keys[k], j.v[k], depth + 1, false);
+                    close('}', j.keys.length, depth);
+            }
+        }
+        function write(v, depth, f) {
+            if (out.length > c.maxString) throw tooLong();
+            if ((++count & 255) === 0) poll();
+            if (v === null || v === undefined) { out += 'null'; return; }
+            switch (typeof v) {
+                case 'boolean': out += v ? 'true' : 'false'; return;
+                case 'string': quote(v); return;
+                case 'bigint': out += v.toString(); return;
+                case 'number':
+                    if (!Number.isFinite(v)) throw err('Json에는 NaN과 Infinity를 쓸수 없습니다.');
+                    out += f ? showFloat(v) : showDouble(v);
+                    return;
+                case 'function': throw err('함수는 Json으로 바꿀수 없습니다.');
+            }
+            if (v instanceof JBox) { count--; write(v.v, depth, !!v.t.float); return; }
+            if (v instanceof JJson) { json(v, depth); return; }
+            if (v instanceof JObj) {
+                const cls = v.$c;
+                open('{', depth);
+                for (let k = 0; k < v.f.length; k++) member(k, cls.fields[k], v.f[k], depth + 1, !!cls.floats[k]);
+                close('}', v.f.length, depth);
+                return;
+            }
+            if (Array.isArray(v)) { items(v, depth, !!v.$f); return; }
+            if (v instanceof JDict) {
+                const s = v.s, fv = !!v.tv.float;
+                open('{', depth);
+                let k = 0;
+                for (let i = 0; i < s.k.length; i++)
+                    if (s.live[i]) member(k++, v.tk.show(s.k[i]), s.v[i], depth + 1, fv);
+                close('}', k, depth);
+                return;
+            }
+            if (v instanceof JPair) {
+                open('{', depth);
+                member(0, 'Key', v.Key, depth + 1, !!v.tk.float);
+                member(1, 'Value', v.Value, depth + 1, !!v.tv.float);
+                close('}', 2, depth);
+                return;
+            }
+            if (v instanceof JSet) { items(v.s.keys(), depth, !!v.t.float); return; }
+            if (v instanceof JQueue || v instanceof JStack || v instanceof JPQueue) { items(v.items(), depth, !!v.t.float); return; }
+            if (v instanceof ErrorValue) { quote(v.Message); return; }
+            throw err('이 값은 Json으로 바꿀수 없습니다.');
+        }
+        write(value, 0, !!(t && t.float));
+        return out;
+    }
+
+    // Json 값 → 스크립트 값 (모양을 따라). 모양: { k: 종류, n: 타입 이름, e: 원소, key: 키, c: 클래스, d: 타입 }
+    const S = (k, n, e, key, c, d) => ({ k, n, e, key, c, d });
+    const SH = {
+        string: S('string', 'string', null, null, null, T.string), bool: S('bool', 'bool', null, null, null, T.bool),
+        int: S('int', 'int', null, null, null, T.i32), long: S('long', 'long', null, null, null, T.i64),
+        double: S('double', 'double', null, null, null, T.f64), bigint: S('bigint', 'bigint', null, null, null, T.big),
+    };
+    const jsonDescribe = (j) => j.k === 0 ? 'null' : j.k === 1 ? (j.v ? 'true' : 'false') : j.k === 2 ? '숫자 ' + j.v : j.k === 3 ? '문자열' : j.k === 4 ? '배열' : '객체';
+    const jsonMismatch = (j, s) => err(`Json의 ${jsonDescribe(j)}을(를) '${s.n}'(으)로 바꿀수 없습니다.`);
+    const isJsonInteger = (t) => /^-?(0|[1-9][0-9]*)$/.test(t);
+    const isJsonNumber = (t) => /^-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?$/.test(t);
+    function jsonInteger(text, kind) {
+        if (!isJsonInteger(text) || text.length > 21) return null;
+        const v = BigInt(text);
+        const [min, max] = ranges[kind];
+        if (v < min || v > max) return null;
+        return kind === 'long' ? lnorm(v) : kind === 'ulong' ? unorm(v) : Number(v);
+    }
+    function jsonBig(text) {
+        // 자릿수로 먼저 거름 (아주 긴 숫자를 바꾸지 않음)
+        const digits = text.length - (text[0] === '-' ? 1 : 0);
+        if (digits > Math.floor(c.maxBits * 30103 / 100000) + 2) throw tooBig();
+        const v = BigInt(text);
+        if (bitLength(v) > c.maxBits) throw tooBig();
+        return v;
+    }
+    function jsonKey(key, s) {
+        let r;
+        switch (s.k) {
+            case 'string': r = key; break;
+            case 'char': r = key.length === 1 ? key : null; break;
+            case 'bool': r = key === 'true' ? true : key === 'false' ? false : null; break;
+            case 'bigint': r = isJsonInteger(key) ? jsonBig(key) : null; break;
+            case 'double': r = isJsonNumber(key) ? Number(key) : null; break;
+            case 'float': r = isJsonNumber(key) ? Math.fround(Number(key)) : null; break;
+            case 'nullable': return jsonKey(key, s.e);
+            default: r = ranges[s.k] ? jsonInteger(key, s.k) : null;
+        }
+        if (r === null) throw err(`Json 키 '${key}'을(를) '${s.n}'(으)로 바꿀수 없습니다.`);
+        return r;
+    }
+    // object로 읽을 때: 정수 모양이고 long에 들어가면 long, 아니면 double, 배열은 List<object?>, 객체는 Dictionary<string, object?>
+    function jsonNatural(j) {
+        switch (j.k) {
+            case 0: return null;
+            case 1: case 3: return j.v;
+            case 2: { const v = jsonInteger(j.v, 'long'); return v !== null ? box(v, T.i64) : box(Number(j.v), T.f64); }
+            case 4: return j.v.map(jsonNatural);
+            default: {
+                const d = new JDict(T.string, T.obj);
+                for (let k = 0; k < j.keys.length; k++) d.set(j.keys[k], jsonNatural(j.v[k]));
+                return d;
+            }
+        }
+    }
+    function jsonRead(j, s) {
+        switch (s.k) {
+            case 'json': return j;
+            case 'object': return jsonNatural(j);
+            case 'nullable': return j.k === 0 ? null : jsonRead(j, s.e);
+        }
+        if (j.k === 0) throw err(`Json의 null을 '${s.n}'에 넣을수 없습니다.`);
+        switch (s.k) {
+            case 'bool': if (j.k !== 1) throw jsonMismatch(j, s); return j.v;
+            case 'string': if (j.k !== 3) throw jsonMismatch(j, s); return j.v;
+            case 'char': if (j.k !== 3 || j.v.length !== 1) throw jsonMismatch(j, s); return j.v;
+            case 'sbyte': case 'byte': case 'short': case 'ushort': case 'int': case 'uint': case 'long': case 'ulong': {
+                const v = j.k === 2 ? jsonInteger(j.v, s.k) : null;
+                if (v === null) throw jsonMismatch(j, s);
+                return v;
+            }
+            case 'bigint': if (j.k !== 2 || !isJsonInteger(j.v)) throw jsonMismatch(j, s); return jsonBig(j.v);
+            case 'double': if (j.k !== 2) throw jsonMismatch(j, s); return Number(j.v);
+            case 'float': if (j.k !== 2) throw jsonMismatch(j, s); return Math.fround(Number(j.v));
+            case 'list': case 'array': {
+                if (j.k !== 4) throw jsonMismatch(j, s);
+                const r = new Array(j.v.length);
+                for (let k = 0; k < r.length; k++) r[k] = jsonRead(j.v[k], s.e);
+                return newList(s.e.d, r);
+            }
+            case 'set': {
+                if (j.k !== 4) throw jsonMismatch(j, s);
+                const r = new JSet(s.e.d);
+                for (const x of j.v) r.add(jsonRead(x, s.e));
+                return r;
+            }
+            case 'dict': {
+                if (j.k !== 5) throw jsonMismatch(j, s);
+                const d = new JDict(s.key.d, s.e.d);
+                for (let k = 0; k < j.keys.length; k++) d.set(jsonKey(j.keys[k], s.key), jsonRead(j.v[k], s.e));
+                return d;
+            }
+            case 'class': {
+                const cls = s.c;
+                if (cls.kind === 2) throw err(`인터페이스 '${s.n}'은(는) Json에서 만들수 없습니다.`);
+                if (j.k !== 5) throw jsonMismatch(j, s);
+                const o = cls.make();
+                const shapes = cls.fieldShapes || (cls.fieldShapes = cls.shapes());
+                for (let k = 0; k < j.keys.length; k++) {
+                    const f = cls.fields.indexOf(j.keys[k]);
+                    if (f >= 0) o.f[f] = jsonRead(j.v[k], shapes[f]);
+                }
+                return o;
+            }
+        }
+        throw err(`'${s.n}'은(는) Json에서 읽을수 없습니다.`);
+    }
+    const jnn = (j) => { if (j === null || j === undefined) throw nullRef(); return j; };
+    const jobj = (j) => { if (jnn(j).k !== 5) throw err('Json 값이 객체가 아닙니다.'); return j; };
+    const jitems = (j) => { if (jnn(j).k !== 4 && j.k !== 5) throw err('Json 값이 배열이나 객체가 아닙니다.'); return j.v; };
+    const JsonLibrary = {
+        Parse_1: (s) => jsonParse(s),
+        Stringify_1: (t, v) => jsonWrite(v, 0, t),
+        Stringify_2: (t, v, indent) => jsonWrite(v, indent, t),
+        Deserialize_2: (t, shape, x) => jsonRead(x instanceof JJson ? x : jsonParse(x), shape),
+    };
+    const JsonValueLibrary = {
+        Kind_1: (j) => jsonKinds[jnn(j).k],
+        IsNull_1: (j) => jnn(j).k === 0,
+        Get_2: (j, x) => {
+            if (typeof x === 'number') {
+                if (jnn(j).k !== 4) throw err('Json 값이 배열이 아닙니다.');
+                if (x < 0 || x >= j.v.length) throw index();
+                return j.v[x];
+            }
+            const at = jobj(j).index.get(nk(x));
+            if (at === undefined) throw err(`키 '${x}'이(가) 없습니다.`);
+            return j.v[at];
+        },
+        Has_2: (j, key) => jobj(j).index.has(nk(key)),
+        Count_1: (j) => jitems(j).length,
+        Keys_1: (j) => jobj(j).keys.slice(),
+        Items_1: (j) => jitems(j).slice(),
+        AsString_1: (j) => jsonRead(jnn(j), SH.string),
+        AsBool_1: (j) => jsonRead(jnn(j), SH.bool),
+        AsInt_1: (j) => jsonRead(jnn(j), SH.int),
+        AsLong_1: (j) => jsonRead(jnn(j), SH.long),
+        AsDouble_1: (j) => jsonRead(jnn(j), SH.double),
+        AsBigInt_1: (j) => jsonRead(jnn(j), SH.bigint),
+    };
+
     // ---------- 표준 라이브러리 (이름_매개변수 수, 제네릭은 타입을 먼저 받음) ----------
     const out = (text) => c.io.write(text);
     const L = {
@@ -1191,6 +1614,8 @@ const $ = (() => {
         },
         ...Collections,
         BigIntLibrary,
+        JsonLibrary,
+        JsonValueLibrary,
         ArrayLibrary: {
             Range_1: (t, n) => newList(t, range(t, 0, n)),
             Range_2: (t, s, n) => newList(t, range(t, s, n)),
@@ -1322,6 +1747,6 @@ const $ = (() => {
     return {
         c, L, T, show, showFloat, concat, concatStrings, objectEquals, i32, u32, i64, u64, cv, unwrap, unbox, unboxn, cast, toIndex,
         at, set, ch, floats, enter, slowTick, pushTtl, popTtl, isTtlOf, thrown, catchValue, box, boxn, plain, err, div0,
-        importUnit, host, run, nullRef, JClass, nn, copy, slice, as, fset, JVal, bi,
+        importUnit, host, run, nullRef, JClass, nn, copy, slice, as, fset, JVal, bi, S,
     };
 })();

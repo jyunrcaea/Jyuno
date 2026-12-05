@@ -794,7 +794,7 @@ sealed class Finalizer
                 }
                 c.Method = m;
                 var ps = m.GetParameters();
-                int skip = o.NeedsContext ? 1 : 0;
+                int skip = o.Hidden;
                 for (int i = 0 ; i < c.Args.Count ; i++)
                 {
                     var x = X(c.Args[i]);
@@ -802,6 +802,14 @@ sealed class Finalizer
                         x = new BCopy { Operand = x , Type = x.Type , Clr = typeof(ScriptObject) , Pos = x.Pos , Done = true };
                     var pt = ps[i + skip].ParameterType;
                     c.Args[i] = x.Clr == pt ? x : convTo(x , pt);
+                }
+                if (o.Shape)
+                {
+                    // 첫 타입 인자의 모양 (실행 문맥 다음 자리)
+                    var of = rt(c.TypeArgs![0]);
+                    if (Library.TypeShape.Problem(of) is string problem)
+                        error(c.Pos , problem);
+                    c.Args.Insert(0 , new BShape { Of = of , Type = new ClrType(typeof(Library.TypeShape)) , Clr = typeof(Library.TypeShape) , Pos = c.Pos , Done = true });
                 }
                 c.Clr = m.ReturnType;
                 if (c.Type.Clr != c.Clr && c.Clr != typeof(void))
@@ -850,7 +858,7 @@ sealed class Finalizer
             fv.Method = m;
             // 델리게이트 타입과 메서드의 모양이 같아야 함
             var ft = (FuncType)fv.Type;
-            var ps = m.GetParameters().Skip(fv.Overload.NeedsContext ? 1 : 0).Select(p => p.ParameterType).ToList();
+            var ps = m.GetParameters().Skip(fv.Overload.Hidden).Select(p => p.ParameterType).ToList();
             bool same = ps.Count == ft.Params.Count && ps.Zip(ft.Params , (a , b) => a == b.Find().Clr).All(x => x)
                 && (Unifier.IsVoid(ft.Return) ? m.ReturnType == typeof(void) : m.ReturnType == ft.Return.Find().Clr);
             if (!same)

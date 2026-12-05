@@ -12,7 +12,7 @@ public interface IShowable
 /// 우선순위 큐: 우선순위가 작은 것부터 꺼냄. 우선순위가 같으면 먼저 넣은 것부터 (안정).
 /// (.NET의 PriorityQueue는 같은 우선순위의 순서가 정해져 있지 않고 netstandard2.1에 없어서 따로 둠)
 /// </summary>
-public sealed class PriorityQueue<T, P> : IShowable
+public sealed class PriorityQueue<T, P> : IShowable , IItemList
 {
     struct Node
     {
@@ -100,6 +100,8 @@ public sealed class PriorityQueue<T, P> : IShowable
             result.Add(n.Item);
         return result;
     }
+
+    System.Collections.IList IItemList.ItemList() => ToList();
 
     public bool Contains(T item)
     {
