@@ -323,7 +323,7 @@ sealed partial class Checker
         var map = genericMap(best.Method);
         call.TypeArgs = map.Values.ToArray();
         var ps = best.Parameters;
-        var paramTypes = ps.Select(p => Unifier.FromClr(p.ParameterType , map)).ToArray();
+        var paramTypes = ps.Select(p => paramType(p , map)).ToArray();
         var final = new BExpr[args.Count];
         for (int i = 0 ; i < args.Count ; i++)
             if (bound[i] is BExpr b)
@@ -334,6 +334,13 @@ sealed partial class Checker
         call.Args = final.ToList();
         call.Type = Unifier.FromClr(best.Method.ReturnType , map);
         return call;
+    }
+
+    /// <summary>라이브러리 매개변수의 타입 (string? 처럼 null을 받는 참조 타입은 null 가능 타입)</summary>
+    static JType paramType(ParameterInfo p , IReadOnlyDictionary<Type , JType>? map)
+    {
+        var t = Unifier.FromClr(p.ParameterType , map);
+        return LibraryLoader.AcceptsNull(p) && t is not NullableType ? new NullableType(t) : t;
     }
 
     static Dictionary<Type , JType> genericMap(MethodInfo method)
@@ -384,7 +391,14 @@ sealed partial class Checker
                 s = 2;
             }
             else
-                s = match(p , bound[i]!.Type , local);
+            {
+                var a = bound[i]!.Type.Find();
+                // string? 매개변수: null 가능 인자는 안쪽 타입으로 맞춤
+                bool nullable = LibraryLoader.AcceptsNull(ps[i]);
+                if (nullable && a is NullableType na)
+                    a = na.Inner.Find();
+                s = nullable && a is TypeVar { Nullable: true } ? 1 : match(p , a , local);
+            }
             if (s < 0)
                 return -1;
             total += s;
@@ -594,7 +608,7 @@ sealed partial class Checker
             return new BError { Type = new TypeVar() , Pos = pos };
         }
         var map = genericMap(chosen.Method);
-        var ps = chosen.Parameters.Select(p => Unifier.FromClr(p.ParameterType , map)).ToList();
+        var ps = chosen.Parameters.Select(p => paramType(p , map)).ToList();
         var ret = Unifier.FromClr(chosen.Method.ReturnType , map);
         return new BFuncValue { Library = lf , Overload = chosen , Method = chosen.Method , TypeArgs = map.Values.ToArray() , Type = new FuncType(ps , ret) , Pos = pos };
     }

@@ -696,7 +696,7 @@ const $ = (() => {
     };
     // T?: null은 값보다 작음
     T.nullable = (inner) => ({
-        name: inner.name + '?', def: null, float: inner.float, show: (v) => v === null ? 'null' : inner.show(v),
+        name: inner.name + '?', inner, def: null, float: inner.float, show: (v) => v === null ? 'null' : inner.show(v),
         eq: (a, b) => a === null || b === null ? a === b : inner.eq(a, b),
         cmp: (a, b) => a === null ? (b === null ? 0 : -1) : b === null ? 1 : inner.cmp(a, b),
     });
@@ -1806,6 +1806,527 @@ const $ = (() => {
         BigInt_1: (j) => jsonRead(jnn(j), SH.bigint, []),
     };
 
+    // ---------- 서식 (TextFormat과 같은 규칙: 정확한 십진수로 계산) ----------
+    const badFmt = () => err('서식 문자열이 올바르지 않습니다.');
+    const f64v = new DataView(new ArrayBuffer(8));
+    const p10 = (k) => 10n ** BigInt(k);
+    /** 숫자 → { neg, digits(BigInt), exp, integral, bits } (|값| = digits × 10^exp), 숫자가 아니면 null */
+    function numOf(t, v) {
+        if (v === null || v === undefined || !t) return null;
+        if (t.inner) t = t.inner;
+        if (t === T.f32 || t === T.f64) return realNum(v);
+        const bits = t === T.i8 ? 8 : t === T.i16 ? 16 : t === T.i32 ? 32 : t === T.i64 ? 64 : 0;
+        if (bits || t === T.u8 || t === T.u16 || t === T.u32 || t === T.u64 || t === T.big) {
+            const b = BigInt(v);
+            return { neg: b < 0n, digits: b < 0n ? -b : b, exp: 0, integral: true, bits };
+        }
+        return null;
+    }
+    function realNum(d) {
+        if (d !== d) return { special: 'NaN' };
+        if (d === Infinity || d === -Infinity) return { special: d > 0 ? 'Infinity' : '-Infinity' };
+        f64v.setFloat64(0, d);
+        const hi = f64v.getUint32(0), lo = f64v.getUint32(4);
+        let e = (hi >>> 20) & 0x7FF;
+        let m = (BigInt(hi & 0xFFFFF) << 32n) | BigInt(lo);
+        if (e === 0) e = 1; else m |= 1n << 52n;
+        e -= 1075;
+        const n = { neg: (hi >>> 31) === 1, digits: 0n, exp: 0, integral: false, bits: 0 };
+        if (e >= 0) n.digits = m << BigInt(e);
+        else { n.digits = m * 5n ** BigInt(-e); n.exp = e; }
+        return n;
+    }
+    /** 값 × 10^frac을 반올림한 정수 (0.5는 0에서 먼 쪽) */
+    function scaled(n, frac) {
+        const shift = n.exp + frac;
+        if (shift >= 0) return n.digits * p10(shift);
+        const div = p10(-shift), q = n.digits / div;
+        return (n.digits % div) * 2n >= div ? q + 1n : q;
+    }
+    function splitAt(q, frac) {
+        let s = q.toString();
+        if (s.length <= frac) s = '0'.repeat(frac + 1 - s.length) + s;
+        return [s.slice(0, s.length - frac), s.slice(s.length - frac)];
+    }
+    function group(digits) {
+        if (digits.length <= 3) return digits;
+        const first = digits.length % 3;
+        let r = first > 0 ? digits.slice(0, first) : '';
+        for (let i = first; i < digits.length; i += 3) r += (r.length > 0 ? ',' : '') + digits.slice(i, i + 3);
+        return r;
+    }
+    const signed = (n, rounded, text) => n.neg && rounded !== 0n ? '-' + text : text;
+    function fixedPoint(n, frac, grouping) {
+        const q = scaled(n, frac);
+        let [i, f] = splitAt(q, frac);
+        if (grouping) i = group(i);
+        return signed(n, q, frac > 0 ? i + '.' + f : i);
+    }
+    function exponent(n, precision, e) {
+        let q, exp;
+        if (n.digits === 0n) { q = 0n; exp = 0; }
+        else {
+            const length = n.digits.toString().length;
+            exp = length - 1 + n.exp;
+            const shift = length - (precision + 1);
+            if (shift > 0) {
+                const div = p10(shift);
+                q = n.digits / div;
+                if ((n.digits % div) * 2n >= div) q += 1n;
+            }
+            else q = n.digits * p10(-shift);
+            if (q >= p10(precision + 1)) { q /= 10n; exp++; }
+        }
+        const m = q.toString().padStart(precision + 1, '0');
+        const text = m.slice(0, 1) + (precision > 0 ? '.' + m.slice(1) : '') + e + (exp < 0 ? '-' : '+') + String(Math.abs(exp)).padStart(3, '0');
+        return signed(n, q, text);
+    }
+    function customFormat(n, pattern) {
+        let prefix = '', suffix = '', seen = false, point = false, grouping = false, intZeros = 0, fracZeros = 0, fracHashes = 0;
+        const literal = (text) => { if (seen) suffix += text; else prefix += text; };
+        for (let i = 0; i < pattern.length; i++) {
+            const ch = pattern[i];
+            switch (ch) {
+                case "'": case '"': {
+                    const end = pattern.indexOf(ch, i + 1);
+                    if (end < 0) throw badFmt();
+                    literal(pattern.slice(i + 1, end));
+                    i = end;
+                    break;
+                }
+                case '\\':
+                    if (i + 1 >= pattern.length) throw badFmt();
+                    literal(pattern[++i]);
+                    break;
+                case '0': case '#':
+                    seen = true;
+                    if (point) { if (ch === '0') fracZeros = fracZeros + fracHashes + 1; else fracHashes++; }
+                    else if (ch === '0') intZeros++;
+                    break;
+                case '.':
+                    if (!point) { point = true; seen = true; }
+                    break;
+                case ',':
+                    if (seen && !point) grouping = true; else literal(',');
+                    break;
+                case '%':
+                    n.exp += 2;
+                    literal('%');
+                    break;
+                default:
+                    literal(ch);
+            }
+        }
+        const fracMax = fracZeros + fracHashes;
+        const q = scaled(n, fracMax);
+        let [ip, fp] = splitAt(q, fracMax);
+        let keep = fp.length;
+        while (keep > fracZeros && fp[keep - 1] === '0') keep--;
+        fp = fp.slice(0, keep);
+        ip = ip.replace(/^0+/, '');
+        if (ip.length < intZeros) ip = '0'.repeat(intZeros - ip.length) + ip;
+        if (grouping) ip = group(ip);
+        const text = prefix + (fp.length > 0 ? ip + '.' + fp : ip) + suffix;
+        return n.neg && q !== 0n ? '-' + text : text;
+    }
+    /** 값 하나의 서식 (t는 값의 타입, 비어 있으면 출력과 같은 모양) */
+    function formatValue(t, v, spec) {
+        if (spec === null || spec === undefined || spec === '') return t.show(v);
+        let d = t, x = v;
+        if (x instanceof JBox) { d = x.t; x = x.v; }
+        if (x instanceof JDate) return formatDate(x, spec);
+        const n = numOf(d, x);
+        if (n === null) return t.show(v);
+        if (n.special) return n.special;
+        const kind = spec[0];
+        if (!('DdXxFfNnEePpGg'.includes(kind) && spec.length <= 3 && /^[0-9]*$/.test(spec.slice(1))))
+            return customFormat(n, spec);
+        const precision = spec.length > 1 ? parseInt(spec.slice(1), 10) : null;
+        switch (kind) {
+            case 'D': case 'd':
+                if (!n.integral) throw badFmt();
+                return signed(n, n.digits, n.digits.toString().padStart(precision ?? 0, '0'));
+            case 'X': case 'x': {
+                if (!n.integral) throw badFmt();
+                let hex = (n.neg && n.bits > 0 ? (1n << BigInt(n.bits)) - n.digits : n.digits).toString(16);
+                if (kind === 'X') hex = hex.toUpperCase();
+                hex = hex.padStart(precision ?? 0, '0');
+                return n.neg && n.bits === 0 ? '-' + hex : hex;
+            }
+            case 'F': case 'f': return fixedPoint(n, precision ?? 2, false);
+            case 'N': case 'n': return fixedPoint(n, precision ?? 2, true);
+            case 'E': case 'e': return exponent(n, precision ?? 6, kind);
+            case 'P': case 'p': n.exp += 2; return fixedPoint(n, precision ?? 2, true) + ' %';
+            default: return t.show(v);
+        }
+    }
+    /** "{0}, {1:F2}, {2,5}" (args: [타입, 값]의 배열) */
+    function textFormat(format, args) {
+        if (format === null || format === undefined) throw nullRef();
+        const num = (j) => {
+            const start = j;
+            let v = 0;
+            while (j < format.length && format[j] >= '0' && format[j] <= '9' && j - start < 6) v = v * 10 + (format.charCodeAt(j++) - 48);
+            return [j === start ? -1 : v, j];
+        };
+        let sb = '', i = 0;
+        while (i < format.length) {
+            const ch = format[i];
+            if (ch === '}') {
+                if (format[i + 1] === '}') { sb += '}'; i += 2; continue; }
+                throw badFmt();
+            }
+            if (ch !== '{') { sb += ch; i++; continue; }
+            if (format[i + 1] === '{') { sb += '{'; i += 2; continue; }
+            let [index, j] = num(i + 1);
+            if (index < 0) throw badFmt();
+            let align = 0;
+            if (format[j] === ',') {
+                j++;
+                const left = format[j] === '-';
+                if (left) j++;
+                let a;
+                [a, j] = num(j);
+                if (a < 0) throw badFmt();
+                align = left ? -a : a;
+            }
+            let spec = null;
+            if (format[j] === ':') {
+                const end = format.indexOf('}', j + 1);
+                if (end < 0) throw badFmt();
+                spec = format.slice(j + 1, end);
+                j = end;
+            }
+            if (j >= format.length || format[j] !== '}') throw badFmt();
+            if (index >= args.length) throw err(`서식의 인자 번호 ${index}이(가) 범위를 벗어났습니다.`);
+            let text = formatValue(args[index][0], args[index][1], spec);
+            const width = Math.abs(align);
+            limitLength(sb.length + Math.max(width, text.length));
+            if (text.length < width) text = align > 0 ? text.padStart(width) : text.padEnd(width);
+            sb += text;
+            i = j + 1;
+        }
+        return sb;
+    }
+
+    // ---------- StringBuilder ----------
+    class JBuilder extends JVal {
+        constructor() { super(); this.s = ''; }
+        show() { return this.s; }
+    }
+    const sbAdd = (sb, s) => { limitLength(nn(sb).s.length + s.length); sb.s += s; };
+    const StringBuilderLibrary = {
+        New_0: () => new JBuilder(),
+        Append_2: (t, sb, v) => sbAdd(sb, t.show(v)),
+        AppendLine_1: (sb) => sbAdd(sb, '\n'),
+        AppendLine_2: (t, sb, v) => sbAdd(sb, t.show(v) + '\n'),
+        Insert_3: (t, sb, i, v) => {
+            const s = t.show(v);
+            if (i < 0 || i > nn(sb).s.length) throw index();
+            limitLength(sb.s.length + s.length);
+            sb.s = sb.s.slice(0, i) + s + sb.s.slice(i);
+        },
+        Remove_3: (sb, start, n) => {
+            if (start < 0 || n < 0 || start + n > nn(sb).s.length) throw index();
+            sb.s = sb.s.slice(0, start) + sb.s.slice(start + n);
+        },
+        Clear_1: (sb) => { nn(sb).s = ''; },
+        Length_1: (sb) => nn(sb).s.length,
+        ToString_1: (sb) => nn(sb).s,
+    };
+
+    // ---------- UTF-8, Base64, 해시 ----------
+    /** 문자열 → UTF-8 (짝 없는 서로게이트는 U+FFFD, .NET과 같음) */
+    function utf8(s) {
+        const out = new Uint8Array(s.length * 3);
+        let o = 0;
+        for (let i = 0; i < s.length; i++) {
+            let c = s.charCodeAt(i);
+            if (c >= 0xD800 && c <= 0xDFFF) {
+                const d = i + 1 < s.length ? s.charCodeAt(i + 1) : 0;
+                if (c <= 0xDBFF && d >= 0xDC00 && d <= 0xDFFF) { c = 0x10000 + ((c - 0xD800) << 10) + (d - 0xDC00); i++; }
+                else c = 0xFFFD;
+            }
+            if (c < 0x80) out[o++] = c;
+            else if (c < 0x800) { out[o++] = 0xC0 | (c >> 6); out[o++] = 0x80 | (c & 63); }
+            else if (c < 0x10000) { out[o++] = 0xE0 | (c >> 12); out[o++] = 0x80 | ((c >> 6) & 63); out[o++] = 0x80 | (c & 63); }
+            else { out[o++] = 0xF0 | (c >> 18); out[o++] = 0x80 | ((c >> 12) & 63); out[o++] = 0x80 | ((c >> 6) & 63); out[o++] = 0x80 | (c & 63); }
+        }
+        return out.subarray(0, o);
+    }
+    /** UTF-8 → 문자열 (틀린 바이트가 있으면 오류) */
+    function utf8Decode(b) {
+        const bad = () => err('UTF-8 형식이 올바르지 않습니다.');
+        const units = [], parts = [];
+        for (let i = 0; i < b.length;) {
+            const x = b[i];
+            let cp, need, min;
+            if (x < 0x80) { cp = x; need = 0; min = 0; }
+            else if (x >= 0xC2 && x <= 0xDF) { cp = x & 0x1F; need = 1; min = 0x80; }
+            else if (x >= 0xE0 && x <= 0xEF) { cp = x & 0x0F; need = 2; min = 0x800; }
+            else if (x >= 0xF0 && x <= 0xF4) { cp = x & 0x07; need = 3; min = 0x10000; }
+            else throw bad();
+            if (need > 0 && i + need >= b.length) throw bad();
+            for (let k = 1; k <= need; k++) {
+                const y = b[i + k];
+                if ((y & 0xC0) !== 0x80) throw bad();
+                cp = (cp << 6) | (y & 63);
+            }
+            if (cp < min || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) throw bad();
+            if (cp >= 0x10000) { cp -= 0x10000; units.push(0xD800 + (cp >> 10), 0xDC00 + (cp & 1023)); }
+            else units.push(cp);
+            i += need + 1;
+            if (units.length >= 8192) { parts.push(String.fromCharCode.apply(null, units)); units.length = 0; }
+        }
+        parts.push(String.fromCharCode.apply(null, units));
+        return parts.join('');
+    }
+    const B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+    const B64I = new Int16Array(128).fill(-1);
+    for (let i = 0; i < 64; i++) B64I[B64.charCodeAt(i)] = i;
+    const Base64Library = {
+        Encode_1: (text) => {
+            const b = utf8(str(text));
+            limitLength(Math.floor((b.length + 2) / 3) * 4);
+            const parts = [];
+            for (let i = 0; i < b.length; i += 3) {
+                const n = (b[i] << 16) | ((i + 1 < b.length ? b[i + 1] : 0) << 8) | (i + 2 < b.length ? b[i + 2] : 0);
+                parts.push(B64[n >> 18] + B64[(n >> 12) & 63] + (i + 1 < b.length ? B64[(n >> 6) & 63] : '=') + (i + 2 < b.length ? B64[n & 63] : '='));
+            }
+            return parts.join('');
+        },
+        Decode_1: (text) => {
+            const s = str(text), bad = () => err('Base64 형식이 올바르지 않습니다.');
+            if (s.length % 4 !== 0) throw bad();
+            const pad = s.endsWith('==') ? 2 : s.endsWith('=') ? 1 : 0;
+            const out = new Uint8Array(s.length / 4 * 3 - pad);
+            let o = 0;
+            for (let i = 0; i < s.length; i += 4) {
+                let n = 0;
+                for (let k = 0; k < 4; k++) {
+                    let v = 0;
+                    if (i + k < s.length - pad) {
+                        const code = s.charCodeAt(i + k);
+                        v = code < 128 ? B64I[code] : -1;
+                        if (v < 0) throw bad();
+                    }
+                    n = n * 64 + v;
+                }
+                const last = i + 4 >= s.length;
+                if (last && (pad === 2 ? (n & 0xFFFF) !== 0 : pad === 1 ? (n & 0xFF) !== 0 : false)) throw bad();
+                out[o++] = n >> 16;
+                if (o < out.length) out[o++] = (n >> 8) & 255;
+                if (o < out.length) out[o++] = n & 255;
+            }
+            return utf8Decode(out);
+        },
+    };
+    const SHA_K = new Uint32Array([
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+        0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+        0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+        0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+        0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+        0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+        0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+    ]);
+    function sha256(bytes) {
+        const n = bytes.length, total = Math.ceil((n + 9) / 64) * 64;
+        const m = new Uint8Array(total);
+        m.set(bytes);
+        m[n] = 0x80;
+        const dv = new DataView(m.buffer);
+        dv.setUint32(total - 8, Math.floor(n / 0x20000000));
+        dv.setUint32(total - 4, (n * 8) >>> 0);
+        const h = new Uint32Array([0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19]);
+        const w = new Uint32Array(64);
+        for (let off = 0; off < total; off += 64) {
+            for (let i = 0; i < 16; i++) w[i] = dv.getUint32(off + i * 4);
+            for (let i = 16; i < 64; i++) {
+                const a = w[i - 15], b = w[i - 2];
+                const s0 = ((a >>> 7) | (a << 25)) ^ ((a >>> 18) | (a << 14)) ^ (a >>> 3);
+                const s1 = ((b >>> 17) | (b << 15)) ^ ((b >>> 19) | (b << 13)) ^ (b >>> 10);
+                w[i] = w[i - 16] + s0 + w[i - 7] + s1;
+            }
+            let a = h[0], b = h[1], c = h[2], d = h[3], e = h[4], f = h[5], g = h[6], k = h[7];
+            for (let i = 0; i < 64; i++) {
+                const S1 = ((e >>> 6) | (e << 26)) ^ ((e >>> 11) | (e << 21)) ^ ((e >>> 25) | (e << 7));
+                const t1 = (k + S1 + ((e & f) ^ (~e & g)) + SHA_K[i] + w[i]) | 0;
+                const S0 = ((a >>> 2) | (a << 30)) ^ ((a >>> 13) | (a << 19)) ^ ((a >>> 22) | (a << 10));
+                const t2 = (S0 + ((a & b) ^ (a & c) ^ (b & c))) | 0;
+                k = g; g = f; f = e; e = (d + t1) | 0; d = c; c = b; b = a; a = (t1 + t2) | 0;
+            }
+            h[0] += a; h[1] += b; h[2] += c; h[3] += d; h[4] += e; h[5] += f; h[6] += g; h[7] += k;
+        }
+        return Array.from(h, (x) => x.toString(16).padStart(8, '0')).join('');
+    }
+    let crcTable = null;
+    function crc32(bytes) {
+        if (crcTable === null) {
+            crcTable = new Uint32Array(256);
+            for (let i = 0; i < 256; i++) {
+                let x = i;
+                for (let k = 0; k < 8; k++) x = x & 1 ? 0xEDB88320 ^ (x >>> 1) : x >>> 1;
+                crcTable[i] = x;
+            }
+        }
+        let crc = 0xFFFFFFFF;
+        for (let i = 0; i < bytes.length; i++) crc = crcTable[(crc ^ bytes[i]) & 0xFF] ^ (crc >>> 8);
+        return (crc ^ 0xFFFFFFFF) >>> 0;
+    }
+    const HashLibrary = {
+        Sha256_1: (text) => sha256(utf8(str(text))),
+        Crc32_1: (text) => crc32(utf8(str(text))),
+    };
+    const GuidLibrary = {
+        New_0: () => {
+            const g = typeof crypto !== 'undefined' ? crypto : null;
+            if (g && typeof g.randomUUID === 'function') return g.randomUUID();
+            const b = new Uint8Array(16);
+            if (g && g.getRandomValues) g.getRandomValues(b);
+            else for (let i = 0; i < 16; i++) b[i] = Math.floor(Math.random() * 256);
+            b[6] = (b[6] & 0x0F) | 0x40;
+            b[8] = (b[8] & 0x3F) | 0x80;
+            const h = Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
+            return h.slice(0, 8) + '-' + h.slice(8, 12) + '-' + h.slice(12, 16) + '-' + h.slice(16, 20) + '-' + h.slice(20);
+        },
+    };
+
+    // ---------- 시드를 정한 난수 (xoshiro128**, .NET의 SeededRandom과 같은 수열) ----------
+    const fmix32 = (z) => {
+        z ^= z >>> 16; z = Math.imul(z, 0x85EBCA6B);
+        z ^= z >>> 13; z = Math.imul(z, 0xC2B2AE35);
+        z ^= z >>> 16;
+        return z >>> 0;
+    };
+    class JRng extends JVal {
+        constructor(seed) {
+            super();
+            const s = seed >>> 0;
+            this.a = fmix32((s + Math.imul(1, 0x9E3779B9)) >>> 0) | 0;
+            this.b = fmix32((s + Math.imul(2, 0x9E3779B9)) >>> 0) | 0;
+            this.c = fmix32((s + Math.imul(3, 0x9E3779B9)) >>> 0) | 0;
+            this.d = fmix32((s + Math.imul(4, 0x9E3779B9)) >>> 0) | 0;
+            if ((this.a | this.b | this.c | this.d) === 0) this.a = 1;
+        }
+        next32() {
+            const r5 = Math.imul(this.b, 5);
+            const result = Math.imul((r5 << 7) | (r5 >>> 25), 9) >>> 0;
+            const t = this.b << 9;
+            this.c ^= this.a; this.d ^= this.b; this.b ^= this.c; this.a ^= this.d; this.c ^= t;
+            this.d = (this.d << 11) | (this.d >>> 21);
+            return result;
+        }
+        below(range) {
+            const threshold = (4294967296 - range) % range;
+            for (;;) {
+                const x = this.next32();
+                if (x >= threshold) return x % range;
+            }
+        }
+        next(max) {
+            if (max < 0) throw index();
+            return max === 0 ? 0 : this.below(max);
+        }
+        range(min, max) {
+            if (min > max) throw index();
+            return max === min ? min : min + this.below(max - min);
+        }
+        nextDouble() {
+            const hi = this.next32() >>> 5, lo = this.next32() >>> 6;
+            return (hi * 67108864 + lo) / 9007199254740992;
+        }
+        show() { return 'Random'; }
+    }
+    const SeededRandomLibrary = {
+        New_1: (seed) => new JRng(seed),
+        Next_1: (r) => nn(r).next(2147483647),
+        Next_2: (r, max) => nn(r).next(max),
+        Next_3: (r, min, max) => nn(r).range(min, max),
+        NextDouble_1: (r) => nn(r).nextDouble(),
+    };
+    function shuffle(l, next) {
+        list(l);
+        for (let i = l.length - 1; i > 0; i--) {
+            const j = next(i + 1), x = l[i];
+            l[i] = l[j];
+            l[j] = x;
+        }
+    }
+    const ShuffleLibrary = {
+        Shuffle_1: (t, l) => shuffle(l, (n) => Math.floor(random() * n)),
+    };
+
+    // ---------- Math 보강 ----------
+    /** 세제곱근 (FreeBSD의 cbrt, .NET 쪽과 같은 계산) */
+    function cbrt(x) {
+        const B1 = 715094163, B2 = 696219795;
+        const P0 = 1.87595182427177009643, P1 = -1.88497979543377169875, P2 = 1.621429720105354466140,
+            P3 = -0.758397934778766047437, P4 = 0.145996192886612446982;
+        f64v.setFloat64(0, x);
+        let hx = f64v.getUint32(0);
+        const low = f64v.getUint32(4), sign = (hx & 0x80000000) >>> 0;
+        hx = (hx ^ sign) >>> 0;
+        if (hx >= 0x7ff00000) return x + x;
+        let t;
+        if (hx < 0x00100000) {
+            if ((hx | low) === 0) return x;
+            f64v.setFloat64(0, 18014398509481984 * x);
+            const high = f64v.getUint32(0);
+            f64v.setUint32(0, (sign | (Math.floor((high & 0x7fffffff) / 3) + B2)) >>> 0);
+        }
+        else f64v.setUint32(0, (sign | (Math.floor(hx / 3) + B1)) >>> 0);
+        f64v.setUint32(4, 0);
+        t = f64v.getFloat64(0);
+        let r = (t * t) * (t / x);
+        t = t * ((P0 + r * (P1 + r * P2)) + ((r * r) * r) * (P3 + r * P4));
+        f64v.setFloat64(0, t);
+        let hi = f64v.getUint32(0), lo = f64v.getUint32(4) + 0x80000000;
+        if (lo >= 0x100000000) { lo -= 0x100000000; hi = (hi + 1) >>> 0; }
+        f64v.setUint32(0, hi);
+        f64v.setUint32(4, (lo & 0xc0000000) >>> 0);
+        t = f64v.getFloat64(0);
+        const s = t * t;
+        r = x / s;
+        const w = t + t;
+        r = (r - t) / (w + r);
+        return t + t * r;
+    }
+    function gcdBig(a, b) {
+        if (a < 0n) a = -a;
+        if (b < 0n) b = -b;
+        while (b !== 0n) [a, b] = [b, a % b];
+        return a;
+    }
+
+    // ---------- Convert 보강 ----------
+    const checkRadix = (radix) => { if (radix < 2 || radix > 36) throw err('진법은 2부터 36까지입니다.'); };
+    function parseRadix(s, radix) {
+        checkRadix(radix);
+        const t = trimEnd(trimStart(str(s)));
+        let i = 0, neg = false;
+        if (t.length > 0 && (t[0] === '+' || t[0] === '-')) { neg = t[0] === '-'; i = 1; }
+        if (i >= t.length) throw format();
+        const limit = neg ? 9223372036854775808n : I64_MAX, R = BigInt(radix);
+        let v = 0n, over = false;
+        for (; i < t.length; i++) {
+            const code = t.charCodeAt(i);
+            const d = code >= 48 && code <= 57 ? code - 48 : code >= 97 && code <= 122 ? code - 87 : code >= 65 && code <= 90 ? code - 55 : 99;
+            if (d >= radix) throw format();
+            if (!over) { v = v * R + BigInt(d); if (v > limit) over = true; }
+        }
+        if (over) throw overflow();
+        return lnorm(neg ? -v : v);
+    }
+    function tryParse(f) {
+        try { return f(); }
+        catch (e) {
+            if (e instanceof JyunoFailure && e.kind === 'error') return null;
+            throw e;
+        }
+    }
+
     // ---------- 표준 라이브러리 (이름_매개변수 수, 제네릭은 타입을 먼저 받음) ----------
     const out = (text) => c.io.write(text);
     const L = {
@@ -1840,6 +2361,29 @@ const $ = (() => {
                 if (d < 0 || d > 15) throw index();
                 const p = 10 ** d;
                 return roundAway(x * p) / p;
+            },
+            Cbrt_1: cbrt, Log2_1: Math.log2, Sinh_1: Math.sinh, Cosh_1: Math.cosh, Tanh_1: Math.tanh,
+            Hypot_2: (x, y) => {
+                if (x === Infinity || x === -Infinity || y === Infinity || y === -Infinity) return Infinity;
+                if (x !== x || y !== y) return NaN;
+                const a = Math.abs(x), b = Math.abs(y), big = Math.max(a, b), small = Math.min(a, b);
+                if (big === 0) return 0;
+                const r = small / big;
+                return big * Math.sqrt(1 + r * r);
+            },
+            IsNaN_1: (x) => x !== x,
+            IsInfinity_1: (x) => x === Infinity || x === -Infinity,
+            IsFinite_1: (x) => Number.isFinite(x),
+            Lerp_3: (a, b, t) => a + (b - a) * t,
+            Gcd_2: (a, b) => { const g = gcdBig(BigInt(a), BigInt(b)); if (g > I64_MAX) throw overflow(); return lnorm(g); },
+            Lcm_2: (a, b) => {
+                let x = BigInt(a), y = BigInt(b);
+                if (x === 0n || y === 0n) return 0;
+                if (x < 0n) x = -x;
+                if (y < 0n) y = -y;
+                const r = x / gcdBig(x, y) * y;
+                if (r > I64_MAX) throw overflow();
+                return lnorm(r);
             },
         },
         RandomLibrary: {
@@ -1884,6 +2428,28 @@ const $ = (() => {
             PadRight_2: (s, w) => { str(s); limitLength(w); if (w < 0) throw index(); return s.padEnd(w); },
             ToCharArray_1: (s) => str(s).split(''),
             FromChars_1: (cs) => list(cs).join(''),
+            PadLeft_3: (s, w, ch) => { str(s); limitLength(w); if (w < 0) throw index(); return s.length >= w ? s : ch.repeat(w - s.length) + s; },
+            PadRight_3: (s, w, ch) => { str(s); limitLength(w); if (w < 0) throw index(); return s.length >= w ? s : s + ch.repeat(w - s.length); },
+            IsNullOrWhiteSpace_1: (s) => {
+                if (s === null) return true;
+                for (let i = 0; i < s.length; i++) if (!isWhite(s.charCodeAt(i))) return false;
+                return true;
+            },
+            IndexOf_3: (s, v, start) => { str(s); if (start < 0 || start > s.length) throw index(); return s.indexOf(str(v), start); },
+            Insert_3: (s, i, v) => { str(s); if (i < 0 || i > s.length) throw index(); limitLength(s.length + str(v).length); return s.slice(0, i) + v + s.slice(i); },
+            Remove_2: (s, start) => { str(s); if (start < 0 || start > s.length) throw index(); return s.slice(0, start); },
+            Remove_3: (s, start, n) => { str(s); if (start < 0 || n < 0 || start + n > s.length) throw index(); return s.slice(0, start) + s.slice(start + n); },
+            EqualsIgnoreCase_2: (a, b) => {
+                if (a === null || b === null) return a === b;
+                if (a.length !== b.length) return false;
+                for (let i = 0; i < a.length; i++) if (upperChar(a[i]) !== upperChar(b[i])) return false;
+                return true;
+            },
+            Format_2: (t0, f, a) => textFormat(f, [[t0, a]]),
+            Format_3: (t0, t1, f, a, b) => textFormat(f, [[t0, a], [t1, b]]),
+            Format_4: (t0, t1, t2, f, a, b, x) => textFormat(f, [[t0, a], [t1, b], [t2, x]]),
+            Format_5: (t0, t1, t2, t3, f, a, b, x, y) => textFormat(f, [[t0, a], [t1, b], [t2, x], [t3, y]]),
+            Format_6: (t0, t1, t2, t3, t4, f, a, b, x, y, z) => textFormat(f, [[t0, a], [t1, b], [t2, x], [t3, y], [t4, z]]),
         },
         CharLibrary: {
             IsDigit_1: (ch) => digit.test(ch),
@@ -1906,6 +2472,17 @@ const $ = (() => {
                 throw format();
             },
             ToString_1: (t, v) => t.show(v),
+            // ToString<T>(T, string 서식)과 ToString(long, int 진법)
+            ToString_2: (...a) => a.length === 3 ? formatValue(a[0], a[1], a[2]) : (checkRadix(a[1]), BigInt(a[0]).toString(a[1])),
+            ToInt64_2: parseRadix,
+            TryToInt32_1: (s) => tryParse(() => parseInteger(s, -2147483648, 2147483647)),
+            TryToInt64_1: (s) => tryParse(() => parseInteger(s, '-9223372036854775808', '9223372036854775807')),
+            TryToDouble_1: (s) => tryParse(() => parseReal(s)),
+            TryToBoolean_1: (s) => {
+                if (s === null) return null;
+                const t = trimEnd(trimStart(s));
+                return t === 'true' || t === 'True' ? true : t === 'false' || t === 'False' ? false : null;
+            },
         },
         ListLibrary: {
             New_0: (t) => newList(t, []),
@@ -1979,6 +2556,7 @@ const $ = (() => {
             Zip_3: (a, b, r, x, y, f) => { list(x); list(y); const n = Math.min(x.length, y.length), out = newList(r, []); for (let i = 0; i < n; i++) out.push(f(x[i], y[i])); return out; },
             LastIndexOf_2: (t, l, x) => lastIndexOf(t, list(l), x),
             BinarySearch_2: (t, l, x) => search(t, list(l), x),
+            Shuffle_2: (t, l, r) => { nn(r); shuffle(l, (n) => r.next(n)); },
             Average_1: (t, l) => { if (list(l).length === 0) throw empty(); let sum = 0; for (const x of l) sum += Number(x); return sum / l.length; },
         },
         ...Collections,
@@ -1989,6 +2567,12 @@ const $ = (() => {
         TimeSpanLibrary,
         ClockLibrary,
         StopwatchLibrary,
+        StringBuilderLibrary,
+        Base64Library,
+        HashLibrary,
+        GuidLibrary,
+        SeededRandomLibrary,
+        ShuffleLibrary,
         ArrayLibrary: {
             Range_1: (t, n) => newList(t, range(t, 0, n)),
             Range_2: (t, s, n) => newList(t, range(t, s, n)),

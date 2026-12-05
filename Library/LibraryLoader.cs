@@ -27,6 +27,38 @@ static class LibraryLoader
         return ns;
     }
 
+    static readonly System.Collections.Concurrent.ConcurrentDictionary<(MemberInfo, int) , bool> nullableParams = new();
+
+    /// <summary>참조 타입 매개변수가 null을 받는지 (C#의 string? 같은 nullable 주석)</summary>
+    public static bool AcceptsNull(ParameterInfo p)
+    {
+        var t = p.ParameterType;
+        // object는 원래 null을 받음
+        if (t.IsValueType || t.IsGenericParameter || t.ContainsGenericParameters || t == typeof(object))
+            return false;
+        return nullableParams.GetOrAdd((p.Member, p.Position) , _ => {
+            byte? flag = nullableFlag(p.CustomAttributes , "NullableAttribute");
+            for (MemberInfo? m = p.Member ; flag is null && m is not null ; m = m.DeclaringType)
+                flag = nullableFlag(m.CustomAttributes , "NullableContextAttribute");
+            return flag == 2;
+        });
+    }
+
+    static byte? nullableFlag(IEnumerable<CustomAttributeData> attributes , string name)
+    {
+        foreach (var a in attributes)
+        {
+            if (a.AttributeType.Namespace != "System.Runtime.CompilerServices" || a.AttributeType.Name != name || a.ConstructorArguments.Count != 1)
+                continue;
+            var value = a.ConstructorArguments[0].Value;
+            if (value is byte b)
+                return b;
+            if (value is IReadOnlyCollection<CustomAttributeTypedArgument> list && list.Count > 0 && list.First().Value is byte first)
+                return first;
+        }
+        return null;
+    }
+
     static (NamespaceSymbol ns, string name) split(NamespaceSymbol root , string fullName)
     {
         if (string.IsNullOrWhiteSpace(fullName))
