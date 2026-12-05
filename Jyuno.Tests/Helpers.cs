@@ -1,6 +1,6 @@
 namespace Jyuno.Tests;
 
-/// <summary>스크립트를 세 실행 방식(Interpret, JIT, AOT)으로 돌려서 결과가 같은지 확인하는 도우미</summary>
+/// <summary>스크립트를 네 실행 방식(Interpret, JIT, AOT, Native JS)으로 돌려서 결과가 같은지 확인하는 도우미</summary>
 static class J
 {
     public static readonly ExecutionMode[] Modes = { ExecutionMode.Interpret , ExecutionMode.Jit };
@@ -36,7 +36,27 @@ static class J
         return (Normalize(sw.ToString()), result);
     }
 
-    /// <summary>세 방식의 출력과 결과가 같으면 그 출력</summary>
+    /// <summary>Native JS: JavaScript로 바꿔서 Node.js로 실행 (만들수 없거나 Node.js가 없으면 null)</summary>
+    public static JsRunner.Result? RunJs(string code , Action<Runtime>? setup = null , string? file = null , string input = "")
+    {
+        var rt = NewRuntime();
+        setup?.Invoke(rt);
+        var js = JsRunner.Generate(rt , code , file);
+        return js is null ? null : JsRunner.Run(js , input);
+    }
+
+    /// <summary>Native JS의 출력과 결과(보이는 모양)가 Interpret와 같은지</summary>
+    static void sameJs((string output, object? result) a , string code , Action<Runtime>? setup , string? file , string input)
+    {
+        var js = RunJs(code , setup , file , input);
+        if (js is null)
+            return;
+        Assert.Equal("ok" , js.Status + (js.Status == "ok" ? "" : ": " + js.Message + " (" + js.Line + ")"));
+        Assert.Equal(a.output , js.Output);
+        Assert.Equal(Execution.Values.Show(a.result) , js.Text);
+    }
+
+    /// <summary>네 방식의 출력과 결과가 같으면 그 출력</summary>
     public static string Output(string code , Action<Runtime>? setup = null , string? file = null , string input = "")
     {
         var a = Run(code , ExecutionMode.Interpret , setup , file , input);
@@ -46,6 +66,7 @@ static class J
         var c = RunAot(code , setup , file , input);
         Assert.Equal(a.output , c.output);
         Assert.Equal(a.result , c.result);
+        sameJs(a , code , setup , file , input);
         return a.output;
     }
 
@@ -65,6 +86,7 @@ static class J
         var c = RunAot(code , setup);
         Assert.Equal(a.result , c.result);
         Assert.Equal(a.output , c.output);
+        sameJs(a , code , setup , null , "");
         return a.result;
     }
 
@@ -82,7 +104,7 @@ static class J
         Assert.Contains(text , e.Message);
     }
 
-    /// <summary>세 방식 모두 같은 예외 (메시지와 줄도 같음)</summary>
+    /// <summary>네 방식 모두 같은 예외 (메시지와 줄도 같음)</summary>
     public static TException Throws<TException>(string code , Action<Runtime>? setup = null) where TException : Exception
     {
         TException? first = null;
@@ -98,6 +120,12 @@ static class J
                 if (first is JyunoException a && e is JyunoException b)
                     Assert.Equal(a.Line , b.Line);
             }
+        }
+        if (first is JyunoException j && RunJs(code , setup) is { } js)
+        {
+            Assert.NotEqual("ok" , js.Status);
+            Assert.Equal(first.Message , js.Message);
+            Assert.Equal(j.Line , js.Line);
         }
         return first!;
     }

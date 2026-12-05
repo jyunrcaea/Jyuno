@@ -172,6 +172,24 @@ public sealed class Runtime
     public string GenerateCSharpFile(string path , CSharpOptions? options = null) =>
         GenerateCSharp(File.ReadAllText(path) , Path.GetFullPath(path) , options);
 
+    /// <summary>
+    /// Native JS: 코드를 컴파일해서 JavaScript 파일 하나로 바꿈. 런타임이 들어 있어서 Node.js나 브라우저에서 따로 설치할 것 없이 돕니다.
+    /// 만든 파일은 <c>JyunoProgram.run({ write, readLine, host })</c>로 실행하고, Node.js로 바로 실행하면 표준 입출력을 씁니다.
+    /// 스레드, decimal, 실행 중에 경로를 정하는 import, 호스트가 넣은 값(속성)은 쓸수 없습니다 (<see cref="JyunoException"/>).
+    /// 호스트 함수는 실행할 때 <c>host</c>에 전체 이름(예: <c>Game.Score</c>)으로 넣어 줍니다.
+    /// </summary>
+    public string GenerateJavaScript(string source , string? file = null , JavaScriptOptions? options = null)
+    {
+        var program = new ScriptProgram(this , ExecutionMode.Interpret);
+        program.Backend = Script.CreateBackend(program);
+        var unit = program.CompileUnit(source ?? throw new ArgumentNullException(nameof(source)) , file);
+        return Aot.JavaScriptGenerator.Generate(program , unit , options ?? new JavaScriptOptions());
+    }
+
+    /// <summary>파일을 읽어서 JavaScript 코드로 바꿈 (<see cref="GenerateJavaScript"/>)</summary>
+    public string GenerateJavaScriptFile(string path , JavaScriptOptions? options = null) =>
+        GenerateJavaScript(File.ReadAllText(path) , Path.GetFullPath(path) , options);
+
     /// <summary>한 줄(조각)씩 실행하는 대화형 세션</summary>
     public ReplSession CreateRepl(ExecutionMode? mode = null) => new(this , mode ?? DefaultMode);
 }

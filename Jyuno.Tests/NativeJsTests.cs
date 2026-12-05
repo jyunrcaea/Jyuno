@@ -1,0 +1,104 @@
+namespace Jyuno.Tests;
+
+/// <summary>Native JS: 만든 JavaScript를 Node.js로 실행해서 Interpret와 같은지 (Node.js가 없으면 JS 부분은 건너뜀)</summary>
+public class NativeJsTests
+{
+    // 오류 메시지와 줄 번호가 네 방식에서 같은지
+    public static TheoryData<string> Errors => new() {
+        "Console.WriteLine \"a\"\nConsole.WriteLine (Convert.ToInt32 \"abc\")",
+        "Console.WriteLine (Convert.ToInt32 \"3000000000\")",
+        "x = 0\nConsole.WriteLine (10 / x)",
+        "int a = -2147483648\nint b = -1\nConsole.WriteLine (a / b)",
+        "long m = -9223372036854775807 - 1\nConsole.WriteLine (m / -1)",
+        "xs = [1, 2]\nConsole.WriteLine xs[5]",
+        "Console.WriteLine (\"abc\".Substring 5)",
+        "xs = [1]\nxs.RemoveAt 0\nConsole.WriteLine xs.First",
+        "double z = 0\nConsole.WriteLine (Math.Sign (z / z))",
+        "int m = -2147483648\nConsole.WriteLine (Math.Abs m)",
+        "xs = [3, 1, 2]\nxs.Sort { a, b =>\n    if a == 2 {\n        throw \"cmp\"\n    }\n    return a < b\n}",
+        "object o = 1\nstring s = (string)o\nConsole.WriteLine s",
+        "object o = 1\nint i = (int)o\nConsole.WriteLine i",
+        "try {\n    x = 0\n    Console.WriteLine 1 / x\n} finally {\n    Console.WriteLine \"cleanup\"\n}",
+        "int? n = null\nint v = n.Value\nConsole.WriteLine v",
+        "xs = [1, 2]\nxs.Insert 5 1",
+        "Console.WriteLine (\"a\".Repeat (-1))",
+        "long ms = -1\nWait ms",
+        "int[] a = Array.New (-1)",
+        "xs = List.New\nConsole.WriteLine (List.Max xs)",
+    };
+
+    [Theory]
+    [MemberData(nameof(Errors))]
+    public void ErrorsMatch(string code) => J.Throws<JyunoException>("using Jyuno\n" + code);
+
+    [Theory]
+    [InlineData("void F, int n {\n    if n == 0 {\n        throw \"bottom\"\n    }\n    F n - 1\n}\nF 3")]
+    [InlineData("throw [1, 2]")]
+    public void UncaughtThrowMatches(string code) => J.Throws<JyunoThrownException>(code);
+
+    [Fact]
+    public void CallDepthLimitMatches() => J.Throws<JyunoLimitException>("long F, long n {\n    return F n + 1\n}\nF 0");
+
+    [Fact]
+    public void GeneratedFileRunsWithNode()
+    {
+        if (JsRunner.Node is null)
+            return;
+        var js = J.NewRuntime().GenerateJavaScript("using Jyuno\nConsole.WriteLine (Console.ReadLine + \"!\")\nreturn 3");
+        var r = JsRunner.Run(js , "hi\n");
+        Assert.Equal("ok" , r.Status);
+        Assert.Equal("hi!\n" , r.Output);
+        Assert.Equal("3" , r.Text);
+    }
+
+    [Fact]
+    public void GlobalNameOption()
+    {
+        var js = J.NewRuntime().GenerateJavaScript("return 1" , null , new JavaScriptOptions { GlobalName = "Plugin" , Node = false });
+        Assert.Contains("var Plugin = (function" , js);
+        Assert.DoesNotContain("require.main" , js);
+    }
+
+    [Theory]
+    [InlineData("using Jyuno\nt = Thread { }\nt.Run" , "스레드를")]
+    [InlineData("decimal d = 1.5m\nreturn d" , "decimal을")]
+    public void UnsupportedFeaturesAreCompileTimeErrors(string code , string what)
+    {
+        var rt = J.NewRuntime().AddLibrary(JyunoLibrary.Thread);
+        var e = Assert.Throws<JyunoException>(() => rt.GenerateJavaScript(code));
+        Assert.Equal($"Native JS에서는 {what} 쓸수 없습니다." , e.Message);
+    }
+
+    [Fact]
+    public void HostFunctionsComeFromIo()
+    {
+        if (JsRunner.Node is null)
+            return;
+        var rt = J.NewRuntime();
+        rt.AddFunction("Game.Score" , (Func<long , long>)(x => x * 2));
+        var js = rt.GenerateJavaScript("using Jyuno\nConsole.WriteLine (Game.Score 21)" , null , new JavaScriptOptions { Node = false });
+        var dir = Path.Combine(Path.GetTempPath() , "jyuno-js-host-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            File.WriteAllText(Path.Combine(dir , "p.js") , js);
+            File.WriteAllText(Path.Combine(dir , "main.js") , """
+                const P = require('./p.js');
+                let out = '';
+                const r = P.run({ write: (t) => { out += t; }, readLine: () => null, host: { 'Game.Score': (x) => x * 2 } });
+                process.stdout.write(r.status + ':' + out);
+                const r2 = P.run({ write: () => { }, readLine: () => null });
+                process.stdout.write('|' + r2.status + ':' + r2.message);
+                """);
+            var psi = new System.Diagnostics.ProcessStartInfo(JsRunner.Node , "main.js") { WorkingDirectory = dir , RedirectStandardOutput = true , UseShellExecute = false , StandardOutputEncoding = System.Text.Encoding.UTF8 };
+            using var p = System.Diagnostics.Process.Start(psi)!;
+            string output = p.StandardOutput.ReadToEnd();
+            p.WaitForExit();
+            Assert.Equal("ok:42\n|host:호스트 함수 'Game.Score'이(가) 없습니다." , output);
+        }
+        finally
+        {
+            Directory.Delete(dir , true);
+        }
+    }
+}

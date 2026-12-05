@@ -4,7 +4,7 @@ name: CI
 
 on:
   push:
-    branches: [ master ]
+    branches: [ master, next ]
   pull_request:
 
 jobs:
@@ -23,5 +23,12 @@ jobs:
             10.0.x
             11.0.x
 
+      # Native JS 테스트는 만든 JavaScript를 Node.js로 실행해서 비교함
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
       - name: 테스트
         run: dotnet test Jyuno.Tests -c Release
+        env:
+          JYUNO_NODE: node

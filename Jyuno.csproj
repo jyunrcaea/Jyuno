@@ -34,4 +34,9 @@
     <None Include="README.nuget.md" Pack="true" PackagePath="\" />
   </ItemGroup>
 
+  <ItemGroup>
+    <!-- Native JS 런타임: 만드는 JavaScript 파일 앞에 그대로 붙음 -->
+    <EmbeddedResource Include="Aot\jyuno-runtime.js" LogicalName="Jyuno.Aot.jyuno-runtime.js" />
+  </ItemGroup>
+
 </Project>
