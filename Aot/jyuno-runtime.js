@@ -1658,7 +1658,6 @@ const $ = (() => {
         double: S('double', 'double', null, null, null, T.f64), bigint: S('bigint', 'bigint', null, null, null, T.big),
     };
     const jsonDescribe = (j) => j.k === 0 ? 'null' : j.k === 1 ? (j.v ? 'true' : 'false') : j.k === 2 ? '숫자 ' + j.v : j.k === 3 ? '문자열' : j.k === 4 ? '배열' : '객체';
-    const jsonMismatch = (j, s) => err(`Json의 ${jsonDescribe(j)}을(를) '${s.n}'(으)로 바꿀수 없습니다.`);
     const isJsonInteger = (t) => /^-?(0|[1-9][0-9]*)$/.test(t);
     const isJsonNumber = (t) => /^-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?$/.test(t);
     function jsonInteger(text, kind) {
@@ -1676,6 +1675,7 @@ const $ = (() => {
         if (bitLength(v) > c.maxBits) throw tooBig();
         return v;
     }
+    /** Dictionary의 키 (Json 객체의 키는 문자열, 바꿀수 없으면 null) */
     function jsonKey(key, s) {
         let r;
         switch (s.k) {
@@ -1688,7 +1688,6 @@ const $ = (() => {
             case 'nullable': return jsonKey(key, s.e);
             default: r = ranges[s.k] ? jsonInteger(key, s.k) : null;
         }
-        if (r === null) throw err(`Json 키 '${key}'을(를) '${s.n}'(으)로 바꿀수 없습니다.`);
         return r;
     }
     // object로 읽을 때: 정수 모양이고 long에 들어가면 long, 아니면 double, 배열은 List<object?>, 객체는 Dictionary<string, object?>
@@ -1705,62 +1704,72 @@ const $ = (() => {
             }
         }
     }
-    function jsonRead(j, s) {
+    /** 모양을 따라 읽음. path: 지금 읽는 자리 ($.Items[2]처럼 오류 메시지에 넣음) */
+    function jsonRead(j, s, path) {
+        const fail = (message) => err(path.length === 0 ? message : '$' + path.join('') + ': ' + message);
+        const mismatch = () => fail(`Json의 ${jsonDescribe(j)}을(를) '${s.n}'(으)로 바꿀수 없습니다.`);
+        const at = (part, x, shape) => { path.push(part); const v = jsonRead(x, shape, path); path.pop(); return v; };
         switch (s.k) {
             case 'json': return j;
             case 'object': return jsonNatural(j);
-            case 'nullable': return j.k === 0 ? null : jsonRead(j, s.e);
+            case 'nullable': return j.k === 0 ? null : jsonRead(j, s.e, path);
         }
-        if (j.k === 0) throw err(`Json의 null을 '${s.n}'에 넣을수 없습니다.`);
+        if (j.k === 0) throw fail(`Json의 null을 '${s.n}'에 넣을수 없습니다.`);
         switch (s.k) {
-            case 'bool': if (j.k !== 1) throw jsonMismatch(j, s); return j.v;
-            case 'string': if (j.k !== 3) throw jsonMismatch(j, s); return j.v;
-            case 'char': if (j.k !== 3 || j.v.length !== 1) throw jsonMismatch(j, s); return j.v;
+            case 'bool': if (j.k !== 1) throw mismatch(); return j.v;
+            case 'string': if (j.k !== 3) throw mismatch(); return j.v;
+            case 'char': if (j.k !== 3 || j.v.length !== 1) throw mismatch(); return j.v;
             case 'sbyte': case 'byte': case 'short': case 'ushort': case 'int': case 'uint': case 'long': case 'ulong': {
                 const v = j.k === 2 ? jsonInteger(j.v, s.k) : null;
-                if (v === null) throw jsonMismatch(j, s);
+                if (v === null) throw mismatch();
                 return v;
             }
-            case 'bigint': if (j.k !== 2 || !isJsonInteger(j.v)) throw jsonMismatch(j, s); return jsonBig(j.v);
-            case 'double': if (j.k !== 2) throw jsonMismatch(j, s); return Number(j.v);
-            case 'float': if (j.k !== 2) throw jsonMismatch(j, s); return Math.fround(Number(j.v));
+            case 'bigint': if (j.k !== 2 || !isJsonInteger(j.v)) throw mismatch(); return jsonBig(j.v);
+            case 'double': if (j.k !== 2) throw mismatch(); return Number(j.v);
+            case 'float': if (j.k !== 2) throw mismatch(); return Math.fround(Number(j.v));
             case 'datetime': case 'timespan': {
                 const r = j.k === 3 ? (s.k === 'datetime' ? parseDate(j.v) : parseSpan(j.v)) : null;
-                if (r === null) throw jsonMismatch(j, s);
+                if (r === null) throw mismatch();
                 return r;
             }
             case 'list': case 'array': {
-                if (j.k !== 4) throw jsonMismatch(j, s);
+                if (j.k !== 4) throw mismatch();
                 const r = new Array(j.v.length);
-                for (let k = 0; k < r.length; k++) r[k] = jsonRead(j.v[k], s.e);
+                for (let k = 0; k < r.length; k++) r[k] = at('[' + k + ']', j.v[k], s.e);
                 return newList(s.e.d, r);
             }
             case 'set': {
-                if (j.k !== 4) throw jsonMismatch(j, s);
+                if (j.k !== 4) throw mismatch();
                 const r = new JSet(s.e.d);
-                for (const x of j.v) r.add(jsonRead(x, s.e));
+                for (let k = 0; k < j.v.length; k++) r.add(at('[' + k + ']', j.v[k], s.e));
                 return r;
             }
             case 'dict': {
-                if (j.k !== 5) throw jsonMismatch(j, s);
+                if (j.k !== 5) throw mismatch();
                 const d = new JDict(s.key.d, s.e.d);
-                for (let k = 0; k < j.keys.length; k++) d.set(jsonKey(j.keys[k], s.key), jsonRead(j.v[k], s.e));
+                for (let k = 0; k < j.keys.length; k++) {
+                    path.push('.' + j.keys[k]);
+                    const key = jsonKey(j.keys[k], s.key);
+                    if (key === null) throw fail(`Json 키 '${j.keys[k]}'을(를) '${s.key.n}'(으)로 바꿀수 없습니다.`);
+                    d.set(key, jsonRead(j.v[k], s.e, path));
+                    path.pop();
+                }
                 return d;
             }
             case 'class': {
                 const cls = s.c;
-                if (cls.kind === 2) throw err(`인터페이스 '${s.n}'은(는) Json에서 만들수 없습니다.`);
-                if (j.k !== 5) throw jsonMismatch(j, s);
+                if (cls.kind === 2) throw fail(`인터페이스 '${s.n}'은(는) Json에서 만들수 없습니다.`);
+                if (j.k !== 5) throw mismatch();
                 const o = cls.make();
                 const shapes = cls.fieldShapes || (cls.fieldShapes = cls.shapes());
                 for (let k = 0; k < j.keys.length; k++) {
                     const f = cls.fields.indexOf(j.keys[k]);
-                    if (f >= 0) o.f[f] = jsonRead(j.v[k], shapes[f]);
+                    if (f >= 0) o.f[f] = at('.' + j.keys[k], j.v[k], shapes[f]);
                 }
                 return o;
             }
         }
-        throw err(`'${s.n}'은(는) Json에서 읽을수 없습니다.`);
+        throw fail(`'${s.n}'은(는) Json에서 읽을수 없습니다.`);
     }
     const jnn = (j) => { if (j === null || j === undefined) throw nullRef(); return j; };
     const jobj = (j) => { if (jnn(j).k !== 5) throw err('Json 값이 객체가 아닙니다.'); return j; };
@@ -1769,12 +1778,12 @@ const $ = (() => {
         Parse_1: (s) => jsonParse(s),
         Stringify_1: (t, v) => jsonWrite(v, 0, t),
         Stringify_2: (t, v, indent) => jsonWrite(v, indent, t),
-        Deserialize_2: (t, shape, x) => jsonRead(x instanceof JJson ? x : jsonParse(x), shape),
+        Deserialize_2: (t, shape, x) => jsonRead(x instanceof JJson ? x : jsonParse(x), shape, []),
     };
     const JsonValueLibrary = {
         Kind_1: (j) => jsonKinds[jnn(j).k],
         IsNull_1: (j) => jnn(j).k === 0,
-        Get_2: (j, x) => {
+        Item_2: (j, x) => {
             if (typeof x === 'number') {
                 if (jnn(j).k !== 4) throw err('Json 값이 배열이 아닙니다.');
                 if (x < 0 || x >= j.v.length) throw index();
@@ -1784,16 +1793,17 @@ const $ = (() => {
             if (at === undefined) throw err(`키 '${x}'이(가) 없습니다.`);
             return j.v[at];
         },
+        Get_2: (j, key) => { const at = jobj(j).index.get(nk(key)); return at === undefined ? null : j.v[at]; },
         Has_2: (j, key) => jobj(j).index.has(nk(key)),
         Count_1: (j) => jitems(j).length,
         Keys_1: (j) => jobj(j).keys.slice(),
         Items_1: (j) => jitems(j).slice(),
-        AsString_1: (j) => jsonRead(jnn(j), SH.string),
-        AsBool_1: (j) => jsonRead(jnn(j), SH.bool),
-        AsInt_1: (j) => jsonRead(jnn(j), SH.int),
-        AsLong_1: (j) => jsonRead(jnn(j), SH.long),
-        AsDouble_1: (j) => jsonRead(jnn(j), SH.double),
-        AsBigInt_1: (j) => jsonRead(jnn(j), SH.bigint),
+        String_1: (j) => jsonRead(jnn(j), SH.string, []),
+        Bool_1: (j) => jsonRead(jnn(j), SH.bool, []),
+        Int_1: (j) => jsonRead(jnn(j), SH.int, []),
+        Long_1: (j) => jsonRead(jnn(j), SH.long, []),
+        Double_1: (j) => jsonRead(jnn(j), SH.double, []),
+        BigInt_1: (j) => jsonRead(jnn(j), SH.bigint, []),
     };
 
     // ---------- 표준 라이브러리 (이름_매개변수 수, 제네릭은 타입을 먼저 받음) ----------

@@ -109,16 +109,16 @@ public class JsonTests
             Console.WriteLine j
             Console.WriteLine j.Kind
             Console.WriteLine j["a"].Count
-            Console.WriteLine j["a"][2].AsString
-            Console.WriteLine j["a"][1].AsDouble
-            Console.WriteLine j["a2"].AsInt
-            Console.WriteLine j["b"]["d"].AsDouble
+            Console.WriteLine j["a"][2].String
+            Console.WriteLine j["a"][1].Double
+            Console.WriteLine j["a2"].Int
+            Console.WriteLine j["b"]["d"].Double
             Console.WriteLine j.Keys
             Console.WriteLine (j.Has "b")
             Console.WriteLine j["a"][4].IsNull
             for v in j["a"] { Console.WriteLine v.Kind }
             Console.WriteLine (Json.Parse "  \"\\ud800\" ")
-            Console.WriteLine (Json.Parse "123456789012345678901234567890").AsBigInt
+            Console.WriteLine (Json.Parse "123456789012345678901234567890").BigInt
             """ ,
             "{\"a\":[1,2.5,\"x\\né😀\",true,null],\"b\":{\"c\":-0,\"d\":1e400},\"a2\":8}" ,
             "object" , "5" , "x\né😀" , "2.5" , "8" , "Infinity" , "[a, b, a2]" , "true" , "true" ,
@@ -238,9 +238,13 @@ public class JsonTests
             j = Json.Parse "{\"a\": 7}"
             try { Console.WriteLine j["zz"] } catch e { Console.WriteLine e }
             try { Console.WriteLine j[0] } catch e { Console.WriteLine e }
-            try { Console.WriteLine j["a"].AsString } catch e { Console.WriteLine e }
+            try { Console.WriteLine j["a"].String } catch e { Console.WriteLine e }
             try { Console.WriteLine j["a"].Count } catch e { Console.WriteLine e }
             try { Console.WriteLine j["a"].Keys } catch e { Console.WriteLine e }
+            Console.WriteLine (j.Get "a")
+            Console.WriteLine (j.Get "zz")
+            try { Dictionary<string, List<int>> m = Json.Deserialize "{\"p\": [1, 2], \"q\": [3, \"x\"]}" } catch e { Console.WriteLine e }
+            try { List<List<int?>> ll = Json.Deserialize "[[1], [null, 2.5]]" } catch e { Console.WriteLine e }
             """ ,
             "Json의 문자열을(를) 'int'(으)로 바꿀수 없습니다." ,
             "Json의 숫자 1.5을(를) 'int'(으)로 바꿀수 없습니다." ,
@@ -251,7 +255,7 @@ public class JsonTests
             "0" ,
             "Json의 숫자 300을(를) 'byte'(으)로 바꿀수 없습니다." ,
             "Json의 문자열을(를) 'char'(으)로 바꿀수 없습니다." ,
-            "Json 키 'x'을(를) 'int'(으)로 바꿀수 없습니다." ,
+            "$.x: Json 키 'x'을(를) 'int'(으)로 바꿀수 없습니다." ,
             "Json에는 NaN과 Infinity를 쓸수 없습니다." ,
             "들여쓰기는 0부터 10까지입니다." ,
             "함수는 Json으로 바꿀수 없습니다." ,
@@ -259,7 +263,10 @@ public class JsonTests
             "Json 값이 배열이 아닙니다." ,
             "Json의 숫자 7을(를) 'string'(으)로 바꿀수 없습니다." ,
             "Json 값이 배열이나 객체가 아닙니다." ,
-            "Json 값이 객체가 아닙니다.");
+            "Json 값이 객체가 아닙니다." ,
+            "7" , "null" ,
+            "$.q[1]: Json의 문자열을(를) 'int'(으)로 바꿀수 없습니다." ,
+            "$[1][1]: Json의 숫자 2.5을(를) 'int'(으)로 바꿀수 없습니다.");
     }
 
     [Fact]

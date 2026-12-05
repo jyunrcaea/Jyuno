@@ -674,9 +674,26 @@ interface IItemList
 }
 
 /// <summary><see cref="JsonValue"/> → 스크립트 값 (모양을 따라)</summary>
-static class JsonReader
+sealed class JsonReader
 {
-    public static object? Read(JsonValue j , TypeShape s)
+    // 지금 읽는 자리 ($.Items[2]처럼 오류 메시지에 넣음)
+    readonly List<string> path = new();
+
+    public static object? Read(JsonValue j , TypeShape s) => new JsonReader().read(j , s);
+
+    JyunoException fail(string message) => new(path.Count == 0 ? message : "$" + string.Concat(path) + ": " + message);
+
+    object? at(string part , JsonValue j , TypeShape s)
+    {
+        path.Add(part);
+        var v = read(j , s);
+        path.RemoveAt(path.Count - 1);
+        return v;
+    }
+
+    static string index(int k) => "[" + k.ToString(CultureInfo.InvariantCulture) + "]";
+
+    object? read(JsonValue j , TypeShape s)
     {
         switch (s.Kind)
         {
@@ -685,10 +702,10 @@ static class JsonReader
             case ShapeKind.Object:
                 return natural(j);
             case ShapeKind.Nullable:
-                return j.Kind == JsonValue.Kinds.Null ? null : Read(j , s.Element!);
+                return j.Kind == JsonValue.Kinds.Null ? null : read(j , s.Element!);
         }
         if (j.Kind == JsonValue.Kinds.Null)
-            throw new JyunoException($"Json의 null을 '{s.Name}'에 넣을수 없습니다.");
+            throw fail($"Json의 null을 '{s.Name}'에 넣을수 없습니다.");
         switch (s.Kind)
         {
             case ShapeKind.Bool:
@@ -718,8 +735,8 @@ static class JsonReader
                 if (j.Kind != JsonValue.Kinds.Array)
                     throw mismatch(j , s);
                 var list = (IList)Activator.CreateInstance(s.Clr , j.Items!.Count)!;
-                foreach (var x in j.Items)
-                    list.Add(Read(x , s.Element!));
+                for (int k = 0 ; k < j.Items.Count ; k++)
+                    list.Add(at(index(k) , j.Items[k] , s.Element!));
                 return list;
             }
             case ShapeKind.Array:
@@ -728,7 +745,7 @@ static class JsonReader
                     throw mismatch(j , s);
                 var array = System.Array.CreateInstance(s.Element!.Clr , j.Items!.Count);
                 for (int k = 0 ; k < j.Items.Count ; k++)
-                    array.SetValue(Read(j.Items[k] , s.Element) , k);
+                    array.SetValue(at(index(k) , j.Items[k] , s.Element) , k);
                 return array;
             }
             case ShapeKind.HashSet:
@@ -738,9 +755,9 @@ static class JsonReader
                 var set = Activator.CreateInstance(s.Clr)!;
                 var add = s.Adder;
                 var args = new object?[1];
-                foreach (var x in j.Items!)
+                for (int k = 0 ; k < j.Items!.Count ; k++)
                 {
-                    args[0] = Read(x , s.Element!);
+                    args[0] = at(index(k) , j.Items[k] , s.Element!);
                     add.Invoke(set , args);
                 }
                 return set;
@@ -751,14 +768,19 @@ static class JsonReader
                     throw mismatch(j , s);
                 var dict = (IDictionary)Activator.CreateInstance(s.Clr)!;
                 for (int k = 0 ; k < j.Keys!.Count ; k++)
-                    dict[Key(j.Keys[k] , s.Key!)] = Read(j.Items![k] , s.Element!);
+                {
+                    path.Add("." + j.Keys[k]);
+                    var key = Key(j.Keys[k] , s.Key!) ?? throw fail($"Json 키 '{j.Keys[k]}'을(를) '{s.Key!.Name}'(으)로 바꿀수 없습니다.");
+                    dict[key] = read(j.Items![k] , s.Element!);
+                    path.RemoveAt(path.Count - 1);
+                }
                 return dict;
             }
             case ShapeKind.Class:
             {
                 var cls = s.Class!;
                 if (cls.IsInterface)
-                    throw new JyunoException($"인터페이스 '{s.Name}'은(는) Json에서 만들수 없습니다.");
+                    throw fail($"인터페이스 '{s.Name}'은(는) Json에서 만들수 없습니다.");
                 if (j.Kind != JsonValue.Kinds.Object)
                     throw mismatch(j , s);
                 var o = cls.New();
@@ -767,12 +789,12 @@ static class JsonReader
                 {
                     int f = System.Array.IndexOf(cls.FieldNames , j.Keys[k]);
                     if (f >= 0)
-                        o.Fields[f] = Read(j.Items![k] , shapes[f]);
+                        o.Fields[f] = at("." + j.Keys[k] , j.Items![k] , shapes[f]);
                 }
                 return o;
             }
         }
-        throw new JyunoException($"'{s.Name}'은(는) Json에서 읽을수 없습니다.");
+        throw fail($"'{s.Name}'은(는) Json에서 읽을수 없습니다.");
     }
 
     static string describe(JsonValue j) => j.Kind switch {
@@ -784,7 +806,7 @@ static class JsonReader
         _ => "객체"
     };
 
-    static JyunoException mismatch(JsonValue j , TypeShape s) => new($"Json의 {describe(j)}을(를) '{s.Name}'(으)로 바꿀수 없습니다.");
+    JyunoException mismatch(JsonValue j , TypeShape s) => fail($"Json의 {describe(j)}을(를) '{s.Name}'(으)로 바꿀수 없습니다.");
 
     /// <summary>-?(0|[1-9][0-9]*)</summary>
     static bool isInteger(string t)
@@ -840,10 +862,9 @@ static class JsonReader
         return Limits.Bits(BigInteger.Parse(text , CultureInfo.InvariantCulture));
     }
 
-    // Dictionary의 키 (Json 객체의 키는 문자열)
-    static object Key(string key , TypeShape s)
-    {
-        object? r = s.Kind switch {
+    // Dictionary의 키 (Json 객체의 키는 문자열, 바꿀수 없으면 null)
+    static object? Key(string key , TypeShape s) =>
+        s.Kind switch {
             ShapeKind.String => key,
             ShapeKind.Char => key.Length == 1 ? key[0] : null,
             ShapeKind.Bool => key == "true" ? true : key == "false" ? false : null,
@@ -853,8 +874,6 @@ static class JsonReader
             ShapeKind.Nullable => Key(key , s.Element!),
             _ => s.Kind <= ShapeKind.ULong ? Integer(key , s) : null,
         };
-        return r ?? throw new JyunoException($"Json 키 '{key}'을(를) '{s.Name}'(으)로 바꿀수 없습니다.");
-    }
 
     // Json 숫자 문법
     static bool isNumber(string t)
@@ -938,7 +957,7 @@ public static class JsonLibrary
     public static T Deserialize<T>(TypeShape shape , JsonValue json) => (T)JsonReader.Read(json ?? throw new NullReferenceException() , shape)!;
 }
 
-/// <summary>Json 값 읽기 (j["키"], j[0], j.AsInt 등)</summary>
+/// <summary>Json 값 읽기 (j["키"], j[0], j.Get "키", j.Int 등)</summary>
 [JyunoNamespace("Jyuno.JsonValue")]
 [JyunoType(typeof(JsonValue) , "JsonValue")]
 [JyunoExtends(typeof(JsonValue))]
@@ -953,14 +972,14 @@ public static class JsonValueLibrary
 
     public static bool IsNull(JsonValue j) => nn(j).Kind == JsonValue.Kinds.Null;
 
-    /// <summary>객체의 값 (키가 없으면 오류)</summary>
-    [JyunoIndexer]
-    public static JsonValue Get(JsonValue j , string key) =>
+    /// <summary>j["키"]: 객체의 값 (키가 없으면 오류)</summary>
+    [Hidden, JyunoIndexer]
+    public static JsonValue Item(JsonValue j , string key) =>
         obj(j).Index!.TryGetValue(key ?? throw CollectionErrors.NullKey() , out int at) ? j.Items![at] : throw CollectionErrors.NoKey(key);
 
-    /// <summary>배열의 원소</summary>
-    [JyunoIndexer]
-    public static JsonValue Get(JsonValue j , int index)
+    /// <summary>j[0]: 배열의 원소</summary>
+    [Hidden, JyunoIndexer]
+    public static JsonValue Item(JsonValue j , int index)
     {
         if (nn(j).Kind != JsonValue.Kinds.Array)
             throw new JyunoException("Json 값이 배열이 아닙니다.");
@@ -968,6 +987,10 @@ public static class JsonValueLibrary
             throw new IndexOutOfRangeException();
         return j.Items[index];
     }
+
+    /// <summary>객체의 값 (키가 없으면 null)</summary>
+    public static JsonValue? Get(JsonValue j , string key) =>
+        obj(j).Index!.TryGetValue(key ?? throw CollectionErrors.NullKey() , out int at) ? j.Items![at] : null;
 
     /// <summary>객체에 키가 있는지</summary>
     public static bool Has(JsonValue j , string key) => obj(j).Index!.ContainsKey(key ?? throw CollectionErrors.NullKey());
@@ -988,10 +1011,11 @@ public static class JsonValueLibrary
         _ => throw new JyunoException("Json 값이 배열이나 객체가 아닙니다.")
     };
 
-    public static string AsString(JsonValue j) => (string)JsonReader.Read(nn(j) , TypeShape.StringShape)!;
-    public static bool AsBool(JsonValue j) => (bool)JsonReader.Read(nn(j) , TypeShape.BoolShape)!;
-    public static int AsInt(JsonValue j) => (int)JsonReader.Read(nn(j) , TypeShape.IntShape)!;
-    public static long AsLong(JsonValue j) => (long)JsonReader.Read(nn(j) , TypeShape.LongShape)!;
-    public static double AsDouble(JsonValue j) => (double)JsonReader.Read(nn(j) , TypeShape.DoubleShape)!;
-    public static BigInteger AsBigInt(JsonValue j) => (BigInteger)JsonReader.Read(nn(j) , TypeShape.BigIntShape)!;
+    // 값 꺼내기 (j.Int 등): 종류가 다르거나 범위를 벗어나면 오류
+    public static string String(JsonValue j) => (string)JsonReader.Read(nn(j) , TypeShape.StringShape)!;
+    public static bool Bool(JsonValue j) => (bool)JsonReader.Read(nn(j) , TypeShape.BoolShape)!;
+    public static int Int(JsonValue j) => (int)JsonReader.Read(nn(j) , TypeShape.IntShape)!;
+    public static long Long(JsonValue j) => (long)JsonReader.Read(nn(j) , TypeShape.LongShape)!;
+    public static double Double(JsonValue j) => (double)JsonReader.Read(nn(j) , TypeShape.DoubleShape)!;
+    public static BigInteger BigInt(JsonValue j) => (BigInteger)JsonReader.Read(nn(j) , TypeShape.BigIntShape)!;
 }

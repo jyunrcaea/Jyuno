@@ -61,9 +61,10 @@ static class LibraryLoader
         bool pureClass = type.GetCustomAttribute<PureAttribute>() is not null;
         foreach (var m in type.GetMethods(BindingFlags.Public | BindingFlags.Static))
         {
-            // 숨긴 함수는 이름 없이 연산자로만 쓸수 있음
+            // 숨긴 함수는 이름 없이 연산자, 인덱서, for로만 쓸수 있음
             bool hidden = m.GetCustomAttribute<HiddenAttribute>() is not null;
-            if (m.IsSpecialName || hidden && m.GetCustomAttribute<JyunoOperatorAttribute>() is null)
+            if (m.IsSpecialName || hidden && m.GetCustomAttribute<JyunoOperatorAttribute>() is null
+                && m.GetCustomAttribute<JyunoIndexerAttribute>() is null && m.GetCustomAttribute<JyunoForEachAttribute>() is null)
                 continue;
             if (!supported(m))
                 continue;
