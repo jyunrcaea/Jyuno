@@ -18,7 +18,9 @@ public abstract class JType
 
 public enum Prim
 {
-    SByte, Byte, Short, UShort, Int, UInt, Long, ULong, Float, Double, Decimal, Char, Bool, String, Object, Void
+    SByte, Byte, Short, UShort, Int, UInt, Long, ULong, Float, Double, Decimal, Char, Bool, String, Object, Void,
+    /// <summary>크기 제한 없는 정수 (.NET의 BigInteger)</summary>
+    BigInt
 }
 
 public sealed class PrimType : JType
@@ -51,18 +53,21 @@ public sealed class PrimType : JType
     public static readonly PrimType String = new(Prim.String , typeof(string) , "string");
     public static readonly PrimType Object = new(Prim.Object , typeof(object) , "object");
     public static readonly PrimType Void = new(Prim.Void , typeof(void) , "void");
+    public static readonly PrimType BigInt = new(Prim.BigInt , typeof(BigInteger) , "bigint");
 
     public static PrimType? FromName(string name) => name switch {
         "sbyte" => SByte, "byte" => Byte, "short" => Short, "ushort" => UShort,
         "int" => Int, "uint" => UInt, "long" => Long, "ulong" => ULong,
         "float" => Float, "double" => Double, "decimal" => Decimal,
-        "char" => Char, "bool" => Bool, "string" => String, "object" => Object, "void" => Void,
+        "char" => Char, "bool" => Bool, "string" => String, "object" => Object, "void" => Void, "bigint" => BigInt,
         _ => null
     };
 
     public bool IsIntegral => Kind <= Prim.ULong;
     public bool IsFloating => Kind is Prim.Float or Prim.Double or Prim.Decimal;
-    public bool IsNumeric => Kind <= Prim.Decimal;
+    public bool IsNumeric => Kind <= Prim.Decimal || Kind == Prim.BigInt;
+    /// <summary>bigint (정수지만 인덱스, repeat 횟수, 정수 제네릭 매개변수에는 쓰지 않음)</summary>
+    public bool IsBigInt => Kind == Prim.BigInt;
     public bool IsValueType => Kind is not (Prim.String or Prim.Object or Prim.Void);
 }
 
@@ -161,7 +166,7 @@ public sealed class ClrType : JType
         if (type.IsGenericType && !type.IsGenericTypeDefinition)
         {
             Definition = type.GetGenericTypeDefinition();
-            Args = type.GetGenericArguments().Select(a => Unifier.FromClr(a)).ToArray();
+            Args = type.GetGenericArguments().Select(a => Unifier.FromClr(a , null)).ToArray();
         }
         else
         {

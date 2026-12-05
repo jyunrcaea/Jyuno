@@ -425,6 +425,100 @@ const $ = (() => {
         },
     };
 
+    // ---------- bigint ----------
+    const bitLength = (x) => x === 0n ? 0 : (x < 0n ? -x : x).toString(2).length;
+    const SMALL = 2147483647n;
+    const tooBig = () => limitFail(`bigint가 너무 큽니다. (최대 ${c.maxBits}비트)`);
+    const ranges = {
+        sbyte: [-128n, 127n], byte: [0n, 255n], short: [-32768n, 32767n], ushort: [0n, 65535n],
+        int: [-2147483648n, 2147483647n], uint: [0n, 4294967295n],
+        long: [I64_MIN, 9223372036854775807n], ulong: [0n, 18446744073709551615n],
+    };
+    const bi = {
+        mul(a, b) {
+            if (a <= SMALL && a >= -SMALL && b <= SMALL && b >= -SMALL) return a * b;
+            const bits = bitLength(a) + bitLength(b);
+            if (bits - 1 > c.maxBits) throw tooBig();
+            const r = a * b;
+            if (bits > c.maxBits && bitLength(r) > c.maxBits) throw tooBig();
+            return r;
+        },
+        div(a, b) { if (b === 0n) throw div0(); return a / b; },
+        rem(a, b) { if (b === 0n) throw div0(); return a % b; },
+        shl(a, n) {
+            if (n < 0) return n === -2147483648 ? (a < 0n ? -1n : 0n) : a >> BigInt(-n);
+            if (a === 0n || n === 0) return a;
+            if (bitLength(a) + n > c.maxBits) throw tooBig();
+            return a << BigInt(n);
+        },
+        shr(a, n) { return n < 0 ? bi.shl(a, n === -2147483648 ? 2147483647 : -n) : a >> BigInt(n); },
+        /** bigint → 정수 (범위를 넘으면 오류, .NET의 explicit 변환) */
+        to(x, t) {
+            const [min, max] = ranges[t.name];
+            if (x < min || x > max) throw overflow();
+            return t === T.i64 ? lnorm(x) : t === T.u64 ? unorm(x) : Number(x);
+        },
+        fromReal(x) { if (!Number.isFinite(x)) throw overflow(); return BigInt(Math.trunc(x)); },
+    };
+    function parseBig(s) {
+        const t = trimEnd(trimStart(str(s)));
+        if (!/^[+-]?[0-9]+$/.test(t)) return null;
+        const digits = t.replace(/^[+-]?0*/, '');
+        if ((digits.length - 1) * 3.321928094887362 > c.maxBits + 1) throw tooBig();
+        const v = BigInt(t);
+        if (bitLength(v) > c.maxBits) throw tooBig();
+        return v;
+    }
+    const BigIntLibrary = {
+        Pow_2: (x, e) => {
+            if (e < 0) throw err('지수는 0 이상이어야 합니다.');
+            if (e === 0) return 1n;
+            const bits = bitLength(x);
+            if (bits > 1) {
+                if ((bits - 1) * e + 1 > c.maxBits) throw tooBig();
+                const r = x ** BigInt(e);
+                if (bitLength(r) > c.maxBits) throw tooBig();
+                return r;
+            }
+            return x ** BigInt(e);
+        },
+        ModPow_3: (x, e, m) => {
+            if (e < 0n) throw err('지수는 0 이상이어야 합니다.');
+            if (m === 0n) throw div0();
+            let result = 1n % m, base = x % m;
+            while (e > 0n) {
+                if (e & 1n) result = (result * base) % m;
+                base = (base * base) % m;
+                e >>= 1n;
+                poll();
+            }
+            return result;
+        },
+        Gcd_2: (a, b) => {
+            a = a < 0n ? -a : a;
+            b = b < 0n ? -b : b;
+            while (b !== 0n) [a, b] = [b, a % b];
+            return a;
+        },
+        Sqrt_1: (x) => {
+            if (x < 0n) throw err('음수의 제곱근은 구할수 없습니다.');
+            if (x < 2n) return x;
+            let r = 1n << BigInt(Math.floor((bitLength(x) + 1) / 2));
+            while (true) {
+                const next = (r + x / r) >> 1n;
+                if (next >= r) return r;
+                r = next;
+            }
+        },
+        BitLength_1: (x) => bitLength(x),
+        Parse_1: (s) => { const v = parseBig(s); if (v === null) throw format(); return v; },
+        TryParse_1: (s) => parseBig(s),
+        ToString_2: (x, radix) => {
+            if (radix < 2 || radix > 36) throw err('진법은 2부터 36까지입니다.');
+            return x.toString(radix);
+        },
+    };
+
     // ---------- 변환 ----------
     // 실수 → 정수는 .NET 9부터처럼 범위에 맞춤 (NaN은 0)
     function sat(x, min, max) {
@@ -588,6 +682,17 @@ const $ = (() => {
         ref: { name: 'object', def: null, eq: (a, b) => a === b, cmp: notComparable, show },
         user: { name: 'object', def: null, eq: (a, b) => a === b || (a instanceof JObj && a.equals(b)), cmp: notComparable, show },
         obj: { name: 'object', def: null, eq: objectEquals, cmp: objectCmp, show },
+        // 라이브러리의 값 타입 (KeyValuePair, DateTime 등): 내용으로 비교
+        val: {
+            name: 'object', def: null, show,
+            eq: (a, b) => a === b || (a instanceof JVal && a.equals(b)),
+            cmp: (a, b) => a instanceof JVal && a.compare ? a.compare(b) : notComparable(a, b),
+        },
+        big: {
+            name: 'bigint', def: 0n, eq: (a, b) => a === b, cmp: numCmp, show: (v) => v.toString(), num: true,
+            add: (a, b) => a + b, abs: (a) => a < 0n ? -a : a, sign: (a) => a < 0n ? -1 : a > 0n ? 1 : 0,
+            max: (a, b) => a >= b ? a : b, min: (a, b) => a <= b ? a : b, from: (i) => BigInt(i),
+        },
     };
     // T?: null은 값보다 작음
     T.nullable = (inner) => ({
@@ -1085,6 +1190,7 @@ const $ = (() => {
             Average_1: (t, l) => { if (list(l).length === 0) throw empty(); let sum = 0; for (const x of l) sum += Number(x); return sum / l.length; },
         },
         ...Collections,
+        BigIntLibrary,
         ArrayLibrary: {
             Range_1: (t, n) => newList(t, range(t, 0, n)),
             Range_2: (t, s, n) => newList(t, range(t, s, n)),
@@ -1216,6 +1322,6 @@ const $ = (() => {
     return {
         c, L, T, show, showFloat, concat, concatStrings, objectEquals, i32, u32, i64, u64, cv, unwrap, unbox, unboxn, cast, toIndex,
         at, set, ch, floats, enter, slowTick, pushTtl, popTtl, isTtlOf, thrown, catchValue, box, boxn, plain, err, div0,
-        importUnit, host, run, nullRef, JClass, nn, copy, slice, as, fset, JVal,
+        importUnit, host, run, nullRef, JClass, nn, copy, slice, as, fset, JVal, bi,
     };
 })();

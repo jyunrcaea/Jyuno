@@ -609,6 +609,13 @@ sealed class JitCompiler : Backend
                     return b.Op == BinaryOp.Eq ? E.Equal(l , r , false , null) : E.NotEqual(l , r , false , null);
                 return b.Op == BinaryOp.Eq ? eq : E.Not(eq);
             }
+            // bigint의 곱셈과 비트 이동은 크기 상한을 확인
+            case BinaryOp.Mul when b.OpType == typeof(System.Numerics.BigInteger):
+                return E.Multiply(l , r , typeof(Library.BigOps).GetMethod(nameof(Library.BigOps.Mul))!);
+            case BinaryOp.Shl when b.OpType == typeof(System.Numerics.BigInteger):
+                return E.LeftShift(l , r , typeof(Library.BigOps).GetMethod(nameof(Library.BigOps.Shl))!);
+            case BinaryOp.Shr when b.OpType == typeof(System.Numerics.BigInteger):
+                return E.RightShift(l , r , typeof(Library.BigOps).GetMethod(nameof(Library.BigOps.Shr))!);
             case BinaryOp.Lt: return E.LessThan(l , r , false , null);
             case BinaryOp.Gt: return E.GreaterThan(l , r , false , null);
             case BinaryOp.Le: return E.LessThanOrEqual(l , r , false , null);

@@ -664,6 +664,12 @@ sealed class CSharpGenerator
                     return $"({l} {(b.Op == BinaryOp.Eq ? "==" : "!=")} {r})";
                 return b.Op == BinaryOp.Eq ? eq : $"(!{eq})";
             }
+            case BinaryOp.Mul when b.OpType == typeof(System.Numerics.BigInteger):
+                return $"global::Jyuno.Library.BigOps.Mul({l}, {r})";
+            case BinaryOp.Shl when b.OpType == typeof(System.Numerics.BigInteger):
+                return $"global::Jyuno.Library.BigOps.Shl({l}, {r})";
+            case BinaryOp.Shr when b.OpType == typeof(System.Numerics.BigInteger):
+                return $"global::Jyuno.Library.BigOps.Shr({l}, {r})";
             case BinaryOp.Lt: return $"({l} < {r})";
             case BinaryOp.Gt: return $"({l} > {r})";
             case BinaryOp.Le: return $"({l} <= {r})";
@@ -961,6 +967,7 @@ sealed class CSharpGenerator
     static bool canWrite(object? value , Type t) => value switch {
         null => !t.IsValueType || Nullable.GetUnderlyingType(t) is not null,
         bool or char or string or sbyte or byte or short or ushort or int or uint or long or ulong or float or double or decimal => true,
+        System.Numerics.BigInteger => true,
         _ => false
     };
 
@@ -985,6 +992,9 @@ sealed class CSharpGenerator
             float v => real(v , "F"),
             double v => real(v , "D"),
             decimal v => $"({v.ToString(CultureInfo.InvariantCulture)}M)",
+            System.Numerics.BigInteger v => v >= long.MinValue && v <= long.MaxValue
+                ? $"new global::System.Numerics.BigInteger({(long)v}L)"
+                : $"global::System.Numerics.BigInteger.Parse({quote(v.ToString(CultureInfo.InvariantCulture))}, global::System.Globalization.CultureInfo.InvariantCulture)",
             _ => throw unsupported(value.GetType().Name + " 상수")
         };
         // 값의 타입과 자리의 타입이 다르면 (예: object 자리의 숫자) 바꿈

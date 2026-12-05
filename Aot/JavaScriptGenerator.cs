@@ -534,7 +534,7 @@ sealed class JavaScriptGenerator
 
     // ================= 타입 =================
 
-    enum K { I8, U8, I16, U16, I32, U32, I64, U64, F32, F64, Char, Bool, String, Decimal, Object, Ref }
+    enum K { I8, U8, I16, U16, I32, U32, I64, U64, F32, F64, Char, Bool, String, Decimal, Object, Ref, Big }
 
     static K kind(Type t)
     {
@@ -553,6 +553,7 @@ sealed class JavaScriptGenerator
         if (t == typeof(string)) return K.String;
         if (t == typeof(decimal)) return K.Decimal;
         if (t == typeof(object)) return K.Object;
+        if (t == typeof(System.Numerics.BigInteger)) return K.Big;
         return K.Ref;
     }
 
@@ -590,6 +591,7 @@ sealed class JavaScriptGenerator
             K.Char => "'\\0'",
             K.String => "''",
             K.Object or K.Ref => "null",
+            K.Big => "0n",
             _ => "0"
         };
     }
@@ -626,7 +628,8 @@ sealed class JavaScriptGenerator
         return "$.T." + kind(t) switch {
             K.I8 => "i8", K.U8 => "u8", K.I16 => "i16", K.U16 => "u16", K.I32 => "i32", K.U32 => "u32",
             K.I64 => "i64", K.U64 => "u64", K.F32 => "f32", K.F64 => "f64", K.Char => "char", K.Bool => "bool",
-            K.String => "string", K.Object => "obj", _ => "ref"
+            K.String => "string", K.Object => "obj", K.Big => "big",
+            _ => t.IsValueType ? "val" : "ref"
         };
     }
 
@@ -784,6 +787,10 @@ sealed class JavaScriptGenerator
         };
         switch (k)
         {
+            case K.Big:
+                return op is BinaryOp.Mul or BinaryOp.Div or BinaryOp.Rem or BinaryOp.Shl or BinaryOp.Shr
+                    ? (a , b) => $"$.bi.{name}({a}, {b})"
+                    : (a , b) => $"({a} {sym} {b})";
             case K.I64:
                 return (a , b) => $"$.i64.{name}({a}, {b})";
             case K.U64:
@@ -887,11 +894,25 @@ sealed class JavaScriptGenerator
         return x;
     }
 
+    static string descriptorName(K k) => "$.T." + k switch {
+        K.I8 => "i8", K.U8 => "u8", K.I16 => "i16", K.U16 => "u16", K.I32 => "i32", K.U32 => "u32",
+        K.I64 => "i64", K.U64 => "u64", _ => throw new InvalidOperationException("bigint를 " + k + "(으)로 바꿀수 없습니다.")
+    };
+
     /// <summary>숫자 변환 (unchecked, 실수 → 정수는 범위에 맞춤)</summary>
     static string numeric(string x , K s , K t)
     {
         if (s == t)
             return x;
+        // bigint ↔ 숫자 (bigint → 정수는 범위를 넘으면 오류)
+        if (s == K.Big)
+            return t switch {
+                K.F64 => $"Number({x})",
+                K.F32 => $"Math.fround(Number({x}))",
+                _ => $"$.bi.to({x}, {descriptorName(t)})"
+            };
+        if (t == K.Big)
+            return isReal(s) ? $"$.bi.fromReal({x})" : $"BigInt({x})";
         if (s == K.Char)
             return numeric($"$.cv.code({x})" , K.U16 , t);
         if (isReal(s))
@@ -1068,6 +1089,7 @@ sealed class JavaScriptGenerator
             float f => real(f),
             double d => real(d),
             decimal => throw unsupported("decimal을"),
+            System.Numerics.BigInteger v => v.ToString(CultureInfo.InvariantCulture) + "n",
             _ => throw unsupported(value.GetType().Name + " 상수를")
         };
         if (text.StartsWith("-" , StringComparison.Ordinal))

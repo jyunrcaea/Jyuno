@@ -51,7 +51,7 @@ public sealed class JyunoLibrary
     internal static readonly Type[] Essentials = {
         typeof(StringLibrary), typeof(CharLibrary), typeof(ConvertLibrary), typeof(ListLibrary), typeof(ArrayLibrary),
         typeof(DictionaryLibrary), typeof(KeyValuePairLibrary), typeof(HashSetLibrary), typeof(QueueLibrary), typeof(StackLibrary),
-        typeof(PriorityQueueLibrary),
+        typeof(PriorityQueueLibrary), typeof(BigIntLibrary),
     };
 }
 

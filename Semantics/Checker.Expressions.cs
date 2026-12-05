@@ -185,10 +185,11 @@ sealed partial class Checker
                     "u" => value <= uint.MaxValue ? PrimType.UInt : PrimType.ULong,
                     "l" => value <= long.MaxValue ? PrimType.Long : PrimType.ULong,
                     "ul" => PrimType.ULong,
+                    "n" => PrimType.BigInt,
                     _ => new TypeVar(VarKind.IntLit) { Min = value , Max = value }
                 };
-                if (value > ulong.MaxValue || value < long.MinValue)
-                    error(c , lit.Pos , $"정수 상수 {lit.Text}이(가) 너무 큽니다.");
+                if ((value > ulong.MaxValue || value < long.MinValue) && lit.Suffix != "n")
+                    error(c , lit.Pos , $"정수 상수 {lit.Text}이(가) 너무 큽니다. (bigint는 {lit.Text}n처럼 n을 붙이세요)");
                 return new BLiteral { Value = value , Kind = lit.Kind , Type = type , Suffix = lit.Suffix };
             }
             case LiteralKind.Real:

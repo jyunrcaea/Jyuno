@@ -276,7 +276,7 @@ public sealed class Parser
     }
 
     static bool isTypeKeyword(string word) => word is "sbyte" or "byte" or "short" or "ushort" or "int" or "uint"
-        or "long" or "ulong" or "float" or "double" or "decimal" or "char" or "bool" or "string" or "object";
+        or "long" or "ulong" or "float" or "double" or "decimal" or "char" or "bool" or "string" or "object" or "bigint";
 
     // 식별자로 시작하는 문장이 List<int> xs = ... 같은 선언인지
     bool looksLikeTypedDeclaration()

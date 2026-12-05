@@ -59,6 +59,9 @@ public static class Limits
         if (value.IsZero)
             return 0;
         var abs = BigInteger.Abs(value);
+#if NET5_0_OR_GREATER
+        return (long)abs.GetBitLength();
+#else
         var bytes = abs.ToByteArray();
         int last = bytes.Length - 1;
         while (last > 0 && bytes[last] == 0)
@@ -71,6 +74,7 @@ public static class Limits
             top >>= 1;
         }
         return (long)last * 8 + bits;
+#endif
     }
 
     /// <summary>오래 걸리는 라이브러리 함수 안에서 가끔 부름: 취소와 ttl의 시간만 확인 (스레드의 일시정지, 중지는 받지 않음)</summary>

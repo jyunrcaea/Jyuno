@@ -488,6 +488,7 @@ sealed class Finalizer
             Prim.Float => (float)v,
             Prim.Double => (double)v,
             Prim.Decimal => (decimal)v,
+            Prim.BigInt => v,
             _ => (long)v
         };
     }
@@ -594,7 +595,7 @@ sealed class Finalizer
         var p = Unifier.Underlying(u.Type) as PrimType;
         if (p is null || !(p.IsNumeric))
             error(u.Pos , $"'{u.Type.Show()}'에는 이 연산자를 쓸수 없습니다.");
-        else if (u.Op == UnaryOp.Complement && !p.IsIntegral)
+        else if (u.Op == UnaryOp.Complement && !p.IsIntegral && !p.IsBigInt)
             error(u.Pos , $"'{u.Type.Show()}'에는 ~를 쓸수 없습니다.");
         else if (u.Op == UnaryOp.Negate && p.Kind == Prim.ULong)
             error(u.Pos , "ulong에는 단항 -를 쓸수 없습니다.");
@@ -647,7 +648,7 @@ sealed class Finalizer
             {
                 var lu = Unifier.Underlying(lt) as PrimType;
                 var promoted = lu is null ? null : Unifier.PromoteUnary(lu);
-                if (promoted is null || !promoted.IsIntegral)
+                if (promoted is null || !promoted.IsIntegral && !promoted.IsBigInt)
                 {
                     error(b.Pos , $"'{lt.Show()}'에는 비트 이동을 쓸수 없습니다.");
                     b.OpType = typeof(long);
@@ -686,7 +687,7 @@ sealed class Finalizer
             b.Clr = b.Type.Clr;
             return b;
         }
-        if (b.Op is BinaryOp.And or BinaryOp.Or or BinaryOp.Xor && !p.IsIntegral)
+        if (b.Op is BinaryOp.And or BinaryOp.Or or BinaryOp.Xor && !p.IsIntegral && !p.IsBigInt)
             error(b.Pos , $"'{p.Show()}'에는 '{opText(b.Op)}'를 쓸수 없습니다. (정수만)");
         JType operand = lifted ? new NullableType(p) : p;
         b.Left = conv(b.Left , operand);

@@ -222,6 +222,11 @@ static class Unifier
     {
         if (from == to)
             return true;
+        // 정수 → bigint (bigint → 다른 타입은 명시적)
+        if (to == Prim.BigInt)
+            return from <= Prim.ULong;
+        if (from == Prim.BigInt)
+            return false;
         return from switch {
             Prim.SByte => to is Prim.Short or Prim.Int or Prim.Long or Prim.Float or Prim.Double or Prim.Decimal,
             Prim.Byte => to is Prim.Short or Prim.UShort or Prim.Int or Prim.UInt or Prim.Long or Prim.ULong or Prim.Float or Prim.Double or Prim.Decimal,
@@ -238,7 +243,9 @@ static class Unifier
 
     /// <summary>C#의 명시적 숫자 변환 (모든 숫자와 char 사이)</summary>
     public static bool ExplicitNumeric(Prim from , Prim to) =>
-        (from <= Prim.Decimal || from == Prim.Char) && (to <= Prim.Decimal || to == Prim.Char);
+        from == Prim.BigInt || to == Prim.BigInt
+            ? (from <= Prim.Decimal || from == Prim.BigInt) && (to <= Prim.Decimal || to == Prim.BigInt)
+            : (from <= Prim.Decimal || from == Prim.Char) && (to <= Prim.Decimal || to == Prim.Char);
 
     /// <summary>암시적 변환이 있는지 (둘 다 정해진 타입)</summary>
     public static bool Implicit(JType from , JType to)
@@ -313,6 +320,9 @@ static class Unifier
     {
         if (!(a.IsNumeric || a.Kind == Prim.Char) || !(b.IsNumeric || b.Kind == Prim.Char))
             return null;
+        // bigint와 정수는 bigint (실수, decimal, char와는 섞을수 없음)
+        if (a.IsBigInt || b.IsBigInt)
+            return (a.IsBigInt || a.IsIntegral) && (b.IsBigInt || b.IsIntegral) ? PrimType.BigInt : null;
         if (a.Kind == Prim.Decimal || b.Kind == Prim.Decimal)
             return a.Kind is Prim.Float or Prim.Double || b.Kind is Prim.Float or Prim.Double ? null : PrimType.Decimal;
         if (a.Kind == Prim.Double || b.Kind == Prim.Double)
@@ -362,7 +372,7 @@ static class Unifier
         TypeCode.Char => PrimType.Char,
         TypeCode.Boolean => PrimType.Bool,
         TypeCode.String => PrimType.String,
-        _ => t == typeof(object) ? PrimType.Object : t == typeof(void) ? PrimType.Void : null
+        _ => t == typeof(object) ? PrimType.Object : t == typeof(void) ? PrimType.Void : t == typeof(BigInteger) ? PrimType.BigInt : null
     };
 
     /// <summary>
