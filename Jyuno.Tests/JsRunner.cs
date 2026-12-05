@@ -80,13 +80,19 @@ static class JsRunner
         return js.Contains("$.host(" , StringComparison.Ordinal) ? null : js;
     }
 
+    // 테스트가 동시에 돌므로 한번만 씀
+    static readonly Lazy<string> driverPath = new(() => {
+        Directory.CreateDirectory(dir);
+        string path = Path.Combine(dir , "driver.js");
+        File.WriteAllText(path , driver);
+        return path;
+    });
+
     public static Result Run(string js , string input = "")
     {
-        Directory.CreateDirectory(dir);
+        string driverFile = driverPath.Value;
         string id = Guid.NewGuid().ToString("N");
-        string script = Path.Combine(dir , id + ".js"), inputFile = Path.Combine(dir , id + ".txt"), driverFile = Path.Combine(dir , "driver.js");
-        if (!File.Exists(driverFile))
-            File.WriteAllText(driverFile , driver);
+        string script = Path.Combine(dir , id + ".js"), inputFile = Path.Combine(dir , id + ".txt");
         File.WriteAllText(script , js);
         File.WriteAllText(inputFile , input);
         try
