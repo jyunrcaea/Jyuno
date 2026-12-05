@@ -35,6 +35,9 @@ Library functions can be called as members: `s.Trim`, `xs.Add 4`. Scripts can st
 (opt-in through `JyunoLibrary.Thread`), and `yield { }` / `lock { }` mark where a thread may be paused or stopped and what runs under a lock.
 Scripts can declare classes, structs and interfaces: the body is the constructor (`class Animal { sound => ... }`), `base = Animal "meow"` inherits,
 class methods are virtual, structs are copied like C# structs, and `a -> Cat` casts (null on failure).
+The standard library has dictionaries (`["a": 1]`), sets, queues, stacks and priority queues, an unbounded `bigint` (`10n`),
+Json (`Json.Parse`, `Json.Stringify`, and `Json.Deserialize` that reads into the declared type), `DateTime`/`TimeSpan`/`Stopwatch`,
+`String.Format`, `StringBuilder`, a seeded `Random.New 42` that gives the same sequence in every mode, Base64 and SHA-256.
 See the [language document](https://github.com/jyunrcaea/Jyuno/blob/next/Language/README.md) (in Korean).
 
 ## Usage
