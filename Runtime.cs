@@ -154,6 +154,24 @@ public sealed class Runtime
     /// <summary>컴파일하고 바로 실행 (최상위의 return 값)</summary>
     public object? Run(string source , ExecutionMode? mode = null , CancellationToken token = default) => Compile(source , null , mode).Run(token);
 
+    /// <summary>
+    /// AOT(Native C#): 코드를 컴파일해서 같은 일을 하는 C# 코드로 바꿈 (문법, 이름, 타입 오류는 <see cref="JyunoCompileException"/>).
+    /// 만든 클래스의 <c>Run(runtime)</c>은 실행할 때 컴파일하지 않으므로 NativeAOT, IL2CPP처럼 JIT가 없는 곳에서도 빠르게 돕니다.
+    /// 호스트 함수(<see cref="AddFunction"/> 등)는 실행할 때 넘긴 런타임에서 이름으로 찾습니다.
+    /// </summary>
+    /// <param name="file">오류 메시지와 import의 기준이 되는 파일 경로 (없으면 null)</param>
+    public string GenerateCSharp(string source , string? file = null , CSharpOptions? options = null)
+    {
+        var program = new ScriptProgram(this , ExecutionMode.Interpret);
+        program.Backend = Script.CreateBackend(program);
+        var unit = program.CompileUnit(source ?? throw new ArgumentNullException(nameof(source)) , file);
+        return Aot.CSharpGenerator.Generate(program , unit , options ?? new CSharpOptions());
+    }
+
+    /// <summary>파일을 읽어서 C# 코드로 바꿈 (<see cref="GenerateCSharp"/>)</summary>
+    public string GenerateCSharpFile(string path , CSharpOptions? options = null) =>
+        GenerateCSharp(File.ReadAllText(path) , Path.GetFullPath(path) , options);
+
     /// <summary>한 줄(조각)씩 실행하는 대화형 세션</summary>
     public ReplSession CreateRepl(ExecutionMode? mode = null) => new(this , mode ?? DefaultMode);
 }

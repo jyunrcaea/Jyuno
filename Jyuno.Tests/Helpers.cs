@@ -1,6 +1,6 @@
 namespace Jyuno.Tests;
 
-/// <summary>스크립트를 두 실행 방식(Interpret, JIT)으로 돌려서 결과가 같은지 확인하는 도우미</summary>
+/// <summary>스크립트를 세 실행 방식(Interpret, JIT, AOT)으로 돌려서 결과가 같은지 확인하는 도우미</summary>
 static class J
 {
     public static readonly ExecutionMode[] Modes = { ExecutionMode.Interpret , ExecutionMode.Jit };
@@ -26,13 +26,26 @@ static class J
         return (Normalize(sw.ToString()), result);
     }
 
-    /// <summary>두 방식의 출력과 결과가 같으면 그 출력</summary>
+    /// <summary>AOT(Native C#): C# 코드로 바꾸고 컴파일해서 실행</summary>
+    public static (string output, object? result) RunAot(string code , Action<Runtime>? setup = null , string? file = null , string input = "")
+    {
+        var sw = new StringWriter();
+        var rt = NewRuntime(sw , input);
+        setup?.Invoke(rt);
+        var result = AotCompiler.Run(rt , code , file);
+        return (Normalize(sw.ToString()), result);
+    }
+
+    /// <summary>세 방식의 출력과 결과가 같으면 그 출력</summary>
     public static string Output(string code , Action<Runtime>? setup = null , string? file = null , string input = "")
     {
         var a = Run(code , ExecutionMode.Interpret , setup , file , input);
         var b = Run(code , ExecutionMode.Jit , setup , file , input);
         Assert.Equal(a.output , b.output);
         Assert.Equal(a.result , b.result);
+        var c = RunAot(code , setup , file , input);
+        Assert.Equal(a.output , c.output);
+        Assert.Equal(a.result , c.result);
         return a.output;
     }
 
@@ -49,6 +62,9 @@ static class J
         var b = Run(code , ExecutionMode.Jit , setup);
         Assert.Equal(a.result , b.result);
         Assert.Equal(a.output , b.output);
+        var c = RunAot(code , setup);
+        Assert.Equal(a.result , c.result);
+        Assert.Equal(a.output , c.output);
         return a.result;
     }
 
@@ -66,13 +82,14 @@ static class J
         Assert.Contains(text , e.Message);
     }
 
-    /// <summary>두 방식 모두 같은 예외 (메시지와 줄도 같음)</summary>
+    /// <summary>세 방식 모두 같은 예외 (메시지와 줄도 같음)</summary>
     public static TException Throws<TException>(string code , Action<Runtime>? setup = null) where TException : Exception
     {
         TException? first = null;
-        foreach (var mode in Modes)
+        var runs = Modes.Select(mode => (Func<object>)(() => Run(code , mode , setup))).Append(() => RunAot(code , setup));
+        foreach (var run in runs)
         {
-            var e = Assert.Throws<TException>(() => Run(code , mode , setup));
+            var e = Assert.Throws<TException>(run);
             if (first is null)
                 first = e;
             else

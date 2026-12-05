@@ -29,9 +29,13 @@ public sealed class ExecContext
     Random? rng;
     internal Random Rng => rng ??= new Random();
 
-    // 실행 위치 (오류 메시지용)
-    internal int Line;
-    internal UnitInfo? Unit;
+    // 실행 위치 (오류 메시지용). AOT로 만든 C# 코드가 직접 씀
+    /// <summary>지금 실행중인 줄 (AOT로 만든 코드가 문장마다 씀)</summary>
+    [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
+    public int Line;
+    /// <summary>지금 실행중인 파일 (AOT로 만든 코드가 함수에 들어갈 때 씀)</summary>
+    [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
+    public UnitInfo? Unit;
 
     // 확인할 것이 있을 때만 느린 확인을 함
     // 0이 아니면 느린 확인을 함. bit 0: 이 스레드의 이유 (취소 토큰, ttl, constexpr 단계), bit 1: 다른 스레드의 요청 (일시정지, 중지)

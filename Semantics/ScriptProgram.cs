@@ -9,14 +9,16 @@ namespace Jyuno.Semantics;
 /// </summary>
 sealed class ScriptProgram
 {
-    public ScriptProgram(Runtime runtime , ExecutionMode mode)
+    public ScriptProgram(Runtime runtime , ExecutionMode mode , bool native = false)
     {
         Runtime = runtime;
         Mode = mode;
         Root = runtime.Root.Clone(null);
         checker = new Checker(this);
         Context = new ExecContext(runtime) { Program = this , Mode = mode };
-        declarePrelude();
+        // AOT로 만든 코드를 실행할 때는 컴파일하지 않으므로 기본 함수도 필요 없음
+        if (!native)
+            declarePrelude();
     }
 
     public readonly Runtime Runtime;
@@ -63,8 +65,19 @@ sealed class ScriptProgram
 
     // ---------- 컴파일 ----------
 
+    bool preludeDeclared;
+
+    /// <summary>AOT로 만든 코드가 실행 중에 파일을 import할 때 (그때 처음 컴파일하므로 기본 함수가 필요)</summary>
+    public void EnsurePrelude()
+    {
+        lock (CompileLock)
+            if (!preludeDeclared)
+                declarePrelude();
+    }
+
     void declarePrelude()
     {
+        preludeDeclared = true;
         const string prelude = """
             namespace Jyuno {
                 constexpr auto Add, x, y { return x + y }
