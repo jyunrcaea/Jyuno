@@ -154,6 +154,42 @@ public sealed class Runtime
     /// <summary>컴파일하고 바로 실행 (최상위의 return 값)</summary>
     public object? Run(string source , ExecutionMode? mode = null , CancellationToken token = default) => Compile(source , null , mode).Run(token);
 
+    /// <summary>
+    /// AOT(Native C#): 코드를 컴파일해서 같은 일을 하는 C# 코드로 바꿈 (문법, 이름, 타입 오류는 <see cref="JyunoCompileException"/>).
+    /// 만든 클래스의 <c>Run(runtime)</c>은 실행할 때 컴파일하지 않으므로 NativeAOT, IL2CPP처럼 JIT가 없는 곳에서도 빠르게 돕니다.
+    /// 호스트 함수(<see cref="AddFunction"/> 등)는 실행할 때 넘긴 런타임에서 이름으로 찾습니다.
+    /// </summary>
+    /// <param name="file">오류 메시지와 import의 기준이 되는 파일 경로 (없으면 null)</param>
+    public string GenerateCSharp(string source , string? file = null , CSharpOptions? options = null)
+    {
+        var program = new ScriptProgram(this , ExecutionMode.Interpret);
+        program.Backend = Script.CreateBackend(program);
+        var unit = program.CompileUnit(source ?? throw new ArgumentNullException(nameof(source)) , file);
+        return Aot.CSharpGenerator.Generate(program , unit , options ?? new CSharpOptions());
+    }
+
+    /// <summary>파일을 읽어서 C# 코드로 바꿈 (<see cref="GenerateCSharp"/>)</summary>
+    public string GenerateCSharpFile(string path , CSharpOptions? options = null) =>
+        GenerateCSharp(File.ReadAllText(path) , Path.GetFullPath(path) , options);
+
+    /// <summary>
+    /// Native JS: 코드를 컴파일해서 JavaScript 파일 하나로 바꿈. 런타임이 들어 있어서 Node.js나 브라우저에서 따로 설치할 것 없이 돕니다.
+    /// 만든 파일은 <c>JyunoProgram.run({ write, readLine, host })</c>로 실행하고, Node.js로 바로 실행하면 표준 입출력을 씁니다.
+    /// 스레드, decimal, 실행 중에 경로를 정하는 import, 호스트가 넣은 값(속성)은 쓸수 없습니다 (<see cref="JyunoException"/>).
+    /// 호스트 함수는 실행할 때 <c>host</c>에 전체 이름(예: <c>Game.Score</c>)으로 넣어 줍니다.
+    /// </summary>
+    public string GenerateJavaScript(string source , string? file = null , JavaScriptOptions? options = null)
+    {
+        var program = new ScriptProgram(this , ExecutionMode.Interpret);
+        program.Backend = Script.CreateBackend(program);
+        var unit = program.CompileUnit(source ?? throw new ArgumentNullException(nameof(source)) , file);
+        return Aot.JavaScriptGenerator.Generate(program , unit , options ?? new JavaScriptOptions());
+    }
+
+    /// <summary>파일을 읽어서 JavaScript 코드로 바꿈 (<see cref="GenerateJavaScript"/>)</summary>
+    public string GenerateJavaScriptFile(string path , JavaScriptOptions? options = null) =>
+        GenerateJavaScript(File.ReadAllText(path) , Path.GetFullPath(path) , options);
+
     /// <summary>한 줄(조각)씩 실행하는 대화형 세션</summary>
     public ReplSession CreateRepl(ExecutionMode? mode = null) => new(this , mode ?? DefaultMode);
 }

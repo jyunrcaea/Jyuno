@@ -1,7 +1,7 @@
 # Jyuno 2.0 언어 (프리뷰)
 
 `next` 분기의 Jyuno 2.0 언어 문서입니다. 1.x 문법과 호환되지 않습니다. (1.x 문서는 `master` 분기에 있습니다)
-실행 방식은 Interpret와 JIT 두 가지이고, 결과(출력, 오류, 줄 번호)는 같습니다. AOT와 Native JS는 아직 없습니다.
+실행 방식은 Interpret와 JIT이고, 스크립트를 C# 코드(AOT)나 JavaScript 파일(Native JS)로 바꿀 수도 있습니다. 결과(출력, 오류, 줄 번호)는 모두 같습니다. (Native JS에서는 스레드와 decimal을 쓸 수 없습니다)
 
 ```
 using Jyuno
@@ -346,4 +346,4 @@ t.Pause                                    // 일시정지 요청 ("Hello,"만 �
 
 ## 11. 아직 없는 것
 
-구조체와 클래스, 딕셔너리, 날짜와 파일 라이브러리, 메모리 한도, AOT와 Native JS, 1.x 변환기(`jyuno migrate`)는 다음 단계에서 정합니다.
+구조체와 클래스, 딕셔너리, 날짜와 파일 라이브러리, 메모리 한도, 1.x 변환기(`jyuno migrate`)는 다음 단계에서 정합니다.

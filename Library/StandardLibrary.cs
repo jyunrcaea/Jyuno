@@ -7,9 +7,10 @@ namespace Jyuno.Library;
 
 // Jyuno 네임스페이스의 기본 라이브러리. 이름은 .NET을 따릅니다.
 // 메서드의 첫 매개변수가 ExecContext면 스크립트는 그 매개변수를 보지 않고, 실행 문맥이 자동으로 들어갑니다.
+// AOT로 만든 C# 코드가 직접 부르므로 public입니다.
 
 [JyunoNamespace("Jyuno.Console")]
-static class ConsoleLibrary
+public static class ConsoleLibrary
 {
     public static void Write(ExecContext ctx , object? value) => ctx.Out.Write(Values.Show(value));
     public static void WriteLine(ExecContext ctx , object? value) => ctx.Out.WriteLine(Values.Show(value));
@@ -19,7 +20,7 @@ static class ConsoleLibrary
 }
 
 [JyunoNamespace("Jyuno")]
-static class TimeLibrary
+public static class TimeLibrary
 {
     /// <summary>
     /// 밀리초 동안 기다림. 실행이 취소되거나(Run의 토큰) 바깥 ttl의 시간이 되면 끝까지 기다리지 않고 바로 깨어나서 그 처리를 함
@@ -29,7 +30,7 @@ static class TimeLibrary
 
 [JyunoNamespace("Jyuno.Math")]
 [Pure]
-static class MathLibrary
+public static class MathLibrary
 {
     public const double PI = System.Math.PI;
     public const double E = System.Math.E;
@@ -63,7 +64,7 @@ static class MathLibrary
 }
 
 [JyunoNamespace("Jyuno.Random")]
-static class RandomLibrary
+public static class RandomLibrary
 {
     public static int Next(ExecContext ctx) => ctx.Rng.Next();
     public static int Next(ExecContext ctx , int max) => ctx.Rng.Next(max);
@@ -77,7 +78,7 @@ static class RandomLibrary
 [JyunoNamespace("Jyuno.String")]
 [JyunoExtends(typeof(string))]
 [Pure]
-static class StringLibrary
+public static class StringLibrary
 {
     public static string Trim(string s) => s.Trim();
     public static string TrimStart(string s) => s.TrimStart();
@@ -126,7 +127,7 @@ static class StringLibrary
 [JyunoNamespace("Jyuno.Char")]
 [JyunoExtends(typeof(char))]
 [Pure]
-static class CharLibrary
+public static class CharLibrary
 {
     public static bool IsDigit(char c) => char.IsDigit(c);
     public static bool IsLetter(char c) => char.IsLetter(c);
@@ -140,7 +141,7 @@ static class CharLibrary
 
 [JyunoNamespace("Jyuno.Convert")]
 [Pure]
-static class ConvertLibrary
+public static class ConvertLibrary
 {
     const NumberStyles integer = NumberStyles.Integer;
     const NumberStyles real = NumberStyles.Float | NumberStyles.AllowThousands;
@@ -158,7 +159,7 @@ static class ConvertLibrary
 
 [JyunoNamespace("Jyuno.List")]
 [JyunoExtends(typeof(List<>))]
-static class ListLibrary
+public static class ListLibrary
 {
     [Pure] public static List<T> New<T>() => new();
     public static void Add<T>(List<T> list , T item) => list.Add(item);
@@ -267,7 +268,7 @@ static class ListLibrary
 
 [JyunoNamespace("Jyuno.Array")]
 [JyunoExtends(typeof(Array))]
-static class ArrayLibrary
+public static class ArrayLibrary
 {
     /// <summary>0부터 count-1까지</summary>
     [Pure]
@@ -318,7 +319,7 @@ static class ArrayLibrary
 }
 
 [JyunoNamespace("Jyuno")]
-static class ThreadLibrary
+public static class ThreadLibrary
 {
     /// <summary>스레드를 만듦 (t.Run으로 시작)</summary>
     public static JyunoThread Thread(ExecContext ctx , Action body) => new(ctx , body);
@@ -327,7 +328,7 @@ static class ThreadLibrary
 /// <summary>스레드 핸들의 함수 (t.Run, t.Pause 처럼 멤버로 부름)</summary>
 [JyunoNamespace("Jyuno.Threading")]
 [JyunoExtends(typeof(JyunoThread))]
-static class ThreadingLibrary
+public static class ThreadingLibrary
 {
     /// <summary>시작 (두번 부르면 오류)</summary>
     public static void Run(JyunoThread t) => t.Run();

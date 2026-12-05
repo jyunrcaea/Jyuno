@@ -59,6 +59,25 @@ object? result = script.Run(cancellationToken);
   threads are asked to stop and `Run` waits for them; an error from a thread nobody joined is thrown from `Run`.
 - Host types can get member calls with `[JyunoExtends(typeof(Player))]` on a static class added with `AddType`.
 
+## AOT (Native C#) and Native JS (preview)
+Scripts can also be turned into code ahead of time. Both give the same output, values, error messages and line numbers
+as the interpreter and the JIT (the tests run every example in all four ways and compare).
+
+```cs
+// AOT: C# source to compile into your program (works with NativeAOT, iOS, Unity IL2CPP)
+string cs = runtime.GenerateCSharpFile("main.uno" , new CSharpOptions { Namespace = "Game" , ClassName = "MainScript" });
+object? result = Game.MainScript.Run(runtime , token);    // in the program: host functions are looked up in this runtime
+
+// Native JS: one JavaScript file with the runtime inside (Node.js or browsers)
+string js = runtime.GenerateJavaScriptFile("main.uno");   // `node main.js`, or JyunoProgram.run({ write, readLine, host })
+```
+
+- AOT supports everything (threads, ttl, cancellation; imports whose path is computed at run time are interpreted).
+  The generated code references the same Jyuno package version; error file names are relative to the main file.
+- Native JS: `long`/`ulong` are numbers below 2^53 and BigInt above; boxed numbers remember their type.
+  Threads, `decimal`, imports with run-time paths and host properties are rejected when generating.
+  Host functions are passed in `run({ host: { 'Game.Score': (x) => x * 2 } })`.
+
 ## Installation
 ```
 dotnet add package Jyuno --prerelease

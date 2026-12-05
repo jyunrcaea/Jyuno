@@ -1,0 +1,50 @@
+using Jyuno
+s = "  héllo wörld \t"
+Console.WriteLine ("[" + s.Trim + "]")
+Console.WriteLine ("[" + s.TrimStart + "]")
+Console.WriteLine ("[" + s.TrimEnd + "]")
+Console.WriteLine ("a,b,,c".Split ",")
+Console.WriteLine ("a--b--c".Split "--")
+Console.WriteLine ("a b\tc".Split "")
+Console.WriteLine (String.Join "-" [1, 2, 3])
+Console.WriteLine (String.Join ", " [1.5f, 2f])
+Console.WriteLine ("ab".Repeat 3)
+Console.WriteLine ("hello".Replace "l" "L")
+Console.WriteLine ("hello".Substring 1 3)
+Console.WriteLine ("hello".Substring 2)
+Console.WriteLine ("straße".ToUpper)
+Console.WriteLine ("İSTANBUL".ToLower)
+Console.WriteLine ("ΣΑΣ".ToLower)
+Console.WriteLine ("abc".Reverse)
+Console.WriteLine (String.Compare "a" "c")
+Console.WriteLine (String.Compare "abc" "ab")
+Console.WriteLine (String.Compare "B" "a")
+Console.WriteLine ("7".PadLeft 3)
+Console.WriteLine (("7".PadRight 3) + "|")
+Console.WriteLine ("hello".IndexOf "l")
+Console.WriteLine ("hello".LastIndexOf "l")
+Console.WriteLine ("hello".Contains "ell")
+Console.WriteLine ("hello".ToCharArray)
+Console.WriteLine (String.FromChars "hey".ToCharArray)
+c = 'x'
+Console.WriteLine (Char.ToUpper c)
+Console.WriteLine (Char.IsDigit '٣')
+Console.WriteLine (Char.IsLetter '가')
+Console.WriteLine (Char.IsWhiteSpace '　')
+Console.WriteLine "abc"[1]
+for ch in "hi" {
+    Console.Write ch
+    Console.Write ","
+}
+Console.WriteLine ""
+Console.WriteLine ("a" == "a")
+Console.WriteLine ("a" + 1 + 2.5 + true + 'c' + 1.5f)
+Console.WriteLine (Convert.ToInt32 " 42 ")
+Console.WriteLine (Convert.ToInt64 "-9223372036854775808")
+Console.WriteLine (Convert.ToDouble "1,234.5")
+Console.WriteLine (Convert.ToDouble "1e3")
+Console.WriteLine (Convert.ToDouble "-Infinity")
+Console.WriteLine (Convert.ToBoolean "True")
+Console.WriteLine (Convert.ToString 1.5f)
+Console.WriteLine (Convert.ToString 'c')
+Console.WriteLine (String.IsNullOrEmpty "")

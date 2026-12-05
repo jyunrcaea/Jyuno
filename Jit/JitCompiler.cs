@@ -155,8 +155,8 @@ sealed class JitCompiler : Backend
         }
     }
 
-    static readonly FieldInfo lineField = typeof(ExecContext).GetField("Line" , BindingFlags.NonPublic | BindingFlags.Instance)!;
-    static readonly FieldInfo unitField = typeof(ExecContext).GetField("Unit" , BindingFlags.NonPublic | BindingFlags.Instance)!;
+    static readonly FieldInfo lineField = typeof(ExecContext).GetField("Line" , BindingFlags.Public | BindingFlags.Instance)!;
+    static readonly FieldInfo unitField = typeof(ExecContext).GetField("Unit" , BindingFlags.Public | BindingFlags.Instance)!;
 
     static E lineOf(Body b) => E.Field(b.Ctx , lineField);
     static E unitOf(Body b) => E.Field(b.Ctx , unitField);

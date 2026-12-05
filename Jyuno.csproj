@@ -14,10 +14,10 @@
   <!-- NuGet 패키지 정보 (버전은 릴리즈 워크플로우에서 태그로 지정) -->
   <PropertyGroup>
     <PackageId>Jyuno</PackageId>
-    <Version>2.0.0-preview.1</Version>
+    <Version>2.0.0-preview.3</Version>
     <Authors>jyunrcaea</Authors>
-    <Description>Jyuno, a small statically-inferred scripting language for adding safe plugin support to C# programs (interpreter and JIT).</Description>
-    <PackageTags>jyuno;script;scripting;interpreter;plugin;language</PackageTags>
+    <Description>Jyuno, a small statically-inferred scripting language for adding safe plugin support to C# programs (interpreter and JIT, plus AOT to C# and Native JS).</Description>
+    <PackageTags>jyuno;script;scripting;interpreter;plugin;language;aot;javascript</PackageTags>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <!-- NuGet에 보이는 README는 영어판(README.nuget.md). README.md를 고치면 같이 고쳐 주세요 -->
     <PackageReadmeFile>README.nuget.md</PackageReadmeFile>
@@ -32,6 +32,11 @@
     <!-- 멀티 타겟팅의 바깥 빌드(pack이 도는 곳)에는 기본 None 항목이 없어서 Update로는 찾지 못함 -->
     <None Remove="README.nuget.md" />
     <None Include="README.nuget.md" Pack="true" PackagePath="\" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Native JS 런타임: 만드는 JavaScript 파일 앞에 그대로 붙음 -->
+    <EmbeddedResource Include="Aot\jyuno-runtime.js" LogicalName="Jyuno.Aot.jyuno-runtime.js" />
   </ItemGroup>
 
 </Project>
