@@ -115,6 +115,13 @@ public class MemberAccessTests
     }
 
     [Theory]
+    // 타입 이름 뒤의 점: 정적 멤버가 없으므로 오류 (새 객체를 만들지 않음)
+    [InlineData("struct P { X = 4 }\nx = P.X" , "'P'은(는) 타입이라서 'P.X'처럼 멤버를 쓸수 없습니다")]
+    [InlineData("struct P { X = 4 }\nx = P?.X" , "'P?.X'처럼 멤버를 쓸수 없습니다")]
+    [InlineData("class P { void Hi { } }\nP.Hi" , "'P.Hi'처럼 멤버를 쓸수 없습니다")]
+    [InlineData("struct P { X = 4 }\nP.X = 3" , "'P.X'처럼 멤버를 쓸수 없습니다")]
+    [InlineData("namespace Geo { struct Vec { X = 1 } }\nx = Geo.Vec.X" , "'Vec.X'처럼 멤버를 쓸수 없습니다")]
+    [InlineData("interface I { void Go }\nI.Go" , "'I.Go'처럼 멤버를 쓸수 없습니다")]
     // 1.x처럼 점이 들어간 이름
     [InlineData("me.name = 1" , "'me.name = ...'은 변수 'me.name'을(를) 만들지 않습니다")]
     [InlineData("a = 1\na.b = 3" , "변수 'a.b'를 만들지 않습니다")]
