@@ -232,10 +232,20 @@ sealed partial class Checker
                 }
                 return sym;
             }
-            case MemberExpr { NullConditional: false } m:
+            case MemberExpr m:
             {
                 var left = tryResolveSymbol(m.Target , c);
                 if (resolveFailed)
+                    return null;
+                // C#처럼: 점 왼쪽의 타입 이름은 값이 아님 (2.0에는 정적 멤버가 없음, 'P.X'가 새 객체를 만들지 않도록)
+                if (left is TypeSymbol t)
+                {
+                    string dot = m.NullConditional ? "?." : ".";
+                    error(c , m.Pos , $"'{t.Name}'은(는) 타입이라서 '{t.Name}{dot}{m.Name}'처럼 멤버를 쓸수 없습니다. (정적 멤버는 없습니다. 객체를 변수에 넣은 뒤 그 변수의 멤버를 쓰세요)");
+                    resolveFailed = true;
+                    return null;
+                }
+                if (m.NullConditional)
                     return null;
                 if (left is NamespaceSymbol ns)
                 {
