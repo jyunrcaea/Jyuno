@@ -15,6 +15,11 @@ public sealed class Parser
     int index;
     /// <summary>이 파일이 선언한 타입과 라이브러리의 제네릭이 아닌 타입 이름 (<c>Animal Make { }</c>를 함수 선언으로 읽기 위해)</summary>
     readonly HashSet<string> typeNames = new();
+    /// <summary>
+    /// 이 파일이 네임스페이스 안에 선언한 타입을 점으로 이은 이름 (<c>namespace A.B { struct V }</c>면 <c>A.B.V</c>와 <c>B.V</c>).
+    /// 라이브러리 타입은 점 없이만 씀. 점으로 이은 머리(<c>m.Circle r</c>)는 이 이름일 때만 선언으로 읽음 (아니면 값의 멤버 호출)
+    /// </summary>
+    readonly HashSet<string> dottedTypeNames = new();
 
     sealed class ParseError : Exception { }
 
@@ -25,9 +30,56 @@ public sealed class Parser
         this.diagnostics = diagnostics;
         if (knownTypes is not null)
             typeNames.UnionWith(knownTypes);
-        for (int i = 0 ; i + 1 < tokens.Count ; i++)
-            if (tokens[i].Kind == TokenKind.Keyword && tokens[i].Text is "class" or "struct" or "interface" && tokens[i + 1].Kind == TokenKind.Identifier)
-                typeNames.Add(tokens[i + 1].Text);
+        collectTypeNames();
+    }
+
+    // 선언한 타입 이름 (네임스페이스 블록을 중괄호 깊이로 따라감)
+    void collectTypeNames()
+    {
+        var path = new List<string>();
+        var open = new List<(int depth, int parts)>();
+        int depth = 0;
+        for (int i = 0 ; i < tokens.Count ; i++)
+        {
+            var t = tokens[i];
+            if (t.Kind == TokenKind.LBrace)
+                depth++;
+            else if (t.Kind == TokenKind.RBrace)
+            {
+                depth--;
+                while (open.Count > 0 && open[^1].depth > depth)
+                {
+                    path.RemoveRange(path.Count - open[^1].parts , open[^1].parts);
+                    open.RemoveAt(open.Count - 1);
+                }
+            }
+            else if (t.Kind == TokenKind.Keyword && t.Text == "namespace")
+            {
+                var parts = new List<string>();
+                int j = i + 1;
+                while (j < tokens.Count && tokens[j].Kind == TokenKind.Identifier)
+                {
+                    parts.Add(tokens[j++].Text);
+                    if (j < tokens.Count && tokens[j].Kind == TokenKind.Dot)
+                        j++;
+                    else
+                        break;
+                }
+                if (parts.Count > 0 && j < tokens.Count && tokens[j].Kind == TokenKind.LBrace)
+                {
+                    open.Add((depth + 1, parts.Count));
+                    path.AddRange(parts);
+                }
+            }
+            else if (t.Kind == TokenKind.Keyword && t.Text is "class" or "struct" or "interface"
+                && i + 1 < tokens.Count && tokens[i + 1].Kind == TokenKind.Identifier)
+            {
+                string name = tokens[i + 1].Text;
+                typeNames.Add(name);
+                for (int k = 0 ; k < path.Count ; k++)
+                    dottedTypeNames.Add(string.Join("." , path.Skip(k)) + "." + name);
+            }
+        }
     }
 
     /// <param name="knownTypes">라이브러리의 타입 이름 (<c>DateTime d</c>를 처음 값으로 선언하는 문장으로 읽음)</param>
@@ -64,6 +116,15 @@ public sealed class Parser
         if (t.Kind == TokenKind.Keyword)
             throw error(t.Pos , $"'{t.Text}'은(는) 키워드라서 {what}으로 쓸수 없습니다.");
         throw error(t.Pos , $"{what}이(가) 필요한데 {t}이(가) 있습니다.");
+    }
+
+    // 새로 만드는 이름 (변수, 함수, for 변수, 상수): 1.x와 달리 점이 들어갈수 없음
+    string declaredName(string what)
+    {
+        string name = identifier(what);
+        if (at(TokenKind.Dot) && peek(1).Kind == TokenKind.Identifier)
+            throw error(peek().Pos , $"{what}에는 점을 쓸수 없습니다. ('{name}.{peek(1).Text}') 2.0에서 점은 멤버 접근입니다.");
+        return name;
     }
     ParseError error(SourcePos pos , string message)
     {
@@ -189,7 +250,7 @@ public sealed class Parser
                 case "for":
                 {
                     next();
-                    string name = identifier("for의 변수 이름");
+                    string name = declaredName("for의 변수 이름");
                     if (!atKeyword("in"))
                         throw error(peek().Pos , "for 변수 뒤에는 in이 필요합니다. (for x in 목록 { ... })");
                     next();
@@ -288,21 +349,23 @@ public sealed class Parser
         // 'Animal Make { }': 이 파일이 선언한 타입이면 함수 선언 (아니면 람다를 넘기는 호출)
         {
             int i = 0;
-            string last = peek().Text;
+            string path = peek().Text;
             while (peek(i + 1).Kind == TokenKind.Dot && peek(i + 2).Kind == TokenKind.Identifier)
             {
                 i += 2;
-                last = peek(i).Text;
+                path += "." + peek(i).Text;
             }
             if (peek(i + 1).Kind == TokenKind.Identifier)
             {
                 var after = peek(i + 2).Kind;
                 if (after is TokenKind.Assign or TokenKind.Comma)
                     return true;
-                if (after == TokenKind.LBrace && typeNames.Contains(last))
+                // 점으로 이은 머리는 그 전체가 타입 이름일 때만 (C#처럼 'm.Circle r'은 값 m의 멤버 Circle을 부름)
+                bool known = i == 0 ? typeNames.Contains(path) : dottedTypeNames.Contains(path);
+                if (after == TokenKind.LBrace && known)
                     return true;
                 // 'Point p': 이 파일이 선언한 타입이면 처음 값으로 선언 (아니면 인자 하나인 호출)
-                if (after is TokenKind.NewLine or TokenKind.End or TokenKind.RBrace && typeNames.Contains(last))
+                if (after is TokenKind.NewLine or TokenKind.End or TokenKind.RBrace && known)
                     return true;
             }
         }
@@ -338,7 +401,7 @@ public sealed class Parser
             type = t;
         else
             index = save;
-        string name = identifier("상수 이름");
+        string name = declaredName("상수 이름");
         expect(TokenKind.Assign , "'='");
         var value = fullExpr(noLambda: false);
         return new VarDeclStmt { Type = type , Auto = type is null , Const = true , Name = name , Init = value , Pos = pos };
@@ -358,7 +421,7 @@ public sealed class Parser
         else if (!tryType(out type))
             throw error(pos , "타입이 필요합니다.");
         var nameTok = peek();
-        string name = identifier(constexpr ? "함수 이름" : "이름");
+        string name = declaredName(constexpr ? "함수 이름" : "이름");
         if (at(TokenKind.Comma) || at(TokenKind.LBrace))
         {
             var ps = new List<Param>();

@@ -257,6 +257,22 @@ sealed partial class Checker
         return null;
     }
 
+    // 'a.b.c'의 맨 앞 이름 (a). 맨 앞이 이름이 아니면 null
+    static NameExpr? leftmostName(MemberExpr m)
+    {
+        Expr e = m;
+        while (e is MemberExpr inner)
+            e = inner.Target;
+        return e as NameExpr;
+    }
+
+    // 'a.b.c'를 쓴 그대로 (오류 메시지)
+    static string dottedText(Expr e) => e switch {
+        NameExpr n => n.Name,
+        MemberExpr m => dottedText(m.Target) + (m.NullConditional ? "?." : ".") + m.Name,
+        _ => "..."
+    };
+
     static bool assigns(Stmt s , string name) => s switch {
         AssignStmt a => a.Target is NameExpr n && n.Name == name,
         VarDeclStmt d => d.Name == name,
@@ -566,6 +582,12 @@ sealed partial class Checker
         }
         else if (a.Target is MemberExpr m)
         {
+            // 1.x처럼 점이 들어간 이름에 처음 대입 ('me.name = 1'): 맨 앞 이름이 없으면 변수를 만들지 않는다고 알려줌
+            if (leftmostName(m) is NameExpr { Global: false } head && lookup(head.Name , c , false , head.Pos , quiet: true) is null)
+            {
+                error(c , head.Pos , $"'{head.Name}'이(가) 정의되지 않았습니다. (2.0에서 점은 멤버 접근이라 '{dottedText(m)} = ...'은 변수 '{dottedText(m)}'을(를) 만들지 않습니다)");
+                return null;
+            }
             var sym = m.Target is BaseExpr ? null : tryResolveSymbol(m , c);
             if (resolveFailed)
             {
