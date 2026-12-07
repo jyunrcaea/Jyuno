@@ -254,8 +254,12 @@ public static class TextFormat
                     seen = true;
                     if (point)
                     {
+                        // 소수부의 마지막 0까지는 모두 반드시 쓰는 자리 (앞의 #도 0이 됨). 그 뒤의 #만 남김
                         if (c == '0')
+                        {
                             fracZeros = fracZeros + fracHashes + 1;
+                            fracHashes = 0;
+                        }
                         else
                             fracHashes++;
                     }

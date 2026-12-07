@@ -1900,7 +1900,7 @@ const $ = (() => {
                     break;
                 case '0': case '#':
                     seen = true;
-                    if (point) { if (ch === '0') fracZeros = fracZeros + fracHashes + 1; else fracHashes++; }
+                    if (point) { if (ch === '0') { fracZeros = fracZeros + fracHashes + 1; fracHashes = 0; } else fracHashes++; }
                     else if (ch === '0') intZeros++;
                     break;
                 case '.':
