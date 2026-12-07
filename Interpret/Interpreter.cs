@@ -387,6 +387,9 @@ sealed class Interpreter : Backend
             case BVar v:
                 if (v.Symbol.Const && v.Symbol.ConstReady)
                     return make(typeof(Const<>) , new[] { t } , v.Symbol.ConstValue);
+                // 검사 중의 미리 계산: 아직 검사하지 않은 const (아래에 선언)를 빈 전역 변수(null)로 읽지 않음
+                if (v.Symbol.Const && program.FoldInterpreter == this)
+                    throw new JyunoException($"const '{v.Symbol.Name}'의 값을 아직 모릅니다. 쓰는 곳보다 위에 선언하세요.");
                 if (v.Symbol.Scope == VarScope.Global)
                     return make(typeof(Global<>) , new[] { t } , globalCell(v.Symbol));
                 return make(typeof(Local<>) , new[] { t } , body.Slots[v.Symbol]);

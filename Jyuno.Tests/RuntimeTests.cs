@@ -274,6 +274,32 @@ public class ImportTests
             """ , rt => rt.Import = ImportPolicy.AllowAll , file: Path.Combine(d , "main.uno"));
         Assert.Equal("49\n" , output);
     }
+
+    [Fact]
+    public void ConstexprPathReadsConst()
+    {
+        // 검사 중에 미리 계산하는 constexpr 함수도 const의 값을 읽음 (빈 전역 변수의 null이 아님)
+        var d = dir();
+        Directory.CreateDirectory(Path.Combine(d , "lib"));
+        File.WriteAllText(Path.Combine(d , "lib" , "math.uno") , "long Square, long x { return x * x }");
+        var output = J.Output("""
+            const DIR = "lib"
+            constexpr string GetPath { return DIR + "/math.uno" }
+            import GetPath
+            Jyuno.Console.WriteLine (Square 7)
+            Jyuno.Console.WriteLine GetPath
+            """ , rt => rt.Import = ImportPolicy.AllowAll , file: Path.Combine(d , "main.uno"));
+        Assert.Equal("49\nlib/math.uno\n" , output);
+        // 아래에 선언한 const는 아직 값을 모르므로 오류
+        var rt = J.NewRuntime();
+        rt.Import = ImportPolicy.AllowAll;
+        var e = Assert.Throws<JyunoCompileException>(() => rt.Compile("""
+            constexpr string GetPath { return DIR + "/math.uno" }
+            import GetPath
+            const DIR = "lib"
+            """ , Path.Combine(d , "main.uno")));
+        Assert.Contains("'DIR'" , e.Message);
+    }
 }
 
 [JyunoNamespace("Game")]
