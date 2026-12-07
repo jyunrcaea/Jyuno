@@ -295,6 +295,33 @@ public class FunctionTests
     }
 
     [Fact]
+    public void LoopAndCatchVariablesStayLocalInNestedBlocks()
+    {
+        // for와 catch의 변수를 안쪽 블록(if 등)에서 대입해도 전역 변수나 필드가 되지 않음
+        J.Lines("""
+            using Jyuno
+            for i in [1, 2, 3] {
+                if i == 2 {
+                    i = 10
+                }
+                Console.WriteLine i
+            }
+            class C {
+                for k in [1, 2] {
+                    while k < 5 { k = k * 2 }
+                }
+                try { throw "x" } catch err {
+                    if true { err = err }
+                }
+                N = 1
+            }
+            Console.WriteLine C
+            """ , "1" , "10" , "3" , "C { N = 1 }");
+        J.CompileErrorContains("for i in [1] {\n    if true { i = 2 }\n}\nJyuno.Console.WriteLine i" , "'i'");
+        J.CompileErrorContains("try { } catch e {\n    if true { e = e }\n}\nJyuno.Console.WriteLine e" , "'e'");
+    }
+
+    [Fact]
     public void GlobalReadBeforeItsLineHasDefaultValue()
     {
         // 선언한 줄보다 먼저 읽은 전역 변수는 타입의 기본값 ("", 빈 리스트). 처음 부를 때 컴파일한 함수도 같음

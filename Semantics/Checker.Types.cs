@@ -273,7 +273,8 @@ sealed partial class Checker
     }
 
     // 생성자 본문에서 대입하거나 선언한 이름 (매개변수, for와 catch의 변수 빼고)
-    void collectFields(TypeSymbol t , IReadOnlyList<Stmt> statements , HashSet<string> ctorParams)
+    // hidden: 둘러싼 for와 catch의 변수 (그 안의 어느 블록에서 대입해도 필드가 아님)
+    void collectFields(TypeSymbol t , IReadOnlyList<Stmt> statements , HashSet<string> ctorParams , IReadOnlyCollection<string>? hidden = null)
     {
         foreach (var stmt in statements)
         {
@@ -295,43 +296,43 @@ sealed partial class Checker
                     addField(t , d.Name , d.Type is null ? new TypeVar() : resolveType(d.Type , t.Unit , t.Namespace) , d.Pos , d);
                     break;
                 case AssignStmt { Target: NameExpr { Global: false } n , Op: null }:
-                    if (!t.FieldMap.ContainsKey(n.Name) && !ctorParams.Contains(n.Name))
+                    if (!t.FieldMap.ContainsKey(n.Name) && !ctorParams.Contains(n.Name) && hidden?.Contains(n.Name) != true)
                         addField(t , n.Name , new TypeVar() , n.Pos , null);
                     break;
                 case IfStmt i:
-                    collectFields(t , i.Then.Statements , ctorParams);
+                    collectFields(t , i.Then.Statements , ctorParams , hidden);
                     if (i.Else is BlockStmt eb)
-                        collectFields(t , eb.Statements , ctorParams);
+                        collectFields(t , eb.Statements , ctorParams , hidden);
                     else if (i.Else is IfStmt ei)
-                        collectFields(t , new[] { ei } , ctorParams);
+                        collectFields(t , new[] { ei } , ctorParams , hidden);
                     break;
                 case WhileStmt w:
-                    collectFields(t , w.Body.Statements , ctorParams);
+                    collectFields(t , w.Body.Statements , ctorParams , hidden);
                     break;
                 case RepeatStmt r:
-                    collectFields(t , r.Body.Statements , ctorParams);
+                    collectFields(t , r.Body.Statements , ctorParams , hidden);
                     break;
                 case ForStmt f:
-                    collectFields(t , f.Body.Statements.Where(s => !(s is AssignStmt { Target: NameExpr n2 } && n2.Name == f.Variable)).ToList() , ctorParams);
+                    collectFields(t , f.Body.Statements , ctorParams , hide(hidden , f.Variable));
                     break;
                 case TtlStmt tt:
-                    collectFields(t , tt.Body.Statements , ctorParams);
+                    collectFields(t , tt.Body.Statements , ctorParams , hidden);
                     break;
                 case YieldStmt y:
-                    collectFields(t , y.Body.Statements , ctorParams);
+                    collectFields(t , y.Body.Statements , ctorParams , hidden);
                     break;
                 case LockStmt l:
-                    collectFields(t , l.Body.Statements , ctorParams);
+                    collectFields(t , l.Body.Statements , ctorParams , hidden);
                     break;
                 case TryStmt tr:
-                    collectFields(t , tr.Body.Statements , ctorParams);
+                    collectFields(t , tr.Body.Statements , ctorParams , hidden);
                     if (tr.Catch is not null)
-                        collectFields(t , tr.Catch.Statements.Where(s => !(s is AssignStmt { Target: NameExpr n3 } && n3.Name == tr.CatchVariable)).ToList() , ctorParams);
+                        collectFields(t , tr.Catch.Statements , ctorParams , hide(hidden , tr.CatchVariable));
                     if (tr.Finally is not null)
-                        collectFields(t , tr.Finally.Statements , ctorParams);
+                        collectFields(t , tr.Finally.Statements , ctorParams , hidden);
                     break;
                 case BlockStmt b:
-                    collectFields(t , b.Statements , ctorParams);
+                    collectFields(t , b.Statements , ctorParams , hidden);
                     break;
             }
         }
