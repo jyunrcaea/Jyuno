@@ -280,6 +280,23 @@ public class FunctionTests
             Console.WriteLine count
             """ , "2");
     }
+
+    [Fact]
+    public void GlobalReadBeforeItsLineHasDefaultValue()
+    {
+        // 선언한 줄보다 먼저 읽은 전역 변수는 타입의 기본값 ("", 빈 리스트). 처음 부를 때 컴파일한 함수도 같음
+        J.Lines("""
+            using Jyuno
+            void P {
+                Console.WriteLine s.Length
+                Console.WriteLine xs.Count
+            }
+            P
+            string s = "abc"
+            List<long> xs = [1, 2]
+            P
+            """ , "0" , "0" , "3" , "2");
+    }
 }
 
 public class ConstexprTests

@@ -407,6 +407,15 @@ public class ReplTests
         Assert.Throws<JyunoCompileException>(() => repl.Execute("import \"lib.uno\"\nundefined 1"));
         Assert.Equal(20L , repl.Execute("import \"lib.uno\"\nTwice counter"));
     }
+
+    [Theory]
+    [MemberData(nameof(J.ModeData) , MemberType = typeof(J))]
+    public void GlobalReadBeforeItsLineInSubmission(ExecutionMode mode)
+    {
+        // 조각은 전역 변수를 Reset하지 않으므로 셀을 만들 때부터 기본값이어야 함
+        var repl = J.NewRuntime().CreateRepl(mode);
+        Assert.Equal(3 , repl.Execute("int L { return s.Length }\nauto before = L\nstring s = \"abc\"\nbefore + L"));
+    }
 }
 
 public class WaitTests

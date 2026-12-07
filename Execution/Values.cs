@@ -164,7 +164,13 @@ public abstract class Cell
     public abstract object? Get();
     public abstract void Set(object? value);
     public abstract void Reset();
-    public static Cell Create(Type type) => (Cell)Activator.CreateInstance(typeof(Cell<>).MakeGenericType(type))!;
+    /// <summary>전역 변수의 저장소. 처음 값은 타입의 기본값 (string은 "", 리스트는 빈 리스트): 실행 중에 처음 만든 셀도 Run이 Reset한 셀과 같음</summary>
+    public static Cell Create(Type type)
+    {
+        var cell = (Cell)Activator.CreateInstance(typeof(Cell<>).MakeGenericType(type))!;
+        cell.Reset();
+        return cell;
+    }
 }
 
 public sealed class Cell<T> : Cell
