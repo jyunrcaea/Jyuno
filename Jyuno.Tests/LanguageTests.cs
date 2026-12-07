@@ -421,6 +421,30 @@ public class NullTests
             Console.WriteLine a < 3
             """ , "null" , "true" , "true" , "false");
     }
+
+    [Fact]
+    public void ConditionalWithNullBecomesNullable()
+    {
+        // 한쪽이 null이면 다른쪽 타입의 null 가능 타입 (int → int?, string → string?)
+        J.Lines("""
+            using Jyuno
+            bool yes = true
+            int one = 1
+            string s = "hi"
+            auto a = yes ? null : one
+            auto b = !yes ? null : one
+            auto c = yes ? one : null
+            auto d = !yes ? one : null
+            auto e = !yes ? null : s
+            Console.WriteLine a
+            Console.WriteLine b + 1
+            Console.WriteLine c
+            Console.WriteLine d == null
+            Console.WriteLine e?.Length
+            int? f = yes ? null : one
+            Console.WriteLine f ?? 7
+            """ , "null" , "2" , "1" , "true" , "2" , "7");
+    }
 }
 
 public class ControlFlowTests
