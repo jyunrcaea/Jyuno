@@ -2496,9 +2496,9 @@ const $ = (() => {
         },
         ListLibrary: {
             New_0: (t) => newList(t, []),
-            Add_2: (t, l, x) => { list(l).push(x); },
+            Add_2: (t, l, x) => { limitCount(list(l).length + 1); l.push(x); },
             AddRange_2: (t, l, xs) => { list(l); const copy = list(xs).slice(); limitCount(l.length + copy.length); for (const x of copy) l.push(x); },
-            Insert_3: (t, l, i, x) => { if (i < 0 || i > list(l).length) throw index(); l.splice(i, 0, x); },
+            Insert_3: (t, l, i, x) => { limitCount(list(l).length + 1); if (i < 0 || i > l.length) throw index(); l.splice(i, 0, x); },
             RemoveAt_2: (t, l, i) => { if (i < 0 || i >= list(l).length) throw index(); l.splice(i, 1); },
             Remove_2: (t, l, x) => { const i = indexOf(t, list(l), x); if (i < 0) return false; l.splice(i, 1); return true; },
             Clear_1: (t, l) => { list(l).length = 0; },

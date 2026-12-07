@@ -288,4 +288,16 @@ public class CollectionTests
         var s = rt.Compile("using Jyuno\nl = List.New\nfor i in Array.Range 8 { l.Add i }\nl.AddRange l\nreturn l.Count");
         Assert.Throws<JyunoLimitException>(() => s.Run());
     }
+
+    [Fact]
+    public void ListAddAndInsertCountLimit()
+    {
+        // 하나씩 넣는 Add와 Insert도 원소 수 상한을 넘을수 없음 (AddRange, Dictionary 등과 같음)
+        void setup(Runtime rt) => rt.MaxCollectionCount = 10;
+        var e = J.Throws<JyunoLimitException>("using Jyuno\nl = List.New\nfor i in Array.Range 20 { l.Add i }\nreturn l.Count" , setup);
+        Assert.Equal("원소가 너무 많습니다. (최대 10개)" , e.Message);
+        J.Throws<JyunoLimitException>("using Jyuno\nl = List.New\nrepeat 20 { l.Insert 0 1 }\nreturn l.Count" , setup);
+        J.Throws<JyunoLimitException>("using Jyuno\nl = List.New\nrepeat 10 { l.Add 1 }\ntry { l.Add 1 } catch e { }\nreturn l.Count" , setup);
+        Assert.Equal(10 , J.Result("using Jyuno\nl = List.New\nrepeat 10 { l.Add 1 }\nreturn l.Count" , setup));
+    }
 }
