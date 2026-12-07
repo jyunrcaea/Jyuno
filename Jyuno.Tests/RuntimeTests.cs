@@ -395,6 +395,18 @@ public class ReplTests
 
     [Theory]
     [MemberData(nameof(J.ModeData) , MemberType = typeof(J))]
+    public void LessThenShiftIsExpression(ExecutionMode mode)
+    {
+        // 'a < b >> 1'을 타입(a<b>)으로 읽어 보다 실패해도 '>>'는 그대로 (식으로 읽음)
+        var repl = J.NewRuntime().CreateRepl(mode);
+        repl.Execute("a = 1\nb = 8");
+        Assert.Equal(true , repl.Execute("a < b >> 1"));
+        Assert.Equal(false , repl.Execute("a < b >> 4"));
+        Assert.Equal(true , repl.Execute("List<List<long>> xs = [[1]]\nxs[0][0] < b >> 1"));
+    }
+
+    [Theory]
+    [MemberData(nameof(J.ModeData) , MemberType = typeof(J))]
     public void FailedSubmissionForgetsImportedFile(ExecutionMode mode)
     {
         // 컴파일에 실패한 조각이 불러온 파일은 그 함수, 전역 변수와 함께 잊음 (다음 import가 다시 검사)
