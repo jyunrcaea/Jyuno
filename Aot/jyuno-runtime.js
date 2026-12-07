@@ -207,17 +207,27 @@ const $ = (() => {
         if (v instanceof JBox) return v.t.show(v.v);
         if (v instanceof ErrorValue) return v.Message;
         if (v instanceof JObj) return v.show();
-        if (v instanceof JVal) return v.show();
+        if (v instanceof JVal) return showOnce(v, () => v.show());
         if (Array.isArray(v)) {
-            const f = v.$f;
-            let s = '[';
-            for (let i = 0; i < v.length; i++) {
-                if (i > 0) s += ', ';
-                s += f && v[i] !== null ? showFloat(v[i]) : show(v[i]);
-            }
-            return s + ']';
+            return showOnce(v, () => {
+                const f = v.$f;
+                let s = '[';
+                for (let i = 0; i < v.length; i++) {
+                    if (i > 0) s += ', ';
+                    s += f && v[i] !== null ? showFloat(v[i]) : show(v[i]);
+                }
+                return s + ']';
+            });
         }
         return String(v);
+    }
+    /** 자기 자신을 (안에) 다시 담은 컬렉션은 다시 만나면 [...] (.NET의 Values.Show와 같음) */
+    function showOnce(v, f) {
+        if (showing === null) showing = new Set();
+        const seen = showing;
+        if (seen.has(v)) return '[...]';
+        seen.add(v);
+        try { return f(); } finally { seen.delete(v); }
     }
 
     const concat = (a, b) => show(a) + show(b);

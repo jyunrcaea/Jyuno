@@ -29,32 +29,61 @@ public static class Values
             case JyunoError e: return e.Message;
             case IList list:
             {
-                var sb = new StringBuilder("[");
-                for (int i = 0 ; i < list.Count ; i++)
+                if (!enter(list))
+                    return "[...]";
+                try
                 {
-                    if (i > 0)
-                        sb.Append(", ");
-                    sb.Append(Show(list[i]));
+                    var sb = new StringBuilder("[");
+                    for (int i = 0 ; i < list.Count ; i++)
+                    {
+                        if (i > 0)
+                            sb.Append(", ");
+                        sb.Append(Show(list[i]));
+                    }
+                    return sb.Append(']').ToString();
                 }
-                return sb.Append(']').ToString();
+                finally
+                {
+                    leave(list);
+                }
             }
             case IDictionary dict:
             {
                 if (dict.Count == 0)
                     return "[:]";
-                var sb = new StringBuilder("[");
-                bool first = true;
-                foreach (DictionaryEntry e in dict)
+                if (!enter(dict))
+                    return "[...]";
+                try
                 {
-                    if (!first)
-                        sb.Append(", ");
-                    first = false;
-                    sb.Append(Show(e.Key)).Append(": ").Append(Show(e.Value));
+                    var sb = new StringBuilder("[");
+                    bool first = true;
+                    foreach (DictionaryEntry e in dict)
+                    {
+                        if (!first)
+                            sb.Append(", ");
+                        first = false;
+                        sb.Append(Show(e.Key)).Append(": ").Append(Show(e.Value));
+                    }
+                    return sb.Append(']').ToString();
                 }
-                return sb.Append(']').ToString();
+                finally
+                {
+                    leave(dict);
+                }
             }
             case Library.IShowable showable:
-                return showable.Show();
+            {
+                if (!enter(showable))
+                    return "[...]";
+                try
+                {
+                    return showable.Show();
+                }
+                finally
+                {
+                    leave(showable);
+                }
+            }
             default:
                 var type = value.GetType();
                 if (type.IsGenericType)
@@ -63,11 +92,29 @@ public static class Values
                     if (def == typeof(KeyValuePair<,>))
                         return Show(type.GetProperty("Key")!.GetValue(value)) + ": " + Show(type.GetProperty("Value")!.GetValue(value));
                     if (def == typeof(HashSet<>) || def == typeof(Queue<>) || def == typeof(Stack<>))
-                        return ShowItems((IEnumerable)value);
+                    {
+                        if (!enter(value))
+                            return "[...]";
+                        try
+                        {
+                            return ShowItems((IEnumerable)value);
+                        }
+                        finally
+                        {
+                            leave(value);
+                        }
+                    }
                 }
                 return value.ToString() ?? "";
         }
     }
+
+    // 지금 보이는 중인 컬렉션 (자기 자신을 안에 담은 컬렉션은 다시 만나면 [...]로, 끝없이 돌지 않게)
+    [ThreadStatic] static HashSet<object>? showing;
+
+    static bool enter(object collection) => (showing ??= new HashSet<object>(Semantics.RefEq.Instance)).Add(collection);
+
+    static void leave(object collection) => showing!.Remove(collection);
 
     /// <summary>원소들을 [a, b, c]로</summary>
     public static string ShowItems(IEnumerable items)
