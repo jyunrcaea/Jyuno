@@ -366,6 +366,21 @@ public class ReplTests
         repl.Execute("x = \"text\"" is var _ ? "long z = x * 2" : "");
         Assert.Equal(40L , repl.Execute("z"));
     }
+
+    [Theory]
+    [MemberData(nameof(J.ModeData) , MemberType = typeof(J))]
+    public void FailedSubmissionForgetsImportedFile(ExecutionMode mode)
+    {
+        // 컴파일에 실패한 조각이 불러온 파일은 그 함수, 전역 변수와 함께 잊음 (다음 import가 다시 검사)
+        var rt = J.NewRuntime();
+        rt.ImportBase = "/virtual";
+        rt.Import = ImportPolicy.Loader(req => Path.GetFileName(req.FullPath) == "lib.uno"
+            ? "counter = 10\nlong Twice, long x { return x * 2 }"
+            : null);
+        var repl = rt.CreateRepl(mode);
+        Assert.Throws<JyunoCompileException>(() => repl.Execute("import \"lib.uno\"\nundefined 1"));
+        Assert.Equal(20L , repl.Execute("import \"lib.uno\"\nTwice counter"));
+    }
 }
 
 public class WaitTests
