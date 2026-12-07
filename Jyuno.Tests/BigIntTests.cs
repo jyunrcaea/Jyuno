@@ -82,6 +82,21 @@ public class BigIntTests
     }
 
     [Fact]
+    public void LongRangeEdgesAsConstants()
+    {
+        // 상수로 접힌 bigint가 long의 끝 값이어도 AOT(Native C#)가 올바른 C# 리터럴을 만듦
+        J.Lines("""
+            using Jyuno
+            const MIN = -9223372036854775808n
+            const MAX = 9223372036854775807n
+            Console.WriteLine MIN
+            Console.WriteLine MAX
+            Console.WriteLine (MIN - 1n)
+            Console.WriteLine ((long)MIN)
+            """ , "-9223372036854775808" , "9223372036854775807" , "-9223372036854775809" , "-9223372036854775808");
+    }
+
+    [Fact]
     public void Functions()
     {
         J.Lines("""
