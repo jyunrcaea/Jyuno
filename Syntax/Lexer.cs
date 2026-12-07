@@ -285,7 +285,8 @@ public sealed class Lexer
             case 'r': return '\r';
             case '0': return '\0';
             case 'u':
-                if (pos + 4 <= src.Length && ushort.TryParse(src.Substring(pos , 4) , NumberStyles.HexNumber , CultureInfo.InvariantCulture , out ushort code))
+                // HexNumber는 앞뒤 공백도 받으므로 16진수 글자만 받는 AllowHexSpecifier
+                if (pos + 4 <= src.Length && ushort.TryParse(src.Substring(pos , 4) , NumberStyles.AllowHexSpecifier , CultureInfo.InvariantCulture , out ushort code))
                 {
                     for (int i = 0 ; i < 4 ; i++)
                         advance();

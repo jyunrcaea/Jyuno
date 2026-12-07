@@ -46,6 +46,19 @@ public class InferenceTests
     }
 
     [Fact]
+    public void UnicodeEscapeNeedsFourHexDigits()
+    {
+        J.Lines("""
+            Jyuno.Console.WriteLine "\u0041\u004a\u00e9"
+            Jyuno.Console.WriteLine '\u0041'
+            """ , "AJé" , "A");
+        // 16진수 4자리 사이의 공백은 받지 않음
+        J.CompileErrorContains("Jyuno.Console.WriteLine \"\\u  41\"" , "16진수 4자리");
+        J.CompileErrorContains("Jyuno.Console.WriteLine \"\\u004 \"" , "16진수 4자리");
+        J.CompileErrorContains("Jyuno.Console.WriteLine '\\u 041'" , "16진수 4자리");
+    }
+
+    [Fact]
     public void TypeIsFixedAfterFirstAssignment()
     {
         J.CompileError("""
