@@ -334,7 +334,6 @@ public sealed class ReplSession
 
     readonly ScriptProgram program;
     UnitInfo? last;
-    int count;
 
     public ExecutionMode Mode => program.Mode;
 
@@ -343,7 +342,6 @@ public sealed class ReplSession
     {
         var unit = program.CompileUnit(code , null , interactive: true , previous: last);
         last = unit;
-        count++;
         var ctx = program.Context;
         ctx.Begin(token , fresh: false);
         return Script.Finish(ctx , () => Script.Execute(program , ctx , () => {

@@ -205,8 +205,12 @@ sealed class Interpreter : Backend
         {
             if (body.Slots.ContainsKey(v))
                 continue;
-            localSlots.Add(body.Add(v));
-            makers.Add(CellMaker.For(v.Type.Find().Clr));
+            int slot = body.Add(v);
+            if (!v.BlockScoped)
+            {
+                localSlots.Add(slot);
+                makers.Add(CellMaker.For(v.Type.Find().Clr));
+            }
         }
         code.LocalSlots = localSlots.ToArray();
         code.LocalMakers = makers.ToArray();

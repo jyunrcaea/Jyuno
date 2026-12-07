@@ -202,7 +202,8 @@ sealed class CSharpGenerator
         c.Open();
         c.Line($"var {body.Ctx} = global::Jyuno.Execution.ExecContext.Of(__key);");
         foreach (var v in unit.TopLevel.Locals)
-            c.Line($"{type(v.Type.Find().Clr)} {newLocal(v)} = default;");
+            if (!v.BlockScoped)
+                c.Line($"{type(v.Type.Find().Clr)} {newLocal(v)} = default;");
         c.Line($"object {body.Result} = null;");
         if (unit.Block is not null)
             block(c , unit.Block , body);
@@ -230,7 +231,7 @@ sealed class CSharpGenerator
         string line = fresh("line"), saved = fresh("unit");
         c.Line($"var {body.Ctx} = global::Jyuno.Execution.ExecContext.Of(__key);");
         foreach (var v in info.Locals)
-            if (!parameters.Contains(v))
+            if (!v.BlockScoped && !parameters.Contains(v))
                 c.Line($"{type(v.Type.Find().Clr)} {newLocal(v)} = default;");
         if (hasValue)
             c.Line($"{type(ret)} {body.Result} = default;");

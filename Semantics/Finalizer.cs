@@ -161,7 +161,7 @@ sealed class Finalizer
             v.Type = rt(v.Type);
         returnType = inst.ReturnType;
         block(inst.Block);
-        if (inst.Symbol.Constexpr && inst.Symbol.DeclaredReturn is null && inst.ReturnType is not (PrimType { Kind: not (Prim.Object or Prim.Void) } or NullableType))
+        if (inst.Symbol.Constexpr && inst.Symbol.DeclaredReturn is null && !Checker.Immutable(inst.ReturnType))
             error(inst.Symbol.Decl.Pos , $"constexpr 함수는 바꿀수 없는 값(숫자, char, bool, string)만 반환할수 있습니다. ('{inst.ReturnType.Show()}')");
     }
 
@@ -184,8 +184,6 @@ sealed class Finalizer
 
     void block(BBlock b)
     {
-        foreach (var v in b.Locals)
-            v.Type = rt(v.Type);
         for (int i = 0 ; i < b.Statements.Count ; i++)
             stmt(b.Statements[i]);
     }
@@ -1114,7 +1112,9 @@ sealed class Finalizer
         }
     }
 
-    static bool immutable(Type t) => t.IsPrimitive || t == typeof(string) || t == typeof(decimal) || Nullable.GetUnderlyingType(t) is Type u && (u.IsPrimitive || u == typeof(decimal));
+    static bool immutableScalar(Type t) => t.IsPrimitive || t == typeof(decimal) || t == typeof(BigInteger);
+
+    static bool immutable(Type t) => immutableScalar(t) || t == typeof(string) || Nullable.GetUnderlyingType(t) is Type u && immutableScalar(u);
 
     // 미리 계산 (요청하지 않은 최적화라서 오류가 나면 실행할 때로 미룸)
     BExpr tryEval(BExpr e)

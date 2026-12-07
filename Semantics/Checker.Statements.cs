@@ -17,12 +17,12 @@ sealed partial class Checker
         }
     }
 
-    BBlock bindBlock(BlockStmt block , Ctx c , Action<Ctx , BBlock>? prepare = null)
+    BBlock bindBlock(BlockStmt block , Ctx c , Action<Ctx>? prepare = null)
     {
         var inner = c.Copy();
         inner.Scope = new Scope(c.Scope , c.Body);
+        prepare?.Invoke(inner);
         var b = new BBlock { Line = block.Pos.Line };
-        prepare?.Invoke(inner , b);
         bindStatements(block.Statements , b , inner , topLevel: false);
         c.HasValueReturn |= inner.HasValueReturn;
         return b;
@@ -345,9 +345,8 @@ sealed partial class Checker
         VariableSymbol variable = null!;
         var loop = c.Copy();
         loop.Loops++;
-        var body = bindBlock(f.Body , loop , (inner , block) => {
+        var body = bindBlock(f.Body , loop , inner => {
             variable = declareLocal(f.Variable , element , inner , f.Pos , blockScoped: true);
-            block.Locals.Add(variable);
         });
         return new BFor { Variable = variable , Source = source , Kind = kind , Body = body };
     }
@@ -369,12 +368,11 @@ sealed partial class Checker
         if (t.Catch is not null)
         {
             var cc = c.Copy();
-            handler = bindBlock(t.Catch , cc , (inner , block) => {
+            handler = bindBlock(t.Catch , cc , inner => {
                 string name = t.CatchVariable ?? "$error";
                 if (t.CatchVariable is not null && lookupLocal(name , c) is not null)
                     error(c , t.Catch.Pos , $"'{name}'은(는) 이미 있는 변수입니다.");
                 catchVar = declareLocal(name , ErrorType.Instance , inner , t.Catch.Pos , blockScoped: true);
-                block.Locals.Add(catchVar);
                 inner.CatchVariable = catchVar;
             });
             c.HasValueReturn |= cc.HasValueReturn;
@@ -711,7 +709,6 @@ sealed partial class Checker
         {
             var v = new VariableSymbol { Name = "tmp" , Type = value.Type , Scope = VarScope.Local , Owner = c.Body , Pos = value.Pos , Unit = c.Unit };
             c.Body.Locals.Add(v);
-            block.Locals.Add(v);
             block.Statements.Add(new BAssign { Target = new BVar { Symbol = v , Type = v.Type , Pos = value.Pos } , Value = value , Line = a.Pos.Line });
             return new BVar { Symbol = v , Type = v.Type , Pos = value.Pos };
         }

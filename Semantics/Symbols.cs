@@ -54,6 +54,8 @@ public sealed class VariableSymbol : Symbol
     public BodyInfo? Owner;
     /// <summary>람다가 붙잡는 변수</summary>
     public bool Captured;
+    /// <summary>for, catch 등 블록마다 새로 선언되는 변수 (함수 맨 위에 따로 선언하지 않음)</summary>
+    public bool BlockScoped;
     public bool Const;
     /// <summary>const의 값 (마무리 단계에서 계산)</summary>
     public object? ConstValue;

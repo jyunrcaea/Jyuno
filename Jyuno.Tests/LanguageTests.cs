@@ -349,6 +349,31 @@ public class ConstexprTests
     {
         J.CompileErrorContains("const string s = Jyuno.Console.ReadLine" , "컴파일할 때");
     }
+
+    [Fact]
+    public void PureBigIntCallsFoldIntoConst()
+    {
+        J.Lines("""
+            using Jyuno
+            const a = BigInt.Pow 2n 10
+            const bigint b = BigInt.Gcd (-12n) 18n
+            Console.WriteLine a
+            Console.WriteLine b
+            """ , "1024" , "6");
+    }
+
+    [Fact]
+    public void AutoConstexprCannotReturnNullableMutableType()
+    {
+        J.CompileErrorContains("""
+            constexpr auto Bad {
+                x = null
+                return x
+            }
+            r = Bad
+            List<int>? z = r
+            """ , "바꿀수 없는 값");
+    }
 }
 
 public class NullTests

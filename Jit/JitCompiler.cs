@@ -103,7 +103,8 @@ sealed class JitCompiler : Backend
     {
         var body = new Body(this , unit , typeof(object));
         foreach (var v in unit.TopLevel.Locals)
-            body.Locals.Add(body.Declare(v));
+            if (!v.BlockScoped)
+                body.Locals.Add(body.Declare(v));
         var code = block(unit.Block , body);
         var all = E.Block(typeof(object) , body.Locals.Append(body.Result!).Append(body.Ctx) ,
             loadCtx(body) ,
@@ -169,7 +170,7 @@ sealed class JitCompiler : Backend
     E function(Body body , BodyInfo info , BBlock block)
     {
         foreach (var v in info.Locals)
-            if (!body.Vars.ContainsKey(v))
+            if (!v.BlockScoped && !body.Vars.ContainsKey(v))
                 body.Locals.Add(body.Declare(v));
         var savedLine = E.Variable(typeof(int) , "savedLine");
         var savedUnit = E.Variable(typeof(UnitInfo) , "savedUnit");

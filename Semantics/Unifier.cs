@@ -18,7 +18,7 @@ static class Unifier
     public static bool IsNumeric(JType t) => t.Find() is PrimType p && p.IsNumeric;
     public static bool IsIntegral(JType t) => t.Find() is PrimType p && p.IsIntegral;
 
-    /// <summary>null을 담을수 있는 타입 (T?, string, object, 리스트, 배열, 함수, 오류)</summary>
+    /// <summary>null을 담을수 있는 타입 (T?, object)</summary>
     public static bool AcceptsNull(JType t) => t.Find() switch {
         NullableType => true,
         PrimType { Kind: Prim.Object } => true,

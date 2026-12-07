@@ -855,26 +855,6 @@ sealed class LockBlock : SNode
     }
 }
 
-/// <summary>블록마다 새로 만드는 변수 (for, catch의 변수는 반복마다 새 Cell이라서 람다가 따로 붙잡음)</summary>
-sealed class ScopedBlock : SNode
-{
-    readonly int[] slots;
-    readonly CellMaker[] makers;
-    readonly SNode body;
-    public ScopedBlock(int[] slots , CellMaker[] makers , SNode body)
-    {
-        this.slots = slots;
-        this.makers = makers;
-        this.body = body;
-    }
-    public override Flow Exec(Frame f)
-    {
-        for (int i = 0 ; i < slots.Length ; i++)
-            f.Slots[slots[i]] = makers[i].New();
-        return body.Exec(f);
-    }
-}
-
 sealed class ExprStmt : SNode
 {
     readonly Node x;

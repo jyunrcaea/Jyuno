@@ -532,7 +532,7 @@ sealed partial class Checker
         if (f.Constexpr)
         {
             var ret = inst.ReturnType.Find();
-            if (ret is not TypeVar && !immutable(ret))
+            if (ret is not TypeVar && !Immutable(ret))
                 error(c , f.Decl.Pos , $"constexpr 함수는 바꿀수 없는 값(숫자, char, bool, string)만 반환할수 있습니다. ('{ret.Show()}')");
             else if (ret is TypeVar rv && rv.Kind == VarKind.Any)
                 rv.Kind = VarKind.Any; // 나중에 마무리 단계에서 확인
@@ -542,9 +542,9 @@ sealed partial class Checker
         program.PendingInstances.Add(inst);
     }
 
-    static bool immutable(JType t) => t.Find() switch {
+    internal static bool Immutable(JType t) => t.Find() switch {
         PrimType p => p.Kind != Prim.Object && p.Kind != Prim.Void,
-        NullableType n => immutable(n.Inner),
+        NullableType n => Immutable(n.Inner),
         _ => false
     };
 
@@ -692,7 +692,7 @@ sealed partial class Checker
     VariableSymbol declareLocal(string name , JType type , Ctx c , SourcePos pos , bool blockScoped = false)
     {
         var scope = blockScoped ? c.Scope : c.BodyScope;
-        var v = new VariableSymbol { Name = name , Type = type , Scope = VarScope.Local , Owner = c.Body , Pos = pos , Unit = c.Unit };
+        var v = new VariableSymbol { Name = name , Type = type , Scope = VarScope.Local , Owner = c.Body , BlockScoped = blockScoped , Pos = pos , Unit = c.Unit };
         scope.Vars[name] = v;
         c.Body.Locals.Add(v);
         return v;

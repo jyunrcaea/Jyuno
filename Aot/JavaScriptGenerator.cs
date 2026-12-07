@@ -221,7 +221,8 @@ sealed class JavaScriptGenerator
         c.Indent++;
         c.Line("let $r = null;");
         foreach (var v in unit.TopLevel.Locals)
-            c.Line($"let {newLocal(v)} = {defaultValue(v.Type.Find().Clr)};");
+            if (!v.BlockScoped)
+                c.Line($"let {newLocal(v)} = {defaultValue(v.Type.Find().Clr)};");
         c.Line("$ret: {");
         c.Indent++;
         if (unit.Block is not null)
@@ -258,7 +259,7 @@ sealed class JavaScriptGenerator
         c.Indent++;
         c.Line($"$c.unit = {unit};");
         foreach (var v in info.Locals)
-            if (!parameters.Contains(v))
+            if (!v.BlockScoped && !parameters.Contains(v))
                 c.Line($"let {newLocal(v)} = {defaultValue(v.Type.Find().Clr)};");
         c.Line("$ret: {");
         c.Indent++;

@@ -193,8 +193,6 @@ public abstract class BStmt
 public sealed class BBlock : BStmt
 {
     public List<BStmt> Statements = new();
-    /// <summary>이 블록에 선언된 변수 (for 변수, catch 변수 등 블록마다 새로 만드는 변수)</summary>
-    public List<VariableSymbol> Locals = new();
 }
 
 public sealed class BExprStmt : BStmt
