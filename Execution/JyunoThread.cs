@@ -21,6 +21,8 @@ public sealed class JyunoThread
     bool stopping;
     Thread? thread;
     Exception? error;
+    // 호스트 함수가 던진 예외로 끝남: Join에서도 스크립트의 catch가 잡지 못하게 HostException으로 다시 던짐
+    bool hostError;
     // Join으로 오류를 받아 감 (Run이 끝날 때 다시 던지지 않음)
     volatile bool observed;
 
@@ -77,6 +79,7 @@ public sealed class JyunoThread
         }
         catch (Exception e)
         {
+            hostError = e is HostException;
             error = Errors.Finish(e , ctx);
             ctx.Capture(error);   // 줄 번호는 이 스레드의 것 (Join한 곳이 아님)
             state = "Failed";
@@ -138,6 +141,9 @@ public sealed class JyunoThread
         if (error is not null)
         {
             observed = true;
+            // 메인에서 호스트 예외를 잡지 못하는 것처럼 Join한 곳에서도 잡지 못함 (밖으로 나가면 호스트는 원래 예외를 받음)
+            if (hostError)
+                throw new HostException(error);
             ExceptionDispatchInfo.Capture(error).Throw();
         }
         return true;

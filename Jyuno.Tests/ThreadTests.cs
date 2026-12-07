@@ -269,6 +269,28 @@ public class ThreadTests
     }
 
     [Fact]
+    public void HostExceptionInThreadIsNotCaughtAtJoin()
+    {
+        // 메인처럼 Join한 곳에서도 호스트 함수의 예외는 스크립트의 catch가 잡지 못하고, 호스트는 원래 예외를 받음
+        void setup(Runtime rt)
+        {
+            threads(rt);
+            rt.AddFunction("Boom" , new Action(() => throw new InvalidOperationException("host")));
+        }
+        var e = J.Throws<InvalidOperationException>("""
+            using Jyuno
+            t = Thread { Boom }
+            t.Run
+            try {
+                t.Join
+            } catch e {
+                Console.Write "caught"
+            }
+            """ , setup);
+        Assert.Equal("host" , e.Message);
+    }
+
+    [Fact]
     public void UnjoinedThreadErrorComesOutOfRun()
     {
         var e = J.Throws<JyunoException>("""
