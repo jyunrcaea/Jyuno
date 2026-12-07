@@ -287,7 +287,8 @@ static class LibraryLoader
     {
         var (ns, name) = split(root , fullName);
         var t = Unifier.FromClr(typeof(T) , null);
-        bool immutable = t is PrimType p && p.Kind != Prim.Object;
+        // 바꿀수 없는 값(숫자, char, bool, string과 그 null 가능 타입)은 상수: 쓰는 곳에 값이 들어감 (Native JS도 됨)
+        bool immutable = Checker.Immutable(t);
         put(ns , name , new PropertySymbol {
             FullName = fullName , Type = t , IsConstant = immutable , Constant = value , Getter = (Func<T>)(() => value)
         });

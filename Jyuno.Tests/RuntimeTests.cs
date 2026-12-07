@@ -337,6 +337,39 @@ public class HostTests
     }
 
     [Fact]
+    public void NullableConstantsAreConstants()
+    {
+        // int?, double? 같은 null 가능 상수도 쓰는 곳에 값이 들어감 (Native JS도 만들수 있음)
+        void setup(Runtime rt)
+        {
+            rt.AddConstant<int?>("Game.Level" , 3);
+            rt.AddConstant<int?>("Game.None" , null);
+            rt.AddConstant<double?>("Game.Scale" , 1.5);
+        }
+        const string code = """
+            using Game
+            Jyuno.Console.WriteLine Level + 1
+            Jyuno.Console.WriteLine None == null
+            Jyuno.Console.WriteLine (None ?? 7)
+            Jyuno.Console.WriteLine Scale
+            """;
+        Assert.Equal("4\ntrue\n7\n1.5\n" , J.Output(code , setup));
+        if (JsRunner.Node is not null)
+            Assert.NotNull(J.RunJs(code , setup));
+    }
+
+    [Fact]
+    public void HostFunctionTakingContextIsNotAFunctionValue()
+    {
+        // 실행 문맥을 받는 호스트 함수는 함수 값으로 쓸수 없음: 실행할 때가 아니라 컴파일할 때 알림. 부르는 것은 됨
+        void setup(Runtime rt) => rt.AddFunction("Twice" , new Func<Execution.ExecContext , long , long>((ctx , x) => x * 2));
+        var e = J.CompileError("long Apply, f, long x { return f x }\nJyuno.Console.WriteLine (Apply :Twice 3)" , setup);
+        Assert.Contains("실행 문맥" , e.Message);
+        foreach (var mode in J.Modes)
+            Assert.Equal("6\n" , J.Run("Jyuno.Console.WriteLine (Twice 3)" , mode , setup).output);
+    }
+
+    [Fact]
     public void VariadicFunction()
     {
         Assert.Equal("3\n" , J.Output("Jyuno.Console.WriteLine (Count 1 \"a\" 2.5)" ,
