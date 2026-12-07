@@ -251,6 +251,31 @@ public class ThreadTests
     }
 
     [Fact]
+    public void TtlEndsWaitingForLock()
+    {
+        // 다른 스레드가 오래 잡은 잠금을 기다리는 동안에도 ttl의 시간이 지나면 빠져나감
+        J.Prints("timeout released" , """
+            using Jyuno
+            o = [1]
+            taken = false
+            t = Thread {
+                lock o {
+                    taken = true
+                    Wait 600
+                    Console.Write "released"
+                }
+            }
+            t.Run
+            while !taken { Wait 5 }
+            ttl 0.1 {
+                lock o { Console.Write "got " }
+            }
+            Console.Write "timeout "
+            t.Join
+            """ , threads);
+    }
+
+    [Fact]
     public void ThreadErrorComesOutOfJoin()
     {
         J.Prints("0으로 나눌수 없습니다. 4" , """

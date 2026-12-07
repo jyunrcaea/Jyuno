@@ -179,7 +179,7 @@ public sealed class ExecContext
 
     public void ExitYield() => yieldDepth--;
 
-    /// <summary>lock: 잠금을 기다리는 동안에도 취소와 (yield 안이면) 중지를 받음</summary>
+    /// <summary>lock: 잠금을 기다리는 동안에도 취소, ttl의 시간, (yield 안이면) 중지를 받음</summary>
     public object EnterLock(object? target)
     {
         var o = target ?? throw new JyunoException("lock의 대상이 null입니다.");
@@ -187,7 +187,7 @@ public sealed class ExecContext
         {
             while (!Monitor.TryEnter(o , 20))
             {
-                Token.ThrowIfCancellationRequested();
+                Poll();
                 if (yieldDepth > 0 && Thread is { StopRequested: true } t)
                     t.Honor(this);
             }
