@@ -1149,18 +1149,23 @@ const $ = (() => {
         if (id === undefined) { id = nextId++; ids.set(o, id); }
         return id;
     }
-    function encKey(k) {
+    let nanKeys = 0;
+    /**
+     * 값으로 비교하는 키의 문자열. inStruct: 구조체의 필드 (ScriptObject.FieldEquals처럼 NaN은 자신과도 다르므로
+     * NaN이 든 구조체 키는 매번 다른 문자열: 같은 키로 합쳐지지 않고 다시 찾을수도 없음 (.NET과 같음))
+     */
+    function encKey(k, inStruct = false) {
         if (k === null || k === undefined) return 'z';
         switch (typeof k) {
-            case 'number': return 'n' + (k === 0 ? '0' : String(k));
+            case 'number': return k !== k && inStruct ? 'N' + (nanKeys++) : 'n' + (k === 0 ? '0' : String(k));
             case 'string': return 's' + k.length + ':' + k;
             case 'boolean': return k ? 't' : 'f';
             case 'bigint': return 'b' + k;
         }
-        if (k instanceof JBox) return 'x' + k.t.name + ':' + encKey(k.v);
+        if (k instanceof JBox) return 'x' + k.t.name + ':' + encKey(k.v, inStruct);
         if (k instanceof JObj && k.$c.kind === 1) {
             let s = 'S' + idOf(k.$c) + '(';
-            for (const f of k.f) s += encKey(f) + ',';
+            for (const f of k.f) s += encKey(f, true) + ',';
             return s + ')';
         }
         if (k instanceof JVal && k.key) return 'v' + k.key();
@@ -2694,7 +2699,8 @@ const $ = (() => {
         c.line = 0;
         c.unit = 0;
         c.depth = 0;
-        c.limit = io.callDepthLimit || limit || 1000;
+        // 0도 상한 (함수를 부를수 없음): || 는 0을 버리므로 ??
+        c.limit = io.callDepthLimit ?? limit ?? 1000;
         if (limits) [c.maxString, c.maxCount, c.maxBits, c.maxJsonDepth] = limits;
         c.executed = new Set([0]);
         ttls.length = 0;
