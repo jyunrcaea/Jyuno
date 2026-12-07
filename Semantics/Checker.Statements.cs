@@ -273,18 +273,40 @@ sealed partial class Checker
         _ => "..."
     };
 
+    // 블록이 그 이름에 대입하는지 (안의 람다가 대입하는 것도: 블록 안에서 부르면 바뀜)
     static bool assigns(Stmt s , string name) => s switch {
-        AssignStmt a => a.Target is NameExpr n && n.Name == name,
-        VarDeclStmt d => d.Name == name,
+        AssignStmt a => a.Target is NameExpr n && n.Name == name || lambdaAssigns(a.Target , name) || lambdaAssigns(a.Value , name),
+        VarDeclStmt d => d.Name == name || lambdaAssigns(d.Init , name),
+        ExprStmt e => lambdaAssigns(e.Expr , name),
+        ReturnStmt r => lambdaAssigns(r.Value , name),
+        ThrowStmt t => lambdaAssigns(t.Value , name),
         BlockStmt b => b.Statements.Any(x => assigns(x , name)),
-        IfStmt i => assigns(i.Then , name) || (i.Else is not null && assigns(i.Else , name)),
-        WhileStmt w => assigns(w.Body , name),
-        RepeatStmt r => assigns(r.Body , name),
-        ForStmt f => f.Variable == name || assigns(f.Body , name),
-        TtlStmt t => assigns(t.Body , name),
+        IfStmt i => lambdaAssigns(i.Condition , name) || assigns(i.Then , name) || (i.Else is not null && assigns(i.Else , name)),
+        WhileStmt w => lambdaAssigns(w.Condition , name) || assigns(w.Body , name),
+        RepeatStmt r => lambdaAssigns(r.Count , name) || assigns(r.Body , name),
+        ForStmt f => f.Variable == name || lambdaAssigns(f.Source , name) || assigns(f.Body , name),
+        TtlStmt t => lambdaAssigns(t.Seconds , name) || assigns(t.Body , name),
         YieldStmt y => assigns(y.Body , name),
-        LockStmt l => assigns(l.Body , name),
+        LockStmt l => lambdaAssigns(l.Target , name) || assigns(l.Body , name),
         TryStmt t => assigns(t.Body , name) || (t.Catch is not null && assigns(t.Catch , name)) || (t.Finally is not null && assigns(t.Finally , name)),
+        _ => false
+    };
+
+    // 식 안의 람다가 그 이름(람다의 매개변수가 가리지 않은 것)에 대입하는지
+    static bool lambdaAssigns(Expr? e , string name) => e switch {
+        null => false,
+        LambdaExpr l => !l.Params.Any(p => p.Name == name) && assigns(l.Body , name),
+        MemberExpr m => lambdaAssigns(m.Target , name),
+        IndexExpr ix => lambdaAssigns(ix.Target , name) || lambdaAssigns(ix.Index , name),
+        CallExpr call => lambdaAssigns(call.Callee , name) || call.Args.Any(a => lambdaAssigns(a , name)),
+        FuncRefExpr fr => lambdaAssigns(fr.Target , name),
+        UnaryExpr u => lambdaAssigns(u.Operand , name),
+        BinaryExpr b => lambdaAssigns(b.Left , name) || lambdaAssigns(b.Right , name),
+        ConditionalExpr ce => lambdaAssigns(ce.Condition , name) || lambdaAssigns(ce.WhenTrue , name) || lambdaAssigns(ce.WhenFalse , name),
+        CastExpr ce => lambdaAssigns(ce.Operand , name),
+        AsExpr ae => lambdaAssigns(ae.Operand , name),
+        ListExpr le => le.Items.Any(x => lambdaAssigns(x , name)),
+        DictExpr de => de.Keys.Any(x => lambdaAssigns(x , name)) || de.Values.Any(x => lambdaAssigns(x , name)),
         _ => false
     };
 

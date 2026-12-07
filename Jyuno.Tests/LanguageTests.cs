@@ -453,6 +453,37 @@ public class NullTests
     }
 
     [Fact]
+    public void LambdaAssigningInsideIfStopsNarrowing()
+    {
+        // if 블록 안의 람다가 변수에 대입하면 (블록 안에서 부를수 있으므로) 좁히지 않음
+        J.CompileErrorContains("""
+            long? x = 5
+            if x != null {
+                f = { x = null }
+                f
+                long y = x
+            }
+            """ , "'long?'");
+        J.CompileErrorContains("""
+            void Run, f { f }
+            long? x = 5
+            if x != null {
+                Run { x = null }
+                long y = x
+            }
+            """ , "'long?'");
+        // 람다의 매개변수가 같은 이름을 가리면 바깥 변수는 그대로 좁힘
+        J.Lines("""
+            long? x = 5
+            if x != null {
+                f = { x => x = null }
+                long y = x
+                Jyuno.Console.WriteLine y
+            }
+            """ , "5");
+    }
+
+    [Fact]
     public void NullIntoNonNullableIsCompileError()
     {
         J.CompileErrorContains("int x = null" , "null");
