@@ -20,6 +20,15 @@ public sealed class Parser
     /// 라이브러리 타입은 점 없이만 씀. 점으로 이은 머리(<c>m.Circle r</c>)는 이 이름일 때만 선언으로 읽음 (아니면 값의 멤버 호출)
     /// </summary>
     readonly HashSet<string> dottedTypeNames = new();
+    /// <summary>
+    /// 네임스페이스 안에 선언한 타입의 짧은 이름 → 그 네임스페이스들 (<c>namespace Geo { class Point }</c>면 Point → Geo).
+    /// 짧은 이름은 그 네임스페이스 안(안쪽 네임스페이스 포함)이나 <c>using Geo</c>한 파일에서만 타입 이름 (C#과 같음)
+    /// </summary>
+    readonly Dictionary<string , List<string>> namespacedTypeNames = new();
+    /// <summary>파일 맨 위의 <c>using</c>이 연 네임스페이스</summary>
+    readonly HashSet<string> usings = new();
+    /// <summary>지금 읽는 네임스페이스 블록 (<c>namespace A.B { }</c> 안이면 [A, B])</summary>
+    readonly List<string> currentNamespace = new();
 
     sealed class ParseError : Exception { }
 
@@ -90,11 +99,30 @@ public sealed class Parser
                     path.AddRange(parts);
                 }
             }
+            else if (t.Kind == TokenKind.Keyword && t.Text == "using" && depth == 0)
+            {
+                var parts = new List<string>();
+                for (int j = i + 1 ; j < tokens.Count && tokens[j].Kind == TokenKind.Identifier ; j += 2)
+                {
+                    parts.Add(tokens[j].Text);
+                    if (j + 1 >= tokens.Count || tokens[j + 1].Kind != TokenKind.Dot)
+                        break;
+                }
+                if (parts.Count > 0)
+                    usings.Add(string.Join("." , parts));
+            }
             else if (t.Kind == TokenKind.Keyword && t.Text is "class" or "struct" or "interface"
                 && i + 1 < tokens.Count && tokens[i + 1].Kind == TokenKind.Identifier)
             {
                 string name = tokens[i + 1].Text;
-                typeNames.Add(name);
+                if (path.Count == 0)
+                    typeNames.Add(name);
+                else
+                {
+                    if (!namespacedTypeNames.TryGetValue(name , out var spaces))
+                        namespacedTypeNames[name] = spaces = new List<string>();
+                    spaces.Add(string.Join("." , path));
+                }
                 for (int k = 0 ; k < path.Count ; k++)
                     dottedTypeNames.Add(string.Join("." , path.Skip(k)) + "." + name);
             }
@@ -246,9 +274,19 @@ public sealed class Parser
                     next();
                     return new ImportStmt { Path = fullExpr(noLambda: false) , Pos = pos };
                 case "namespace":
+                {
                     next();
                     var ns = qualifiedName();
-                    return new NamespaceDecl { Name = ns , Body = block() , Pos = pos };
+                    currentNamespace.AddRange(ns);
+                    try
+                    {
+                        return new NamespaceDecl { Name = ns , Body = block() , Pos = pos };
+                    }
+                    finally
+                    {
+                        currentNamespace.RemoveRange(currentNamespace.Count - ns.Count , ns.Count);
+                    }
+                }
                 case "if":
                     return ifStatement();
                 case "while":
@@ -358,6 +396,20 @@ public sealed class Parser
         return new AssignStmt { Target = target , Op = op , Value = value , Pos = pos };
     }
 
+    /// <summary>점 없는 이름이 여기서 보이는 타입 이름인지 (최상위나 라이브러리의 타입, 지금 네임스페이스나 using한 네임스페이스의 타입)</summary>
+    bool knownTypeName(string name)
+    {
+        if (typeNames.Contains(name))
+            return true;
+        if (!namespacedTypeNames.TryGetValue(name , out var spaces))
+            return false;
+        string current = string.Join("." , currentNamespace);
+        foreach (var ns in spaces)
+            if (usings.Contains(ns) || current == ns || current.StartsWith(ns + "." , StringComparison.Ordinal))
+                return true;
+        return false;
+    }
+
     static bool isTypeKeyword(string word) => word is "sbyte" or "byte" or "short" or "ushort" or "int" or "uint"
         or "long" or "ulong" or "float" or "double" or "decimal" or "char" or "bool" or "string" or "object" or "bigint";
 
@@ -380,7 +432,7 @@ public sealed class Parser
                 if (after is TokenKind.Assign or TokenKind.Comma)
                     return true;
                 // 점으로 이은 머리는 그 전체가 타입 이름일 때만 (C#처럼 'm.Circle r'은 값 m의 멤버 Circle을 부름)
-                bool known = i == 0 ? typeNames.Contains(path) : dottedTypeNames.Contains(path);
+                bool known = i == 0 ? knownTypeName(path) : dottedTypeNames.Contains(path);
                 if (after == TokenKind.LBrace && known)
                     return true;
                 // 'Point p': 이 파일이 선언한 타입이면 처음 값으로 선언 (아니면 인자 하나인 호출)

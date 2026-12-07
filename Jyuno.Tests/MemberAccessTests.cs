@@ -94,6 +94,34 @@ public class MemberAccessTests
     }
 
     [Fact]
+    public void ShortTypeNameIsSeenOnlyWhereItsNamespaceIs()
+    {
+        // 네임스페이스 안 타입의 짧은 이름은 그 네임스페이스 안(안쪽 포함)이나 using한 곳에서만 타입 (밖의 'Point n'은 함수 호출)
+        J.Lines("""
+            using Jyuno
+            using Shapes
+            namespace Geo {
+                struct Point { X = 4 }
+                namespace Inner {
+                    void F {
+                        Point p
+                        Console.WriteLine p
+                    }
+                }
+            }
+            namespace Shapes {
+                struct Circle { R = 1 }
+            }
+            void Point, long x { Console.WriteLine "called " + x }
+            n = 5
+            Point n
+            Circle c
+            Console.WriteLine c
+            Geo.Inner.F
+            """ , "called 5" , "Shapes.Circle { R = 0 }" , "Geo.Point { X = 0 }");
+    }
+
+    [Fact]
     public void ValueBeforeDot()
     {
         J.Lines("""
