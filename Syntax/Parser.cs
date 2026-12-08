@@ -20,8 +20,36 @@ public sealed class Parser
     /// 라이브러리 타입은 점 없이만 씀. 점으로 이은 머리(<c>m.Circle r</c>)는 이 이름일 때만 선언으로 읽음 (아니면 값의 멤버 호출)
     /// </summary>
     readonly HashSet<string> dottedTypeNames = new();
+    /// <summary>
+    /// 네임스페이스 안에 선언한 타입의 짧은 이름 → 그 네임스페이스들 (<c>namespace Geo { class Point }</c>면 Point → Geo).
+    /// 짧은 이름은 그 네임스페이스 안(안쪽 네임스페이스 포함)이나 <c>using Geo</c>한 파일에서만 타입 이름 (C#과 같음)
+    /// </summary>
+    readonly Dictionary<string , List<string>> namespacedTypeNames = new();
+    /// <summary>파일 맨 위의 <c>using</c>이 연 네임스페이스</summary>
+    readonly HashSet<string> usings = new();
+    /// <summary>지금 읽는 네임스페이스 블록 (<c>namespace A.B { }</c> 안이면 [A, B])</summary>
+    readonly List<string> currentNamespace = new();
 
     sealed class ParseError : Exception { }
+
+    /// <summary>tryType가 '>>'를 '>' 두개로 나눈 자리와 원래 토큰 (선행 탐색이 실패해서 되돌아갈 때 다시 합침)</summary>
+    readonly List<(int at, Token original)> splits = new();
+
+    /// <summary>되돌아올 자리 (위치와 그때까지 나눈 '>>')</summary>
+    (int index, int splits) mark() => (index, splits.Count);
+
+    /// <summary>선행 탐색이 실패: 위치를 되돌리고 그 뒤에 나눈 '>>'를 다시 합침 ('a < b >> 1'을 식으로 읽게)</summary>
+    void reset((int index, int splits) m)
+    {
+        while (splits.Count > m.splits)
+        {
+            var (at, original) = splits[^1];
+            splits.RemoveAt(splits.Count - 1);
+            tokens.RemoveAt(at + 1);
+            tokens[at] = original;
+        }
+        index = m.index;
+    }
 
     Parser(List<Token> tokens , string? file , List<Diagnostic> diagnostics , IEnumerable<string>? knownTypes)
     {
@@ -71,11 +99,30 @@ public sealed class Parser
                     path.AddRange(parts);
                 }
             }
+            else if (t.Kind == TokenKind.Keyword && t.Text == "using" && depth == 0)
+            {
+                var parts = new List<string>();
+                for (int j = i + 1 ; j < tokens.Count && tokens[j].Kind == TokenKind.Identifier ; j += 2)
+                {
+                    parts.Add(tokens[j].Text);
+                    if (j + 1 >= tokens.Count || tokens[j + 1].Kind != TokenKind.Dot)
+                        break;
+                }
+                if (parts.Count > 0)
+                    usings.Add(string.Join("." , parts));
+            }
             else if (t.Kind == TokenKind.Keyword && t.Text is "class" or "struct" or "interface"
                 && i + 1 < tokens.Count && tokens[i + 1].Kind == TokenKind.Identifier)
             {
                 string name = tokens[i + 1].Text;
-                typeNames.Add(name);
+                if (path.Count == 0)
+                    typeNames.Add(name);
+                else
+                {
+                    if (!namespacedTypeNames.TryGetValue(name , out var spaces))
+                        namespacedTypeNames[name] = spaces = new List<string>();
+                    spaces.Add(string.Join("." , path));
+                }
                 for (int k = 0 ; k < path.Count ; k++)
                     dottedTypeNames.Add(string.Join("." , path.Skip(k)) + "." + name);
             }
@@ -227,9 +274,19 @@ public sealed class Parser
                     next();
                     return new ImportStmt { Path = fullExpr(noLambda: false) , Pos = pos };
                 case "namespace":
+                {
                     next();
                     var ns = qualifiedName();
-                    return new NamespaceDecl { Name = ns , Body = block() , Pos = pos };
+                    currentNamespace.AddRange(ns);
+                    try
+                    {
+                        return new NamespaceDecl { Name = ns , Body = block() , Pos = pos };
+                    }
+                    finally
+                    {
+                        currentNamespace.RemoveRange(currentNamespace.Count - ns.Count , ns.Count);
+                    }
+                }
                 case "if":
                     return ifStatement();
                 case "while":
@@ -339,6 +396,20 @@ public sealed class Parser
         return new AssignStmt { Target = target , Op = op , Value = value , Pos = pos };
     }
 
+    /// <summary>점 없는 이름이 여기서 보이는 타입 이름인지 (최상위나 라이브러리의 타입, 지금 네임스페이스나 using한 네임스페이스의 타입)</summary>
+    bool knownTypeName(string name)
+    {
+        if (typeNames.Contains(name))
+            return true;
+        if (!namespacedTypeNames.TryGetValue(name , out var spaces))
+            return false;
+        string current = string.Join("." , currentNamespace);
+        foreach (var ns in spaces)
+            if (usings.Contains(ns) || current == ns || current.StartsWith(ns + "." , StringComparison.Ordinal))
+                return true;
+        return false;
+    }
+
     static bool isTypeKeyword(string word) => word is "sbyte" or "byte" or "short" or "ushort" or "int" or "uint"
         or "long" or "ulong" or "float" or "double" or "decimal" or "char" or "bool" or "string" or "object" or "bigint";
 
@@ -361,7 +432,7 @@ public sealed class Parser
                 if (after is TokenKind.Assign or TokenKind.Comma)
                     return true;
                 // 점으로 이은 머리는 그 전체가 타입 이름일 때만 (C#처럼 'm.Circle r'은 값 m의 멤버 Circle을 부름)
-                bool known = i == 0 ? typeNames.Contains(path) : dottedTypeNames.Contains(path);
+                bool known = i == 0 ? knownTypeName(path) : dottedTypeNames.Contains(path);
                 if (after == TokenKind.LBrace && known)
                     return true;
                 // 'Point p': 이 파일이 선언한 타입이면 처음 값으로 선언 (아니면 인자 하나인 호출)
@@ -374,7 +445,7 @@ public sealed class Parser
         if (second.Kind != TokenKind.Less && second.Kind != TokenKind.Question
             && !(second.Kind == TokenKind.LBracket && !second.SpaceBefore && peek(2).Kind == TokenKind.RBracket))
             return false;
-        int save = index;
+        var save = mark();
         int diags = diagnostics.Count;
         try
         {
@@ -387,7 +458,7 @@ public sealed class Parser
         }
         finally
         {
-            index = save;
+            reset(save);
             diagnostics.RemoveRange(diags , diagnostics.Count - diags);
         }
     }
@@ -396,11 +467,11 @@ public sealed class Parser
     {
         var pos = next().Pos;
         TypeSyntax? type = null;
-        int save = index;
+        var save = mark();
         if (tryType(out var t) && at(TokenKind.Identifier))
             type = t;
         else
-            index = save;
+            reset(save);
         string name = declaredName("상수 이름");
         expect(TokenKind.Assign , "'='");
         var value = fullExpr(noLambda: false);
@@ -428,12 +499,12 @@ public sealed class Parser
             while (accept(TokenKind.Comma))
             {
                 var ppos = peek().Pos;
-                int save = index;
+                var save = mark();
                 if (tryType(out var ptype) && at(TokenKind.Identifier))
                     ps.Add(new Param { Type = ptype , Name = next().Text , Pos = ppos });
                 else
                 {
-                    index = save;
+                    reset(save);
                     ps.Add(new Param { Name = identifier("매개변수 이름") , Pos = ppos });
                 }
             }
@@ -548,12 +619,12 @@ public sealed class Parser
         while (accept(TokenKind.Comma))
         {
             var ppos = peek().Pos;
-            int save = index;
+            var save = mark();
             if (tryType(out var ptype) && at(TokenKind.Identifier))
                 ps.Add(new Param { Type = ptype , Name = next().Text , Pos = ppos });
             else
             {
-                index = save;
+                reset(save);
                 ps.Add(new Param { Name = identifier("매개변수 이름") , Pos = ppos });
             }
         }
@@ -583,7 +654,7 @@ public sealed class Parser
     // ---------- 타입 ----------
     bool tryType(out TypeSyntax type)
     {
-        int save = index;
+        var save = mark();
         type = null!;
         var t = peek();
         string name;
@@ -609,7 +680,7 @@ public sealed class Parser
                 {
                     if (!tryType(out var arg))
                     {
-                        index = save;
+                        reset(save);
                         return false;
                     }
                     args.Add(arg);
@@ -619,12 +690,13 @@ public sealed class Parser
                     {
                         // List<List<int>> 의 >> 를 > 두개로 나눔
                         var gg = peek();
+                        splits.Add((index, gg));
                         tokens[index] = new Token(TokenKind.Greater , ">" , gg.Pos , gg.SpaceBefore);
                         tokens.Insert(index + 1 , new Token(TokenKind.Greater , ">" , new SourcePos(gg.Pos.Line , gg.Pos.Column + 1) , false));
                     }
                     if (accept(TokenKind.Greater))
                         break;
-                    index = save;
+                    reset(save);
                     return false;
                 }
             }
@@ -823,11 +895,11 @@ public sealed class Parser
         // 형변환 (int)x : 괄호 안이 키워드 타입일 때만
         if (t.Kind == TokenKind.LParen && peek(1).Kind == TokenKind.Keyword && isTypeKeyword(peek(1).Text))
         {
-            int save = index;
+            var save = mark();
             next();
             if (tryType(out var type) && accept(TokenKind.RParen))
                 return new CastExpr { Type = type , Operand = unary(noLambda) , Pos = t.Pos };
-            index = save;
+            reset(save);
         }
         return postfix(noLambda);
     }
@@ -1015,12 +1087,12 @@ public sealed class Parser
                 do
                 {
                     var ppos = peek().Pos;
-                    int save = index;
+                    var save = mark();
                     if (tryType(out var ptype) && at(TokenKind.Identifier))
                         ps.Add(new Param { Type = ptype , Name = next().Text , Pos = ppos });
                     else
                     {
-                        index = save;
+                        reset(save);
                         ps.Add(new Param { Name = identifier("람다의 매개변수 이름") , Pos = ppos });
                     }
                 }

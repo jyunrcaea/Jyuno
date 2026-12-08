@@ -283,7 +283,8 @@ sealed partial class Checker
     }
 
     // 최상위 코드가 대입하는 이름은 전역 변수 (함수가 선언 위치와 관계없이 쓸수 있도록 미리 만듦)
-    void collectGlobals(UnitInfo unit , IReadOnlyList<Stmt> statements , Ctx c)
+    // hidden: 둘러싼 for와 catch의 변수 (그 안의 어느 블록에서 대입해도 전역 변수가 아님)
+    void collectGlobals(UnitInfo unit , IReadOnlyList<Stmt> statements , Ctx c , IReadOnlyCollection<string>? hidden = null)
     {
         foreach (var stmt in statements)
         {
@@ -293,46 +294,56 @@ sealed partial class Checker
                     addGlobal(unit , d.Name , d.Pos , d.Type is null ? null : tryResolveType(d.Type , unit , program.Root) , d.Const , declaration: true);
                     break;
                 case AssignStmt { Target: NameExpr { Global: false } n , Op: null }:
-                    if (lookup(n.Name , c , false , n.Pos , quiet: true) is null)
+                    if (hidden?.Contains(n.Name) != true && lookup(n.Name , c , false , n.Pos , quiet: true) is null)
                         addGlobal(unit , n.Name , n.Pos , null , false , declaration: false);
                     break;
                 case IfStmt i:
-                    collectGlobals(unit , i.Then.Statements , c);
+                    collectGlobals(unit , i.Then.Statements , c , hidden);
                     if (i.Else is BlockStmt eb)
-                        collectGlobals(unit , eb.Statements , c);
+                        collectGlobals(unit , eb.Statements , c , hidden);
                     else if (i.Else is IfStmt ei)
-                        collectGlobals(unit , new[] { ei } , c);
+                        collectGlobals(unit , new[] { ei } , c , hidden);
                     break;
                 case WhileStmt w:
-                    collectGlobals(unit , w.Body.Statements , c);
+                    collectGlobals(unit , w.Body.Statements , c , hidden);
                     break;
                 case RepeatStmt r:
-                    collectGlobals(unit , r.Body.Statements , c);
+                    collectGlobals(unit , r.Body.Statements , c , hidden);
                     break;
                 case ForStmt f:
-                    collectGlobals(unit , f.Body.Statements.Where(s => !(s is AssignStmt { Target: NameExpr n2 } && n2.Name == f.Variable)).ToList() , c);
+                    collectGlobals(unit , f.Body.Statements , c , hide(hidden , f.Variable));
                     break;
                 case TtlStmt t:
-                    collectGlobals(unit , t.Body.Statements , c);
+                    collectGlobals(unit , t.Body.Statements , c , hidden);
                     break;
                 case YieldStmt y:
-                    collectGlobals(unit , y.Body.Statements , c);
+                    collectGlobals(unit , y.Body.Statements , c , hidden);
                     break;
                 case LockStmt l:
-                    collectGlobals(unit , l.Body.Statements , c);
+                    collectGlobals(unit , l.Body.Statements , c , hidden);
                     break;
                 case TryStmt t:
-                    collectGlobals(unit , t.Body.Statements , c);
+                    collectGlobals(unit , t.Body.Statements , c , hidden);
                     if (t.Catch is not null)
-                        collectGlobals(unit , t.Catch.Statements.Where(s => !(s is AssignStmt { Target: NameExpr n3 } && n3.Name == t.CatchVariable)).ToList() , c);
+                        collectGlobals(unit , t.Catch.Statements , c , hide(hidden , t.CatchVariable));
                     if (t.Finally is not null)
-                        collectGlobals(unit , t.Finally.Statements , c);
+                        collectGlobals(unit , t.Finally.Statements , c , hidden);
                     break;
                 case BlockStmt b:
-                    collectGlobals(unit , b.Statements , c);
+                    collectGlobals(unit , b.Statements , c , hidden);
                     break;
             }
         }
+    }
+
+    /// <summary>안쪽 블록에서 전역 변수나 필드로 모으지 않을 이름에 for나 catch의 변수를 더함</summary>
+    static IReadOnlyCollection<string>? hide(IReadOnlyCollection<string>? hidden , string? name)
+    {
+        if (name is null)
+            return hidden;
+        var set = hidden is null ? new HashSet<string>() : new HashSet<string>(hidden);
+        set.Add(name);
+        return set;
     }
 
     void addGlobal(UnitInfo unit , string name , SourcePos pos , JType? type , bool isConst , bool declaration)

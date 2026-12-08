@@ -207,17 +207,27 @@ const $ = (() => {
         if (v instanceof JBox) return v.t.show(v.v);
         if (v instanceof ErrorValue) return v.Message;
         if (v instanceof JObj) return v.show();
-        if (v instanceof JVal) return v.show();
+        if (v instanceof JVal) return showOnce(v, () => v.show());
         if (Array.isArray(v)) {
-            const f = v.$f;
-            let s = '[';
-            for (let i = 0; i < v.length; i++) {
-                if (i > 0) s += ', ';
-                s += f && v[i] !== null ? showFloat(v[i]) : show(v[i]);
-            }
-            return s + ']';
+            return showOnce(v, () => {
+                const f = v.$f;
+                let s = '[';
+                for (let i = 0; i < v.length; i++) {
+                    if (i > 0) s += ', ';
+                    s += f && v[i] !== null ? showFloat(v[i]) : show(v[i]);
+                }
+                return s + ']';
+            });
         }
         return String(v);
+    }
+    /** 자기 자신을 (안에) 다시 담은 컬렉션은 다시 만나면 [...] (.NET의 Values.Show와 같음) */
+    function showOnce(v, f) {
+        if (showing === null) showing = new Set();
+        const seen = showing;
+        if (seen.has(v)) return '[...]';
+        seen.add(v);
+        try { return f(); } finally { seen.delete(v); }
     }
 
     const concat = (a, b) => show(a) + show(b);
@@ -1139,18 +1149,23 @@ const $ = (() => {
         if (id === undefined) { id = nextId++; ids.set(o, id); }
         return id;
     }
-    function encKey(k) {
+    let nanKeys = 0;
+    /**
+     * 값으로 비교하는 키의 문자열. inStruct: 구조체의 필드 (ScriptObject.FieldEquals처럼 NaN은 자신과도 다르므로
+     * NaN이 든 구조체 키는 매번 다른 문자열: 같은 키로 합쳐지지 않고 다시 찾을수도 없음 (.NET과 같음))
+     */
+    function encKey(k, inStruct = false) {
         if (k === null || k === undefined) return 'z';
         switch (typeof k) {
-            case 'number': return 'n' + (k === 0 ? '0' : String(k));
+            case 'number': return k !== k && inStruct ? 'N' + (nanKeys++) : 'n' + (k === 0 ? '0' : String(k));
             case 'string': return 's' + k.length + ':' + k;
             case 'boolean': return k ? 't' : 'f';
             case 'bigint': return 'b' + k;
         }
-        if (k instanceof JBox) return 'x' + k.t.name + ':' + encKey(k.v);
+        if (k instanceof JBox) return 'x' + k.t.name + ':' + encKey(k.v, inStruct);
         if (k instanceof JObj && k.$c.kind === 1) {
             let s = 'S' + idOf(k.$c) + '(';
-            for (const f of k.f) s += encKey(f) + ',';
+            for (const f of k.f) s += encKey(f, true) + ',';
             return s + ')';
         }
         if (k instanceof JVal && k.key) return 'v' + k.key();
@@ -1900,7 +1915,7 @@ const $ = (() => {
                     break;
                 case '0': case '#':
                     seen = true;
-                    if (point) { if (ch === '0') fracZeros = fracZeros + fracHashes + 1; else fracHashes++; }
+                    if (point) { if (ch === '0') { fracZeros = fracZeros + fracHashes + 1; fracHashes = 0; } else fracHashes++; }
                     else if (ch === '0') intZeros++;
                     break;
                 case '.':
@@ -2486,9 +2501,9 @@ const $ = (() => {
         },
         ListLibrary: {
             New_0: (t) => newList(t, []),
-            Add_2: (t, l, x) => { list(l).push(x); },
+            Add_2: (t, l, x) => { limitCount(list(l).length + 1); l.push(x); },
             AddRange_2: (t, l, xs) => { list(l); const copy = list(xs).slice(); limitCount(l.length + copy.length); for (const x of copy) l.push(x); },
-            Insert_3: (t, l, i, x) => { if (i < 0 || i > list(l).length) throw index(); l.splice(i, 0, x); },
+            Insert_3: (t, l, i, x) => { limitCount(list(l).length + 1); if (i < 0 || i > l.length) throw index(); l.splice(i, 0, x); },
             RemoveAt_2: (t, l, i) => { if (i < 0 || i >= list(l).length) throw index(); l.splice(i, 1); },
             Remove_2: (t, l, x) => { const i = indexOf(t, list(l), x); if (i < 0) return false; l.splice(i, 1); return true; },
             Clear_1: (t, l) => { list(l).length = 0; },
@@ -2684,7 +2699,8 @@ const $ = (() => {
         c.line = 0;
         c.unit = 0;
         c.depth = 0;
-        c.limit = io.callDepthLimit || limit || 1000;
+        // 0도 상한 (함수를 부를수 없음): || 는 0을 버리므로 ??
+        c.limit = io.callDepthLimit ?? limit ?? 1000;
         if (limits) [c.maxString, c.maxCount, c.maxBits, c.maxJsonDepth] = limits;
         c.executed = new Set([0]);
         ttls.length = 0;

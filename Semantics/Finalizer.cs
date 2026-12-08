@@ -72,12 +72,17 @@ sealed class Finalizer
         }
     }
 
-    /// <summary>함수 인스턴스 하나만 마무리 (미리 계산에 필요할 때)</summary>
+    /// <summary>
+    /// 함수 인스턴스 하나만 마무리 (검사 중에 constexpr를 미리 계산하거나, 실행 중에 처음 부를 때).
+    /// <see cref="Run"/>과 같게 본문의 const와 constexpr 호출도 미리 계산함 (이 인스턴스는 Run의 목록에서 빠졌으므로)
+    /// </summary>
     public static void FinalizeInstance(ScriptProgram program , FunctionInstance inst)
     {
         var f = new Finalizer(program);
         f.fields();
         f.instance(inst);
+        f.unit = inst.Symbol.Unit;
+        f.foldBlock(inst.Block);
     }
 
     /// <summary>import 경로처럼 컴파일할 때 값이 정해져야 하는 식 (정해지지 않으면 null)</summary>
@@ -906,6 +911,10 @@ sealed class Finalizer
         computing.Add(c);
         var saved = unit;
         unit = c.Unit;
+        // Run의 1단계보다 먼저 쓰이는 const (검사 중에 미리 계산하는 constexpr 함수가 읽음): 여기서 타입과 변환을 채움.
+        // 이미 채운 식은 그대로 돌려주므로 두번 해도 됨
+        c.Type = rt(c.Type);
+        c.ConstInit = X(c.ConstInit);
         var x = F(c.ConstInit);
         computing.Remove(c);
         if (x is BLiteral lit)

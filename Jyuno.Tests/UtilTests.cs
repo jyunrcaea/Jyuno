@@ -57,6 +57,18 @@ public class UtilTests
     }
 
     [Fact]
+    public void FormatCustomHashBeforeZero()
+    {
+        // 소수부에서 # 뒤에 0이 오면 마지막 0까지가 반드시 쓰는 자리 (.NET과 같음)
+        J.Lines("""
+            using Jyuno
+            for f in ["0.#00", "0.#0#0", "#.#0", "0.##00#", "00.0##"] {
+                Console.WriteLine f + " " + (Convert.ToString 1.5 f) + " " + (Convert.ToString 12.3456 f)
+            }
+            """ , "0.#00 1.500 12.346" , "0.#0#0 1.5000 12.3456" , "#.#0 1.50 12.35" , "0.##00# 1.5000 12.3456" , "00.0## 01.5 12.346");
+    }
+
+    [Fact]
     public void StringBuilder()
     {
         J.Lines("""

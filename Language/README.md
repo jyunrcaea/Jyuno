@@ -123,7 +123,8 @@ name ??= "기본"
 
 - 물음표가 없는 타입에는 null을 넣을 수 없습니다 (`string`도).
 - `x = null` 뒤에 `x = 5`가 오면 x는 `long?`입니다.
-- `if x != null`, `x != null && ...`, `x == null ? ... : ...` 안에서는 `?`가 빠진 타입으로 봅니다 (그 블록에서 x에 대입하지 않을 때).
+- `if x != null`, `x != null && ...`, `x == null ? ... : ...` 안에서는 `?`가 빠진 타입으로 봅니다 (그 블록에서 x에 대입하지 않을 때. 블록 안의 람다가 x에 대입해도 좁히지 않습니다).
+- 조건 연산자의 한쪽이 null이면 결과는 다른쪽의 null 가능 타입입니다 (`c ? null : n`에서 n이 int면 `int?`, string이면 `string?`).
 - null 가능 숫자의 연산은 C#처럼 하나라도 null이면 null, 비교는 false입니다.
 
 ## 6. 함수
@@ -277,6 +278,7 @@ Game.Items.Spawn "shield"
 
 - 이름을 찾는 순서: 지역 변수 → 지금 네임스페이스 → 바깥 네임스페이스 → 파일의 전역 이름(전역 변수, 함수, import한 이름) → 전역 네임스페이스 → `using`. 앞에서 찾으면 뒤는 보지 않습니다.
 - 두 `using`에 같은 이름이 있으면 그 이름을 쓸 때 오류이고, 전체 이름으로 씁니다.
+- 네임스페이스 안에 선언한 타입의 짧은 이름(`Point`)은 그 네임스페이스 안(안쪽 네임스페이스 포함)이나 `using`한 파일에서만 타입입니다. 그 밖의 `Point n`은 함수 `Point`의 호출이고, 타입은 `Geo.Point n`처럼 씁니다.
 - 같은 이름의 네임스페이스는 합쳐집니다. `Jyuno` 네임스페이스에는 스크립트가 선언할 수 없습니다.
 - 네임스페이스 안에는 함수, 네임스페이스, `const`만 둡니다.
 - `import`의 상대 경로는 import하는 파일의 폴더 기준입니다. 같은 파일을 여러번 import해도 처음 한번만 실행합니다. 순환 import는 오류입니다.
@@ -338,7 +340,8 @@ Console.WriteLine jobs.Dequeue      // high
 - `Dictionary`: `d[k]`(없으면 오류), `d[k] = v`, `Add`(이미 있으면 오류), `TryAdd`, `Remove`, `ContainsKey`, `ContainsValue`, `GetOrDefault k 기본값`, `Count`, `Keys`, `Values`, `Clear`, `Copy`, `FromLists`. `for p in d`는 넣은 순서로 `KeyValuePair`(`p.Key`, `p.Value`)를 돕니다.
 - `HashSet`: `Add`(새로 넣었으면 true), `Remove`, `Contains`, `Count`, `UnionWith`, `IntersectWith`, `ExceptWith`, `IsSubsetOf`, `IsSupersetOf`, `Overlaps`, `SetEquals`.
 - `Queue`(`Enqueue`, `Dequeue`, `Peek`), `Stack`(`Push`, `Pop`, `Peek`), `PriorityQueue`(`Enqueue 값 우선순위`, `Dequeue`, `Peek`, `PeekPriority`, 우선순위가 작은 것부터). 모두 `Count`, `Contains`, `Clear`, `Copy`, `ToList`, `for`가 됩니다.
-- 키는 값으로 비교합니다 (문자열은 내용, 구조체는 필드). 키가 null이면 오류입니다.
+- 키는 값으로 비교합니다 (문자열은 내용, 구조체는 필드). 키가 null이면 오류입니다. 구조체의 실수 필드는 `==`로 비교하므로 NaN이 든 구조체 키는 자신과도 다릅니다 (.NET과 같음).
+- 자기 자신을 (안에) 담은 컬렉션을 출력하면 다시 만난 자리는 `[...]`입니다 (`xs.Add xs` 뒤의 `xs`는 `[1, 2, [...]]`).
 
 ### Json
 

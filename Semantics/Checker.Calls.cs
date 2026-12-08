@@ -575,7 +575,8 @@ sealed partial class Checker
 
     BExpr libraryFuncValue(LibraryFunctionSymbol lf , FuncType? eft , Ctx c , SourcePos pos)
     {
-        var usable = lf.Overloads.Where(o => !o.Variadic && !o.Shape).ToList();
+        // 실행 문맥을 받는 호스트 함수(델리게이트)는 함수 값으로 만들지 못함 (실행 엔진이 문맥을 묶을수 없음)
+        var usable = lf.Overloads.Where(o => !o.Variadic && !o.Shape && !(o.Target is not null && o.NeedsContext)).ToList();
         if (c.Constexpr)
             error(c , pos , "constexpr 함수에서는 함수 값을 쓸수 없습니다.");
         LibraryOverload? chosen = null;
@@ -603,7 +604,9 @@ sealed partial class Checker
         if (chosen is null)
         {
             error(c , pos , usable.Count == 0
-                ? $"'{lf.FullName}'은(는) 함수 값으로 쓸수 없습니다."
+                ? lf.Overloads.Any(o => o.Target is not null && o.NeedsContext)
+                    ? $"'{lf.FullName}'은(는) 실행 문맥(ExecContext)을 받는 호스트 함수라서 함수 값으로 쓸수 없습니다. 람다로 감싸서 넘기세요."
+                    : $"'{lf.FullName}'은(는) 함수 값으로 쓸수 없습니다."
                 : $"'{lf.FullName}'은(는) 오버로드가 여럿이라 함수 값의 타입을 정할수 없습니다. 넘기는 자리에 타입이 있어야 합니다.");
             return new BError { Type = new TypeVar() , Pos = pos };
         }

@@ -40,6 +40,44 @@ public class NativeJsTests
     public void CallDepthLimitMatches() => J.Throws<JyunoLimitException>("long F, long n {\n    return F n + 1\n}\nF 0");
 
     [Fact]
+    public void CallDepthLimitZeroMatches()
+    {
+        // 상한 0은 함수를 부를수 없음 (JS도 0을 기본값 1000으로 바꾸지 않음)
+        var e = J.Throws<JyunoLimitException>("long F { return 1 }\nJyuno.Console.WriteLine F" , rt => rt.CallDepthLimit = 0);
+        Assert.Contains("(최대 0)" , e.Message);
+    }
+
+    [Fact]
+    public void NaNStructKeysAreNeverEqual()
+    {
+        // 구조체의 실수 필드는 ==로 비교하므로 NaN이 든 구조체 키는 자신과도 다름 (.NET의 Dictionary, HashSet과 Native JS가 같음)
+        J.Lines("""
+            using Jyuno
+            struct P { X = 0.0 }
+            nan = 0.0 / 0.0
+            P a
+            a.X = nan
+            P b
+            b.X = nan
+            HashSet<P> s
+            Console.WriteLine (s.Add a)
+            Console.WriteLine (s.Add b)
+            Console.WriteLine (s.Add a)
+            Console.WriteLine s.Count
+            Console.WriteLine (s.Contains a)
+            Dictionary<P, int> d = [:]
+            d[a] = 1
+            d[b] = 2
+            Console.WriteLine d.Count
+            Console.WriteLine (d.ContainsKey a)
+            HashSet<double> hd
+            hd.Add nan
+            hd.Add nan
+            Console.WriteLine hd.Count
+            """ , "true" , "true" , "true" , "3" , "false" , "2" , "false" , "1");
+    }
+
+    [Fact]
     public void GeneratedFileRunsWithNode()
     {
         if (JsRunner.Node is null)

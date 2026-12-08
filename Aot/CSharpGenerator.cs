@@ -1044,7 +1044,9 @@ sealed class CSharpGenerator
             float v => real(v , "F"),
             double v => real(v , "D"),
             decimal v => $"({v.ToString(CultureInfo.InvariantCulture)}M)",
-            System.Numerics.BigInteger v => v >= long.MinValue && v <= long.MaxValue
+            // long.MinValue도 '-9223372036854775808L'로 써도 C#이 받지만 (단항 - 바로 뒤의 리터럴), long과 같게 이름으로 씀
+            System.Numerics.BigInteger v => v == long.MinValue ? "new global::System.Numerics.BigInteger(long.MinValue)"
+                : v >= long.MinValue && v <= long.MaxValue
                 ? $"new global::System.Numerics.BigInteger({(long)v}L)"
                 : $"global::System.Numerics.BigInteger.Parse({quote(v.ToString(CultureInfo.InvariantCulture))}, global::System.Globalization.CultureInfo.InvariantCulture)",
             _ => throw unsupported(value.GetType().Name + " 상수")

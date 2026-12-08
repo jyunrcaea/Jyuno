@@ -244,6 +244,37 @@ public class CollectionTests
     }
 
     [Fact]
+    public void CollectionContainingItselfShowsDots()
+    {
+        // 자기 자신을 담은 컬렉션을 출력해도 끝없이 돌지 않음 (다시 만나면 [...])
+        J.Lines("""
+            using Jyuno
+            List<object> xs = [1, 2]
+            xs.Add xs
+            Console.WriteLine xs
+            Console.WriteLine [xs, xs]
+            Dictionary<string, object> d = [:]
+            d["self"] = d
+            d["n"] = 1
+            Console.WriteLine d
+            HashSet<object> hs
+            hs.Add hs
+            Console.WriteLine hs
+            Queue<object> q
+            q.Enqueue q
+            Console.WriteLine q
+            Stack<object> st
+            st.Push st
+            Console.WriteLine st
+            PriorityQueue<object, int> pq
+            pq.Enqueue pq 1
+            Console.WriteLine pq
+            Console.WriteLine "s: " + xs
+            """ , "[1, 2, [...]]" , "[[1, 2, [...]], [1, 2, [...]]]" , "[self: [...], n: 1]" , "[[...]]" , "[[...]]" , "[[...]]" , "[[...]]" ,
+            "s: [1, 2, [...]]");
+    }
+
+    [Fact]
     public void Limits()
     {
         var e = J.Throws<JyunoLimitException>("using Jyuno\nreturn \"ab\".Repeat 100000000");
@@ -256,5 +287,17 @@ public class CollectionTests
         rt.MaxCollectionCount = 10;
         var s = rt.Compile("using Jyuno\nl = List.New\nfor i in Array.Range 8 { l.Add i }\nl.AddRange l\nreturn l.Count");
         Assert.Throws<JyunoLimitException>(() => s.Run());
+    }
+
+    [Fact]
+    public void ListAddAndInsertCountLimit()
+    {
+        // 하나씩 넣는 Add와 Insert도 원소 수 상한을 넘을수 없음 (AddRange, Dictionary 등과 같음)
+        void setup(Runtime rt) => rt.MaxCollectionCount = 10;
+        var e = J.Throws<JyunoLimitException>("using Jyuno\nl = List.New\nfor i in Array.Range 20 { l.Add i }\nreturn l.Count" , setup);
+        Assert.Equal("원소가 너무 많습니다. (최대 10개)" , e.Message);
+        J.Throws<JyunoLimitException>("using Jyuno\nl = List.New\nrepeat 20 { l.Insert 0 1 }\nreturn l.Count" , setup);
+        J.Throws<JyunoLimitException>("using Jyuno\nl = List.New\nrepeat 10 { l.Add 1 }\ntry { l.Add 1 } catch e { }\nreturn l.Count" , setup);
+        Assert.Equal(10 , J.Result("using Jyuno\nl = List.New\nrepeat 10 { l.Add 1 }\nreturn l.Count" , setup));
     }
 }

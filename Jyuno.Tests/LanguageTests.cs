@@ -46,6 +46,19 @@ public class InferenceTests
     }
 
     [Fact]
+    public void UnicodeEscapeNeedsFourHexDigits()
+    {
+        J.Lines("""
+            Jyuno.Console.WriteLine "\u0041\u004a\u00e9"
+            Jyuno.Console.WriteLine '\u0041'
+            """ , "AJé" , "A");
+        // 16진수 4자리 사이의 공백은 받지 않음
+        J.CompileErrorContains("Jyuno.Console.WriteLine \"\\u  41\"" , "16진수 4자리");
+        J.CompileErrorContains("Jyuno.Console.WriteLine \"\\u004 \"" , "16진수 4자리");
+        J.CompileErrorContains("Jyuno.Console.WriteLine '\\u 041'" , "16진수 4자리");
+    }
+
+    [Fact]
     public void TypeIsFixedAfterFirstAssignment()
     {
         J.CompileError("""
@@ -280,6 +293,50 @@ public class FunctionTests
             Console.WriteLine count
             """ , "2");
     }
+
+    [Fact]
+    public void LoopAndCatchVariablesStayLocalInNestedBlocks()
+    {
+        // for와 catch의 변수를 안쪽 블록(if 등)에서 대입해도 전역 변수나 필드가 되지 않음
+        J.Lines("""
+            using Jyuno
+            for i in [1, 2, 3] {
+                if i == 2 {
+                    i = 10
+                }
+                Console.WriteLine i
+            }
+            class C {
+                for k in [1, 2] {
+                    while k < 5 { k = k * 2 }
+                }
+                try { throw "x" } catch err {
+                    if true { err = err }
+                }
+                N = 1
+            }
+            Console.WriteLine C
+            """ , "1" , "10" , "3" , "C { N = 1 }");
+        J.CompileErrorContains("for i in [1] {\n    if true { i = 2 }\n}\nJyuno.Console.WriteLine i" , "'i'");
+        J.CompileErrorContains("try { } catch e {\n    if true { e = e }\n}\nJyuno.Console.WriteLine e" , "'e'");
+    }
+
+    [Fact]
+    public void GlobalReadBeforeItsLineHasDefaultValue()
+    {
+        // 선언한 줄보다 먼저 읽은 전역 변수는 타입의 기본값 ("", 빈 리스트). 처음 부를 때 컴파일한 함수도 같음
+        J.Lines("""
+            using Jyuno
+            void P {
+                Console.WriteLine s.Length
+                Console.WriteLine xs.Count
+            }
+            P
+            string s = "abc"
+            List<long> xs = [1, 2]
+            P
+            """ , "0" , "0" , "3" , "2");
+    }
 }
 
 public class ConstexprTests
@@ -396,6 +453,37 @@ public class NullTests
     }
 
     [Fact]
+    public void LambdaAssigningInsideIfStopsNarrowing()
+    {
+        // if 블록 안의 람다가 변수에 대입하면 (블록 안에서 부를수 있으므로) 좁히지 않음
+        J.CompileErrorContains("""
+            long? x = 5
+            if x != null {
+                f = { x = null }
+                f
+                long y = x
+            }
+            """ , "'long?'");
+        J.CompileErrorContains("""
+            void Run, f { f }
+            long? x = 5
+            if x != null {
+                Run { x = null }
+                long y = x
+            }
+            """ , "'long?'");
+        // 람다의 매개변수가 같은 이름을 가리면 바깥 변수는 그대로 좁힘
+        J.Lines("""
+            long? x = 5
+            if x != null {
+                f = { x => x = null }
+                long y = x
+                Jyuno.Console.WriteLine y
+            }
+            """ , "5");
+    }
+
+    [Fact]
     public void NullIntoNonNullableIsCompileError()
     {
         J.CompileErrorContains("int x = null" , "null");
@@ -420,6 +508,30 @@ public class NullTests
             Console.WriteLine b < 3
             Console.WriteLine a < 3
             """ , "null" , "true" , "true" , "false");
+    }
+
+    [Fact]
+    public void ConditionalWithNullBecomesNullable()
+    {
+        // 한쪽이 null이면 다른쪽 타입의 null 가능 타입 (int → int?, string → string?)
+        J.Lines("""
+            using Jyuno
+            bool yes = true
+            int one = 1
+            string s = "hi"
+            auto a = yes ? null : one
+            auto b = !yes ? null : one
+            auto c = yes ? one : null
+            auto d = !yes ? one : null
+            auto e = !yes ? null : s
+            Console.WriteLine a
+            Console.WriteLine b + 1
+            Console.WriteLine c
+            Console.WriteLine d == null
+            Console.WriteLine e?.Length
+            int? f = yes ? null : one
+            Console.WriteLine f ?? 7
+            """ , "null" , "2" , "1" , "true" , "2" , "7");
     }
 }
 

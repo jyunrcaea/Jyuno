@@ -36,13 +36,16 @@ public static class Limits
         return s;
     }
 
-    /// <summary>만들 리스트, 배열, 컬렉션의 원소 수 확인</summary>
+    /// <summary>만들 리스트, 배열, 컬렉션의 원소 수 확인 (List.Add처럼 자주 부르므로 작게: 던지는 곳은 따로)</summary>
     public static void Count(long count)
     {
         int max = MaxCollectionCount;
         if (count > max)
-            throw new JyunoLimitException($"원소가 너무 많습니다. (최대 {max}개)");
+            tooMany(max);
     }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    static void tooMany(int max) => throw new JyunoLimitException($"원소가 너무 많습니다. (최대 {max}개)");
 
     /// <summary>BigInteger의 크기 확인 (부호를 뺀 비트 수)</summary>
     public static BigInteger Bits(BigInteger value)

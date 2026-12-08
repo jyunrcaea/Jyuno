@@ -490,12 +490,11 @@ sealed partial class Checker
         var tb = b.Type.Find();
         if (ta is TypeVar || tb is TypeVar)
         {
-            // 한쪽이 null이면 다른쪽의 null 가능 타입
+            // 한쪽이 null이면 다른쪽의 null 가능 타입 (c ? null : 1 처럼 int면 int?, string이면 string?)
             if (ta is TypeVar { Nullable: true } && tb is not TypeVar)
-            {
-                ca = coerce(a , tb , c , pos , "조건 연산자의 값");
-                return a.Type.Find() is TypeVar ? tb : a.Type;
-            }
+                return withNull(b , tb , a , out cb , out ca);
+            if (tb is TypeVar { Nullable: true } && ta is not TypeVar)
+                return withNull(a , ta , b , out ca , out cb);
             cb = coerce(b , ta , c , pos , "조건 연산자의 값");
             return ta;
         }
@@ -513,5 +512,13 @@ sealed partial class Checker
         }
         error(c , pos , $"조건 연산자의 두 값의 타입 '{ta.Show()}'와(과) '{tb.Show()}'이(가) 맞지 않습니다.");
         return ta;
+
+        JType withNull(BExpr value , JType type , BExpr nul , out BExpr cvalue , out BExpr cnull)
+        {
+            var common = Unifier.AcceptsNull(type) ? type : new NullableType(type);
+            cvalue = coerce(value , common , c , pos , "조건 연산자의 값");
+            cnull = coerce(nul , common , c , pos , "조건 연산자의 값");
+            return common;
+        }
     }
 }

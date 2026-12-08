@@ -405,13 +405,32 @@ public static class ConvertLibrary
 public static class ListLibrary
 {
     [Pure] public static List<T> New<T>() => new();
-    public static void Add<T>(List<T> list , T item) => list.Add(item);
+    public static void Add<T>(List<T> list , T item)
+    {
+        // 자주 부르므로 상한은 자리가 모자라 늘릴 때만 봄. 늘리는 크기도 상한까지라서 상한을 넘기는 Add는 반드시 여기를 지남
+        // (PriorityQueue와 같은 방식. 호스트가 넘긴 리스트처럼 처음부터 자리가 상한보다 큰 리스트는 그 자리까지)
+        if (list.Count == list.Capacity)
+            grow(list);
+        list.Add(item);
+    }
+
+    static void grow<T>(List<T> list)
+    {
+        int count = list.Count;
+        Limits.Count(count + 1L);
+        long want = count == 0 ? 4 : count * 2L;
+        list.Capacity = (int)Math.Min(want , Math.Min(Limits.MaxCollectionCount , 0x7FFFFFC7));
+    }
     public static void AddRange<T>(List<T> list , List<T> items)
     {
         Limits.Count((long)list.Count + items.Count);
         list.AddRange(items);
     }
-    public static void Insert<T>(List<T> list , int index , T item) => list.Insert(index , item);
+    public static void Insert<T>(List<T> list , int index , T item)
+    {
+        Limits.Count(list.Count + 1L);
+        list.Insert(index , item);
+    }
     public static void RemoveAt<T>(List<T> list , int index) => list.RemoveAt(index);
     public static bool Remove<T>(List<T> list , T item) => list.Remove(item);
     public static void Clear<T>(List<T> list) => list.Clear();

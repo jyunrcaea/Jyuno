@@ -274,6 +274,32 @@ public class ImportTests
             """ , rt => rt.Import = ImportPolicy.AllowAll , file: Path.Combine(d , "main.uno"));
         Assert.Equal("49\n" , output);
     }
+
+    [Fact]
+    public void ConstexprPathReadsConst()
+    {
+        // 검사 중에 미리 계산하는 constexpr 함수도 const의 값을 읽음 (빈 전역 변수의 null이 아님)
+        var d = dir();
+        Directory.CreateDirectory(Path.Combine(d , "lib"));
+        File.WriteAllText(Path.Combine(d , "lib" , "math.uno") , "long Square, long x { return x * x }");
+        var output = J.Output("""
+            const DIR = "lib"
+            constexpr string GetPath { return DIR + "/math.uno" }
+            import GetPath
+            Jyuno.Console.WriteLine (Square 7)
+            Jyuno.Console.WriteLine GetPath
+            """ , rt => rt.Import = ImportPolicy.AllowAll , file: Path.Combine(d , "main.uno"));
+        Assert.Equal("49\nlib/math.uno\n" , output);
+        // 아래에 선언한 const는 아직 값을 모르므로 오류
+        var rt = J.NewRuntime();
+        rt.Import = ImportPolicy.AllowAll;
+        var e = Assert.Throws<JyunoCompileException>(() => rt.Compile("""
+            constexpr string GetPath { return DIR + "/math.uno" }
+            import GetPath
+            const DIR = "lib"
+            """ , Path.Combine(d , "main.uno")));
+        Assert.Contains("'DIR'" , e.Message);
+    }
 }
 
 [JyunoNamespace("Game")]
@@ -308,6 +334,39 @@ public class HostTests
             Jyuno.Console.WriteLine Stored + 1
             Fire { v => Jyuno.Console.WriteLine v }
             """ , setup));
+    }
+
+    [Fact]
+    public void NullableConstantsAreConstants()
+    {
+        // int?, double? 같은 null 가능 상수도 쓰는 곳에 값이 들어감 (Native JS도 만들수 있음)
+        void setup(Runtime rt)
+        {
+            rt.AddConstant<int?>("Game.Level" , 3);
+            rt.AddConstant<int?>("Game.None" , null);
+            rt.AddConstant<double?>("Game.Scale" , 1.5);
+        }
+        const string code = """
+            using Game
+            Jyuno.Console.WriteLine Level + 1
+            Jyuno.Console.WriteLine None == null
+            Jyuno.Console.WriteLine (None ?? 7)
+            Jyuno.Console.WriteLine Scale
+            """;
+        Assert.Equal("4\ntrue\n7\n1.5\n" , J.Output(code , setup));
+        if (JsRunner.Node is not null)
+            Assert.NotNull(J.RunJs(code , setup));
+    }
+
+    [Fact]
+    public void HostFunctionTakingContextIsNotAFunctionValue()
+    {
+        // 실행 문맥을 받는 호스트 함수는 함수 값으로 쓸수 없음: 실행할 때가 아니라 컴파일할 때 알림. 부르는 것은 됨
+        void setup(Runtime rt) => rt.AddFunction("Twice" , new Func<Execution.ExecContext , long , long>((ctx , x) => x * 2));
+        var e = J.CompileError("long Apply, f, long x { return f x }\nJyuno.Console.WriteLine (Apply :Twice 3)" , setup);
+        Assert.Contains("실행 문맥" , e.Message);
+        foreach (var mode in J.Modes)
+            Assert.Equal("6\n" , J.Run("Jyuno.Console.WriteLine (Twice 3)" , mode , setup).output);
     }
 
     [Fact]
@@ -365,6 +424,42 @@ public class ReplTests
         Assert.Equal(20L , repl.Execute("x"));
         repl.Execute("x = \"text\"" is var _ ? "long z = x * 2" : "");
         Assert.Equal(40L , repl.Execute("z"));
+    }
+
+    [Theory]
+    [MemberData(nameof(J.ModeData) , MemberType = typeof(J))]
+    public void LessThenShiftIsExpression(ExecutionMode mode)
+    {
+        // 'a < b >> 1'을 타입(a<b>)으로 읽어 보다 실패해도 '>>'는 그대로 (식으로 읽음)
+        var repl = J.NewRuntime().CreateRepl(mode);
+        repl.Execute("a = 1\nb = 8");
+        Assert.Equal(true , repl.Execute("a < b >> 1"));
+        Assert.Equal(false , repl.Execute("a < b >> 4"));
+        Assert.Equal(true , repl.Execute("List<List<long>> xs = [[1]]\nxs[0][0] < b >> 1"));
+    }
+
+    [Theory]
+    [MemberData(nameof(J.ModeData) , MemberType = typeof(J))]
+    public void FailedSubmissionForgetsImportedFile(ExecutionMode mode)
+    {
+        // 컴파일에 실패한 조각이 불러온 파일은 그 함수, 전역 변수와 함께 잊음 (다음 import가 다시 검사)
+        var rt = J.NewRuntime();
+        rt.ImportBase = "/virtual";
+        rt.Import = ImportPolicy.Loader(req => Path.GetFileName(req.FullPath) == "lib.uno"
+            ? "counter = 10\nlong Twice, long x { return x * 2 }"
+            : null);
+        var repl = rt.CreateRepl(mode);
+        Assert.Throws<JyunoCompileException>(() => repl.Execute("import \"lib.uno\"\nundefined 1"));
+        Assert.Equal(20L , repl.Execute("import \"lib.uno\"\nTwice counter"));
+    }
+
+    [Theory]
+    [MemberData(nameof(J.ModeData) , MemberType = typeof(J))]
+    public void GlobalReadBeforeItsLineInSubmission(ExecutionMode mode)
+    {
+        // 조각은 전역 변수를 Reset하지 않으므로 셀을 만들 때부터 기본값이어야 함
+        var repl = J.NewRuntime().CreateRepl(mode);
+        Assert.Equal(3 , repl.Execute("int L { return s.Length }\nauto before = L\nstring s = \"abc\"\nbefore + L"));
     }
 }
 

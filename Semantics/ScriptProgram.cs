@@ -165,9 +165,12 @@ sealed class ScriptProgram
         readonly ScriptProgram p;
         readonly int instances, functions, globals, consts, plainReads, errors, types;
         readonly NamespaceSymbol root;
+        /// <summary>그때까지 불러온 파일 (실패한 컴파일 중에 불러온 파일은 되돌릴 때 잊음)</summary>
+        readonly HashSet<string> files;
         public Snapshot(ScriptProgram p)
         {
             this.p = p;
+            files = new HashSet<string>(p.files.Keys , StringComparer.Ordinal);
             instances = p.Instances.Count;
             functions = p.Functions.Count;
             types = p.Types.Count;
@@ -191,6 +194,9 @@ sealed class ScriptProgram
             p.PendingUnits.Clear();
             p.Errors.RemoveRange(errors , p.Errors.Count - errors);
             root.RestoreInto(p.Root);
+            // 되돌린 컴파일이 불러온 파일: 그 함수와 전역 변수도 지웠으므로 다음 import는 처음부터 다시 검사
+            foreach (var key in p.files.Keys.Where(k => !files.Contains(k)).ToList())
+                p.files.Remove(key);
         }
     }
 
