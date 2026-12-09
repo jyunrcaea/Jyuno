@@ -9,7 +9,7 @@ Console.WriteLine (MyLib.Twice 21)
 
 namespace Game {
     namespace Items {
-        void Spawn, name { Console.WriteLine "spawn " + name }
+        void Spawn { name => Console.WriteLine "spawn " + name }
     }
     void Start {
         Items.Spawn "sword"
@@ -17,7 +17,7 @@ namespace Game {
     namespace Jyuno {
         void Hidden { }
     }
-    void Log, msg {
+    void Log { msg =>
         ::Jyuno.Console.WriteLine msg
     }
 }
@@ -26,7 +26,7 @@ Game.Items.Spawn "shield"
 Game.Log "log!"
 
 // 오류 줄 번호
-void Fail, int n {
+void Fail { int n =>
     if n == 0 {
         x = 1 / n
     }

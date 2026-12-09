@@ -197,7 +197,7 @@ public class UtilTests
             rng = Random.New 42
             Console.WriteLine [rng.Next, rng.Next 10, rng.Next 5 8, rng.Next 0, rng.Next (-5) (-5)]
             Console.WriteLine rng.NextDouble
-            xs = [1, 2, 3, 4, 5, 6, 7, 8]
+            List<long> xs = [1, 2, 3, 4, 5, 6, 7, 8]
             xs.Shuffle (Random.New 1)
             Console.WriteLine xs
             Console.WriteLine rng

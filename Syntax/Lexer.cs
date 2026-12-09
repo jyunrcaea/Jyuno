@@ -14,7 +14,7 @@ public sealed class Lexer
         "if", "else", "while", "repeat", "for", "in", "break", "continue", "return", "throw",
         "try", "catch", "finally", "ttl", "yield", "lock", "using", "import", "namespace", "const", "constexpr",
         "auto", "void", "true", "false", "null",
-        "class", "struct", "interface", "base", "this",
+        "class", "struct", "interface", "base", "this", "operator",
         "sbyte", "byte", "short", "ushort", "int", "uint", "long", "ulong",
         "float", "double", "decimal", "char", "bool", "string", "object", "bigint",
     };
@@ -356,6 +356,8 @@ public sealed class Lexer
             '{' => (TokenKind.LBrace, 1),
             '}' => (TokenKind.RBrace, 1),
             ',' => (TokenKind.Comma, 1),
+            '.' when n == '.' && n2 == '.' => (TokenKind.Ellipsis, 3),
+            '.' when n == '.' => (TokenKind.DotDot, 2),
             '.' => (TokenKind.Dot, 1),
             ':' when n == ':' && n2 == ':' => (TokenKind.Colon, 1), // ::: 는 : 와 :: (전역 이름의 함수 값)
             ':' when n == ':' => (TokenKind.ColonColon, 2),

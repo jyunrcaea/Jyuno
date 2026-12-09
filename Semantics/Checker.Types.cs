@@ -223,7 +223,7 @@ sealed partial class Checker
         collectFields(t , statements , ctorParams);
         // 메서드
         foreach (var s in statements)
-            if (s is FuncDecl f)
+            if (s is FuncDecl { Operator: null } f)
                 declareMethod(t , f);
         // 생성자
         var ctorDecl = new FuncDecl {
@@ -429,7 +429,7 @@ sealed partial class Checker
 
     static string signature(FunctionSymbol f) =>
         (f.DeclaredReturn?.Find().Show() ?? "auto") + " " + f.Name
-        + string.Concat(f.Decl.Params.Select((p , i) => ", " + (f.DeclaredParams[i + 1]?.Find().Show() ?? "auto") + " " + p.Name));
+        + (f.Decl.Params.Count == 0 ? "" : " { " + string.Join(", " , f.Decl.Params.Select((p , i) => (f.DeclaredParams[i + 1]?.Find().Show() ?? "auto") + " " + p.Name)) + " }");
 
     void declareSignature(TypeSymbol t , MethodSig sig)
     {

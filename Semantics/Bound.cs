@@ -175,10 +175,18 @@ public sealed class BIndex : BExpr
     public BExpr Target = null!, Index = null!;
 }
 
+/// <summary>
+/// 컬렉션 식 <c>[1, ...xs, 2]</c>. 타입(<see cref="BExpr.Type"/>)이 리스트면 리스트, 배열이면 배열을 만듦.
+/// <see cref="Spread"/>가 있으면 그 자리의 원소는 펼칠 리스트, 배열, 문자열
+/// </summary>
 public sealed class BList : BExpr
 {
     public JType Element = null!;
     public List<BExpr> Items = new();
+    /// <summary>스프레드 자리 (없으면 null)</summary>
+    public bool[]? Spread;
+    /// <summary>마무리 뒤: 배열을 만듦</summary>
+    public bool IsArray => Clr.IsArray;
 }
 
 /// <summary>오류 처리 중 다시 계산하지 않도록 둔 자리 (오류가 난 식)</summary>

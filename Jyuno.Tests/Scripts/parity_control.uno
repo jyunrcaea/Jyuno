@@ -1,5 +1,5 @@
 using Jyuno
-void Risky, int n {
+void Risky { int n =>
     if n > 2 {
         throw "too big: " + n
     }

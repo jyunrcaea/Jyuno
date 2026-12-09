@@ -12,7 +12,7 @@ public class NativeJsTests
         "long m = -9223372036854775807 - 1\nConsole.WriteLine (m / -1)",
         "xs = [1, 2]\nConsole.WriteLine xs[5]",
         "Console.WriteLine (\"abc\".Substring 5)",
-        "xs = [1]\nxs.RemoveAt 0\nConsole.WriteLine xs.First",
+        "List<long> xs = [1]\nxs.RemoveAt 0\nConsole.WriteLine xs.First",
         "double z = 0\nConsole.WriteLine (Math.Sign (z / z))",
         "int m = -2147483648\nConsole.WriteLine (Math.Abs m)",
         "xs = [3, 1, 2]\nxs.Sort { a, b =>\n    if a == 2 {\n        throw \"cmp\"\n    }\n    return a < b\n}",
@@ -20,7 +20,7 @@ public class NativeJsTests
         "object o = 1\nint i = (int)o\nConsole.WriteLine i",
         "try {\n    x = 0\n    Console.WriteLine 1 / x\n} finally {\n    Console.WriteLine \"cleanup\"\n}",
         "int? n = null\nint v = n.Value\nConsole.WriteLine v",
-        "xs = [1, 2]\nxs.Insert 5 1",
+        "List<long> xs = [1, 2]\nxs.Insert 5 1",
         "Console.WriteLine (\"a\".Repeat (-1))",
         "long ms = -1\nWait ms",
         "int[] a = Array.New (-1)",
@@ -32,12 +32,12 @@ public class NativeJsTests
     public void ErrorsMatch(string code) => J.Throws<JyunoException>("using Jyuno\n" + code);
 
     [Theory]
-    [InlineData("void F, int n {\n    if n == 0 {\n        throw \"bottom\"\n    }\n    F n - 1\n}\nF 3")]
+    [InlineData("void F { int n =>\n    if n == 0 {\n        throw \"bottom\"\n    }\n    F n - 1\n}\nF 3")]
     [InlineData("throw [1, 2]")]
     public void UncaughtThrowMatches(string code) => J.Throws<JyunoThrownException>(code);
 
     [Fact]
-    public void CallDepthLimitMatches() => J.Throws<JyunoLimitException>("long F, long n {\n    return F n + 1\n}\nF 0");
+    public void CallDepthLimitMatches() => J.Throws<JyunoLimitException>("long F { long n =>\n    return F n + 1\n}\nF 0");
 
     [Fact]
     public void CallDepthLimitZeroMatches()

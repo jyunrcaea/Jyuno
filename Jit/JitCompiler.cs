@@ -561,6 +561,8 @@ sealed class JitCompiler : Backend
             {
                 var t = list.Clr;
                 var items = list.Items.Select(i => expr(i , body)).ToList();
+                if (t.IsArray)
+                    return items.Count == 0 ? E.NewArrayBounds(t.GetElementType()! , E.Constant(0)) : E.NewArrayInit(t.GetElementType()! , items);
                 var ctor = t.GetConstructor(new[] { typeof(int) })!;
                 if (items.Count == 0)
                     return E.New(ctor , E.Constant(0));

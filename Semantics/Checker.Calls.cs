@@ -68,6 +68,7 @@ sealed partial class Checker
                         bindExpr(a , c);
                     return target;
                 }
+                settle(target.Type);
                 if (Unifier.UserOf(target.Type) is TypeSymbol ut)
                     return callUserMember(target , ut , m , call.Args , c , call.Pos);
                 if (extension(target , m.Name) is LibraryFunctionSymbol ext)
@@ -189,6 +190,7 @@ sealed partial class Checker
         var v = (VariableSymbol)sym;
         if (c.Constexpr && v.Scope == VarScope.Global && !v.Const)
             error(c , e.Pos , "constexpr 함수에서는 전역 변수를 쓸수 없습니다.");
+        checkLambdaHoist(v , c , e.Pos);
         BExpr read = new BVar { Symbol = v , Type = v.Type , Pos = e.Pos };
         if (c.Narrowed is not null && c.Narrowed.TryGetValue(v , out var narrowed))
             read = new BConvert { Operand = read , Type = narrowed , Explicit = true , Pos = e.Pos };
@@ -223,6 +225,8 @@ sealed partial class Checker
                 bound[i] = coerce(bound[i] , declared , c , args[i].Pos , $"'{f.Name}'의 {i + 1}번째 인자");
             else if (Unifier.IsVoid(bound[i].Type))
                 error(c , args[i].Pos , "반환값이 없는 함수의 결과는 인자로 넘길수 없습니다.");
+            else
+                settle(bound[i].Type); // 타입을 적지 않은 매개변수에 넘긴 [1, 2]는 배열
         }
         var inst = getInstance(f , bound.Select(b => b.Type).ToList() , c , pos);
         for (int i = 0 ; i < n ; i++)
@@ -332,14 +336,23 @@ sealed partial class Checker
             if (bound[i] is null)
                 final[i] = coerce(bindExpr(args[i] , c , expected: paramTypes[i]) , paramTypes[i] , c , args[i].Pos , $"'{lf.FullName}'의 {i + 1}번째 인자");
         call.Args = final.ToList();
-        call.Type = Unifier.FromClr(best.Method.ReturnType , map);
+        call.Type = returnType(best.Method , map);
         return call;
+    }
+
+    /// <summary>라이브러리 함수의 반환 타입 (where T : class인 T?는 null 가능 타입)</summary>
+    static JType returnType(MethodInfo m , IReadOnlyDictionary<Type , JType>? map)
+    {
+        var t = Unifier.FromClr(m.ReturnType , map);
+        return LibraryLoader.ReturnsNullable(m) ? new NullableType(t) : t;
     }
 
     /// <summary>라이브러리 매개변수의 타입 (string? 처럼 null을 받는 참조 타입은 null 가능 타입)</summary>
     static JType paramType(ParameterInfo p , IReadOnlyDictionary<Type , JType>? map)
     {
         var t = Unifier.FromClr(p.ParameterType , map);
+        if (t is FuncType ft && LibraryLoader.FuncReturnsNullable(p))
+            return new FuncType(ft.Params , new NullableType(ft.Return));
         return LibraryLoader.AcceptsNull(p) && t is not NullableType ? new NullableType(t) : t;
     }
 
@@ -612,7 +625,7 @@ sealed partial class Checker
         }
         var map = genericMap(chosen.Method);
         var ps = chosen.Parameters.Select(p => paramType(p , map)).ToList();
-        var ret = Unifier.FromClr(chosen.Method.ReturnType , map);
+        var ret = returnType(chosen.Method , map);
         return new BFuncValue { Library = lf , Overload = chosen , Method = chosen.Method , TypeArgs = map.Values.ToArray() , Type = new FuncType(ps , ret) , Pos = pos };
     }
 

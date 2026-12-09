@@ -13,10 +13,10 @@ auto d = 1.5f
 Console.WriteLine d
 
 // 함수
-long Mul, int x, long y {
+long Mul { int x, long y =>
     return x * y
 }
-void PrintError, message, int line {
+void PrintError { message, int line =>
     Console.WriteLine message + " (line " + line + ")"
 }
 void Hello {
@@ -27,7 +27,7 @@ Hello
 Console.WriteLine (Mul 3 4)
 
 // 재귀
-long Fib, long n {
+long Fib { long n =>
     if n < 2 { return n }
     return (Fib n - 1) + (Fib n - 2)
 }
@@ -94,7 +94,7 @@ Console.WriteLine (Math.Max 3 7)
 Console.WriteLine (String.Join ", " (Array.Range 5))
 const long K = Jyuno.Add 40 2
 Console.WriteLine K
-constexpr string Concat2, string a, string b {
+constexpr string Concat2 { string a, string b =>
     return a + b
 }
 Console.WriteLine (Concat2 "Park" "JinYoung")

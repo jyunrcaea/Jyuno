@@ -21,7 +21,7 @@ sealed class TypeRegistry
     public readonly Dictionary<Type , LibraryFunctionSymbol> Getters = new(), Setters = new(), ForEach = new();
 
     /// <summary>스크립트에 보이는 이름 (오류 메시지용, 프로세스 전체)</summary>
-    public static readonly ConcurrentDictionary<Type , string> DisplayNames = new();
+    public static readonly ConcurrentDictionary<Type , string> DisplayNames = new() { [typeof(ValueTuple<,,>)] = "Tuple" };
 
     static readonly Dictionary<string , string> clrOperators = new() {
         ["op_Addition"] = "+", ["op_Subtraction"] = "-", ["op_Multiply"] = "*", ["op_Division"] = "/", ["op_Modulus"] = "%",

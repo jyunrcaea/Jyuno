@@ -20,7 +20,7 @@ public class ErrorTests
     public void ErrorLineInsideFunction()
     {
         var e = J.Throws<JyunoException>("""
-            void Fail, long n {
+            void Fail { long n =>
                 if n == 0 {
                     xs = [1]
                     Jyuno.Console.WriteLine xs[5]
@@ -71,7 +71,7 @@ public class ErrorTests
     {
         void setup(Runtime rt) => rt.CallDepthLimit = 50;
         var e = J.Throws<JyunoLimitException>("""
-            long F, long n { return (F n + 1) + 1 }
+            long F { long n => return (F n + 1) + 1 }
             F 0
             """ , setup);
         Assert.Contains("50" , e.Message);
@@ -82,7 +82,7 @@ public class ErrorTests
     {
         void setup(Runtime rt) => rt.CallDepthLimit = 1_000_000;
         J.Throws<JyunoLimitException>("""
-            long F, long n { return (F n + 1) + 1 }
+            long F { long n => return (F n + 1) + 1 }
             F 0
             """ , setup);
     }
@@ -124,11 +124,11 @@ public class NamespaceTests
         J.Lines("""
             namespace Game {
                 namespace Items {
-                    void Spawn, name { ::Jyuno.Console.WriteLine "spawn " + name }
+                    void Spawn { name => ::Jyuno.Console.WriteLine "spawn " + name }
                 }
                 void Start { Items.Spawn "sword" }
                 namespace Jyuno { void Hidden { } }
-                void Log, msg { ::Jyuno.Console.WriteLine msg }
+                void Log { msg => ::Jyuno.Console.WriteLine msg }
             }
             Game.Start
             Game.Items.Spawn "shield"
@@ -141,7 +141,7 @@ public class NamespaceTests
     {
         J.Lines("""
             using Jyuno
-            auto Add, x, y { return x * y }
+            auto Add { x, y => return x * y }
             Console.WriteLine (Add 3 4)
             Console.WriteLine (Jyuno.Add 3 4)
             """ , "12" , "7");
@@ -266,9 +266,9 @@ public class ImportTests
     public void ConstexprPathIsResolvedAtCompileTime()
     {
         var d = dir();
-        File.WriteAllText(Path.Combine(d , "math.uno") , "long Square, long x { return x * x }");
+        File.WriteAllText(Path.Combine(d , "math.uno") , "long Square { long x => return x * x }");
         var output = J.Output("""
-            constexpr string Lib, string name { return name + ".uno" }
+            constexpr string Lib { string name => return name + ".uno" }
             import (Lib "math")
             Jyuno.Console.WriteLine (Square 7)
             """ , rt => rt.Import = ImportPolicy.AllowAll , file: Path.Combine(d , "main.uno"));
@@ -281,7 +281,7 @@ public class ImportTests
         // 검사 중에 미리 계산하는 constexpr 함수도 const의 값을 읽음 (빈 전역 변수의 null이 아님)
         var d = dir();
         Directory.CreateDirectory(Path.Combine(d , "lib"));
-        File.WriteAllText(Path.Combine(d , "lib" , "math.uno") , "long Square, long x { return x * x }");
+        File.WriteAllText(Path.Combine(d , "lib" , "math.uno") , "long Square { long x => return x * x }");
         var output = J.Output("""
             const DIR = "lib"
             constexpr string GetPath { return DIR + "/math.uno" }
@@ -363,7 +363,7 @@ public class HostTests
     {
         // 실행 문맥을 받는 호스트 함수는 함수 값으로 쓸수 없음: 실행할 때가 아니라 컴파일할 때 알림. 부르는 것은 됨
         void setup(Runtime rt) => rt.AddFunction("Twice" , new Func<Execution.ExecContext , long , long>((ctx , x) => x * 2));
-        var e = J.CompileError("long Apply, f, long x { return f x }\nJyuno.Console.WriteLine (Apply :Twice 3)" , setup);
+        var e = J.CompileError("long Apply { f, long x => return f x }\nJyuno.Console.WriteLine (Apply :Twice 3)" , setup);
         Assert.Contains("실행 문맥" , e.Message);
         foreach (var mode in J.Modes)
             Assert.Equal("6\n" , J.Run("Jyuno.Console.WriteLine (Twice 3)" , mode , setup).output);
@@ -382,8 +382,8 @@ public class HostTests
     {
         var script = J.NewRuntime().Compile("""
             total = 0
-            auto Add3, x, y, z { return x + y + z }
-            void Bump, long n { total += n }
+            auto Add3 { x, y, z => return x + y + z }
+            void Bump { long n => total += n }
             """ , null , mode);
         script.Run();
         var add = script.GetFunction<Func<int , int , int , int>>("Add3");
@@ -418,7 +418,7 @@ public class ReplTests
         var repl = J.NewRuntime(sw).CreateRepl(mode);
         Assert.Null(repl.Execute("x = 20"));
         Assert.Equal(21L , repl.Execute("x + 1"));
-        repl.Execute("auto Sq, v { return v * v }");
+        repl.Execute("auto Sq { v => return v * v }");
         Assert.Equal(400L , repl.Execute("Sq x"));
         Assert.Throws<JyunoCompileException>(() => repl.Execute("y = undefined"));
         Assert.Equal(20L , repl.Execute("x"));
@@ -446,7 +446,7 @@ public class ReplTests
         var rt = J.NewRuntime();
         rt.ImportBase = "/virtual";
         rt.Import = ImportPolicy.Loader(req => Path.GetFileName(req.FullPath) == "lib.uno"
-            ? "counter = 10\nlong Twice, long x { return x * 2 }"
+            ? "counter = 10\nlong Twice { long x => return x * 2 }"
             : null);
         var repl = rt.CreateRepl(mode);
         Assert.Throws<JyunoCompileException>(() => repl.Execute("import \"lib.uno\"\nundefined 1"));

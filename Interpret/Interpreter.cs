@@ -434,7 +434,7 @@ sealed class Interpreter : Backend
                 return make(typeof(ListGet<>) , new[] { ct.GetGenericArguments()[0] } , target , index);
             }
             case BList list:
-                return make(typeof(ListLiteral<>) , new[] { list.Element.Find().Clr } , (object)list.Items.Select(i => expr(i , body)).ToArray());
+                return make(list.IsArray ? typeof(ArrayLiteral<>) : typeof(ListLiteral<>) , new[] { list.Element.Find().Clr } , (object)list.Items.Select(i => expr(i , body)).ToArray());
             case BNew n:
             {
                 var cls = new ClassRef(program , n.Class);

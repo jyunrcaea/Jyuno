@@ -52,6 +52,7 @@ sealed partial class Checker
                 if (resolveFailed)
                     return bad(e);
                 var target = bindExpr(m.Target , c);
+                settle(target.Type);
                 // 클래스, 구조체, 인터페이스의 필드와 메서드
                 if (target is not BError && Unifier.UserOf(target.Type) is TypeSymbol ut)
                 {
@@ -70,28 +71,18 @@ sealed partial class Checker
             case PreboundExpr pre:
                 return pre.Bound;
             case IndexExpr ix:
-            {
-                var target = bindExpr(ix.Target , c);
-                // 라이브러리 타입의 인덱서 (Dictionary의 d[k] 등): 읽는 함수 호출
-                if (target.Type.Find() is ClrType && indexer(target , set: false) is LibraryFunctionSymbol getter)
-                    return callLibrary(getter , new Expr[] { new PreboundExpr { Bound = target , Pos = target.Pos } , ix.Index } , c , ix.Pos , expected);
-                var idx = bindIndexValue(ix.Index , c);
-                var t = target.Type.Find();
-                JType element;
-                switch (t)
-                {
-                    case ListType l: element = l.Element; break;
-                    case ArrayType a: element = a.Element; break;
-                    case PrimType { Kind: Prim.String }: element = PrimType.Char; break;
-                    case TypeVar:
-                        error(c , ix.Pos , "타입을 모르는 값에는 인덱스를 쓸수 없습니다. 타입을 적어 주세요.");
-                        return bad(e);
-                    default:
-                        error(c , ix.Pos , $"'{t.Show()}'에는 인덱스를 쓸수 없습니다.");
-                        return bad(e);
-                }
-                return new BIndex { Target = target , Index = idx , Type = element };
-            }
+                return bindIndex(ix , c , expected);
+            case ArrayCreationExpr ac:
+                return bindArrayCreation(resolveType(ac.Element , c.Unit , c.Namespace) , ac.Items , c , ac.Pos);
+            case SpreadExpr:
+                error(c , e.Pos , "'...'는 컬렉션 식([1, ...xs])의 원소 자리에만 씁니다.");
+                return bad(e);
+            case RangeExpr:
+                error(c , e.Pos , "범위(a..b)는 인덱스 자리(xs[1..^2])에만 씁니다.");
+                return bad(e);
+            case FromEndExpr:
+                error(c , e.Pos , "'^'는 인덱스 자리(xs[^1])에만 씁니다. (비트 XOR은 'a ^ b')");
+                return bad(e);
             case CallExpr call:
                 return bindCall(call , c , expected);
             case FuncRefExpr fr:
@@ -116,16 +107,7 @@ sealed partial class Checker
                 return new BConvert { Operand = operand , Type = target , Explicit = true };
             }
             case ListExpr list:
-            {
-                JType element = expected?.Find() is ListType el ? el.Element : new TypeVar();
-                var items = new List<BExpr>();
-                foreach (var item in list.Items)
-                {
-                    var x = bindExpr(item , c , expected: element.Find() is TypeVar ? null : element);
-                    items.Add(coerce(x , element , c , item.Pos , "리스트의 원소"));
-                }
-                return new BList { Element = element , Items = items , Type = new ListType(element) };
-            }
+                return bindCollection(list.Items , c , expected , list.Pos);
             case DictExpr dict:
                 return bindDict(dict , c , expected);
             case LambdaExpr lambda:
@@ -270,6 +252,7 @@ sealed partial class Checker
             {
                 if (c.Constexpr && v.Scope == VarScope.Global && !v.Const)
                     error(c , e.Pos , "constexpr 함수에서는 전역 변수를 쓸수 없습니다.");
+                checkLambdaHoist(v , c , e.Pos);
                 if (v.Const)
                     return new BVar { Symbol = v , Type = v.Type , Pos = e.Pos };
                 BExpr read = new BVar { Symbol = v , Type = v.Type , Pos = e.Pos };
@@ -314,6 +297,19 @@ sealed partial class Checker
     }
 
     // ---------- 멤버 ----------
+    /// <summary>배열에 리스트의 멤버(Add, Count 등)를 쓰면: 타입을 적지 않은 [1, 2]는 배열이라고 알려줌</summary>
+    string listHint(JType t , string name)
+    {
+        if (t.Find() is not ArrayType a)
+            return "";
+        var asList = new BLiteral { Type = new ListType(a.Element) , Pos = default };
+        if (memberType(asList.Type , name) is null && extension(asList , name) is null)
+            return "";
+        var e = a.Element.Find();
+        string shown = (e is TypeVar v ? Unifier.Default(v) : e).Show();
+        return $" ('{name}'은(는) 리스트의 멤버입니다. 타입을 적지 않은 [1, 2]는 배열이므로 리스트가 필요하면 'List<{shown}> xs = [1, 2]'처럼 타입을 적으세요)";
+    }
+
     BExpr bindMember(BExpr target , string name , bool nullConditional , Ctx c , SourcePos pos)
     {
         var t = target.Type.Find();
@@ -344,7 +340,7 @@ sealed partial class Checker
         var mt = memberType(t , name);
         if (mt is null)
         {
-            error(c , pos , $"'{t.Show()}'에는 '{name}'이(가) 없습니다.");
+            error(c , pos , $"'{t.Show()}'에는 '{name}'이(가) 없습니다." + listHint(t , name));
             return bad(new NameExpr { Name = name , Pos = pos });
         }
         return new BMember { Target = target , Name = name , Type = mt , Pos = pos };
@@ -385,19 +381,26 @@ sealed partial class Checker
         _ => null
     };
 
-    BExpr bindIndexValue(Expr index , Ctx c)
+    BExpr bindIndexValue(Expr index , Ctx c , string what = "인덱스")
     {
+        if (index is RangeExpr or FromEndExpr or SpreadExpr)
+        {
+            error(c , index.Pos , index is SpreadExpr ? $"{what} 자리에는 '...'를 쓸수 없습니다." : $"{what} 자리에는 범위나 '^'를 쓸수 없습니다.");
+            bindIndexItem(index , c);
+            return new BError { Type = PrimType.Int , Pos = index.Pos };
+        }
         var idx = bindExpr(index , c);
         var t = idx.Type.Find();
         if (t is TypeVar v)
         {
             if (!Unifier.Unify(v , PrimType.Int))
-                error(c , index.Pos , "인덱스는 정수여야 합니다.");
+                error(c , index.Pos , $"{what}는 정수여야 합니다.");
             return idx;
         }
         if (!Unifier.IsIntegral(t))
         {
-            error(c , index.Pos , $"인덱스는 정수여야 합니다. ('{t.Show()}')");
+            if (idx is not BError)
+                error(c , index.Pos , $"{what}는 정수여야 합니다. ('{t.Show()}')");
             return idx;
         }
         return new BConvert { Operand = idx , Type = PrimType.Int , Kind = ConvKind.ToInt32Checked , Explicit = true , Pos = index.Pos };

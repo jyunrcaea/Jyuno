@@ -60,7 +60,7 @@ Console.WriteLine head.Sum
 // 큐 (클래스 안의 리스트)
 class Queue {
     List<string> Items = []
-    void Push, string s { Items.Add s }
+    void Push { string s => Items.Add s }
     string Pop {
         x = Items[0]
         Items.RemoveAt 0

@@ -675,7 +675,7 @@ public static class ListLibrary
 
 [JyunoNamespace("Jyuno.Array")]
 [JyunoExtends(typeof(Array))]
-public static class ArrayLibrary
+public static partial class ArrayLibrary
 {
     /// <summary>0부터 count-1까지</summary>
     [Pure]

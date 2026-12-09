@@ -121,7 +121,7 @@ public class FunctionTests
     {
         J.Lines("""
             using Jyuno
-            auto Add2, x, y { return x + y }
+            auto Add2 { x, y => return x + y }
             Console.WriteLine (Add2 1 2)
             Console.WriteLine (Add2 1.5 2)
             int i = 3
@@ -134,7 +134,7 @@ public class FunctionTests
     public void BodyThatDoesNotFitTheArgumentsIsCompileError()
     {
         J.CompileError("""
-            auto Neg, x { return !x }
+            auto Neg { x => return !x }
             y = Neg 1
             """);
     }
@@ -178,7 +178,7 @@ public class FunctionTests
     public void ReadingFunctionVariableBeforeItsTypeIsKnownIsError()
     {
         J.CompileErrorContains("""
-            auto Id, x { return x }
+            auto Id { x => return x }
             h = Id
             """ , "인자");
     }
@@ -187,7 +187,7 @@ public class FunctionTests
     public void Recursion()
     {
         Assert.Equal(6765L , J.Result("""
-            long Fib, long n {
+            long Fib { long n =>
                 if n < 2 { return n }
                 return (Fib n - 1) + (Fib n - 2)
             }
@@ -199,7 +199,7 @@ public class FunctionTests
     public void MissingReturnIsCompileError()
     {
         J.CompileErrorContains("""
-            int F, int x {
+            int F { int x =>
                 if x > 0 { return 1 }
             }
             """ , "return");
@@ -210,7 +210,7 @@ public class FunctionTests
     {
         J.Lines("""
             using Jyuno
-            long Twice, long x { return x * 2 }
+            long Twice { long x => return x * 2 }
             n = 5
             Console.WriteLine (Twice n - 1)
             Console.WriteLine (Twice (-1))
@@ -272,7 +272,7 @@ public class FunctionTests
     {
         J.Prints("[b, aa, ccc]\n" , """
             using Jyuno
-            bool ByLength, string a, string b { return a.Length < b.Length }
+            bool ByLength { string a, string b => return a.Length < b.Length }
             words = ["ccc", "b", "aa"]
             Array.Sort words :ByLength
             Console.WriteLine words
@@ -346,7 +346,7 @@ public class ConstexprTests
     {
         J.Lines("""
             using Jyuno
-            constexpr string Concat2, string a, string b { return a + b }
+            constexpr string Concat2 { string a, string b => return a + b }
             const string Full = Concat2 "Park" "JinYoung"
             Console.WriteLine Full
             Console.WriteLine (Concat2 Console.ReadLine "!")
@@ -357,7 +357,7 @@ public class ConstexprTests
     public void ConstexprThatFailsIsCompileError()
     {
         J.CompileErrorContains("""
-            constexpr long Div, long a, long b { return a / b }
+            constexpr long Div { long a, long b => return a / b }
             x = Div 1 0
             """ , "constexpr");
     }
@@ -366,14 +366,14 @@ public class ConstexprTests
     public void ConstexprCannotUseConsoleOrGlobals()
     {
         J.CompileErrorContains("""
-            constexpr long F, long a {
+            constexpr long F { long a =>
                 Jyuno.Console.WriteLine a
                 return a
             }
             """ , "constexpr");
         J.CompileErrorContains("""
             g = 1
-            constexpr long F, long a { return a + g }
+            constexpr long F { long a => return a + g }
             """ , "전역");
     }
 
@@ -381,7 +381,7 @@ public class ConstexprTests
     public void ConstexprInfiniteLoopIsLimited()
     {
         var e = J.CompileError("""
-            constexpr long Loop, long a {
+            constexpr long Loop { long a =>
                 while true { a += 1 }
                 return a
             }
@@ -465,7 +465,7 @@ public class NullTests
             }
             """ , "'long?'");
         J.CompileErrorContains("""
-            void Run, f { f }
+            void Run { f => f }
             long? x = 5
             if x != null {
                 Run { x = null }

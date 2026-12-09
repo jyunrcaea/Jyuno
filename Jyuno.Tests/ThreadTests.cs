@@ -132,7 +132,7 @@ public class ThreadTests
         J.Prints("20000\n" , """
             using Jyuno
             xs = [0]
-            void Work, List<long> list {
+            void Work { List<long> list =>
                 repeat 10000 {
                     lock list { list[0] += 1 }
                 }

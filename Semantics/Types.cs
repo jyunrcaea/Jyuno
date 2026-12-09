@@ -210,6 +210,8 @@ public enum VarKind
     RealLit,
     /// <summary>정수 타입만 (repeat 횟수, 인덱스, 정수 제네릭 매개변수, 기본 long)</summary>
     Integral,
+    /// <summary>컬렉션 식 <c>[1, 2]</c>: 리스트나 배열 (<see cref="TypeVar.Element"/>가 원소, 정해주는 곳이 없으면 배열)</summary>
+    Collection,
 }
 
 /// <summary>
@@ -228,6 +230,8 @@ public sealed class TypeVar : JType
     public BigInteger? Min, Max;
     /// <summary>타입이 함수 타입으로 정해질 때 할 일 (auto 함수의 함수 값 등)</summary>
     public List<Action<FuncType>>? OnFunc;
+    /// <summary><see cref="VarKind.Collection"/>의 원소 타입</summary>
+    public JType? Element;
 
     public override JType Find()
     {
@@ -252,6 +256,7 @@ public sealed class TypeVar : JType
         VarKind.IntLit => "(정수 상수)",
         VarKind.RealLit => "(실수 상수)",
         VarKind.Numeric => "(숫자)",
+        VarKind.Collection => $"[{Element?.Find().Show()}]",
         _ => "(미정)"
     };
 }

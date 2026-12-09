@@ -3,7 +3,7 @@ namespace Geo {
     struct Vec { x, y =>
         double X = x
         double Y = y
-        Vec Add, Vec o { return Vec (X + o.X) (Y + o.Y) }
+        Vec Add { Vec o => return Vec (X + o.X) (Y + o.Y) }
     }
 }
 
