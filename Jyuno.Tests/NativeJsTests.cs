@@ -140,3 +140,47 @@ public class NativeJsTests
         }
     }
 }
+
+/// <summary>표준 라이브러리의 함수가 Native JS 런타임에도 있는지 (이름_매개변수 수)</summary>
+public class NativeJsLibraryTests
+{
+    [Fact]
+    public void ArrayModuleIsInRuntime()
+    {
+        if (JsRunner.Node is null)
+            return;
+        using var stream = typeof(Runtime).Assembly.GetManifestResourceStream("Jyuno.Aot.jyuno-runtime.js")!;
+        string runtime = new StreamReader(stream).ReadToEnd();
+        string path = Path.Combine(Path.GetTempPath() , "jyuno-runtime-keys-" + Environment.ProcessId + ".js");
+        File.WriteAllText(path , runtime + "\nprocess.stdout.write(JSON.stringify(Object.fromEntries(Object.entries($.L).map(([k, v]) => [k, Object.keys(v)]))));\n");
+        try
+        {
+            var psi = new System.Diagnostics.ProcessStartInfo(JsRunner.Node , $"\"{path}\"") { RedirectStandardOutput = true , UseShellExecute = false };
+            using var p = System.Diagnostics.Process.Start(psi)!;
+            string json = p.StandardOutput.ReadToEnd();
+            p.WaitForExit();
+            var keys = System.Text.Json.JsonSerializer.Deserialize<Dictionary<string , string[]>>(json)!;
+            var missing = new List<string>();
+            var classes = new[] {
+                typeof(Library.ArrayLibrary) , typeof(Library.ArrayRefLibrary) , typeof(Library.ArrayRandomLibrary) ,
+                typeof(Library.RangeLibrary) , typeof(Library.TupleLibrary) , typeof(Library.ListLibrary) ,
+            };
+            foreach (var cls in classes)
+            {
+                foreach (var m in cls.GetMethods(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static))
+                {
+                    var ps = m.GetParameters();
+                    int count = ps.Length - (ps.Length > 0 && ps[0].ParameterType == typeof(Execution.ExecContext) ? 1 : 0);
+                    string key = $"{m.Name}_{count}";
+                    if (!keys.TryGetValue(cls.Name , out var names) || !names.Contains(key))
+                        missing.Add($"{cls.Name}.{key}");
+                }
+            }
+            Assert.Empty(missing);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+}

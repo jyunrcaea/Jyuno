@@ -425,7 +425,9 @@ sealed partial class Checker
         if (p.IsGenericParameter)
         {
             if (local.TryGetValue(p , out var bound))
-                return Unifier.SameType(bound , a) || a is TypeVar || bound is TypeVar ? 3 : Unifier.Implicit(a , bound) ? 1 : -1;
+                return Unifier.SameType(bound , a) || a is TypeVar || bound is TypeVar ? 3
+                    : Unifier.Implicit(a , bound) ? 1
+                    : structurallyCompatible(a , bound) ? 2 : -1;
             bool integral = p.GetCustomAttributes(typeof(IntegralAttribute) , false).Length > 0;
             bool numeric = p.GetCustomAttributes(typeof(NumericAttribute) , false).Length > 0;
             if (integral && !(a is TypeVar tv1 ? Unifier.KindAccepts(tv1 , PrimType.Long) && tv1.Kind != VarKind.RealLit : Unifier.IsIntegral(a)))

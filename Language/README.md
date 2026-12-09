@@ -6,7 +6,7 @@
 ```
 using Jyuno
 
-auto Add2, x, y {
+auto Add2 { x, y =>
     return x + y
 }
 
@@ -41,7 +41,8 @@ Console.WriteLine total
 | `bool` | `Boolean` | `true`, `false` |
 | `string` | `String` | `"a"` (이스케이프 `\n \t \r \0 \\ \" \' \uXXXX`) |
 | `object` | `Object` | 아무 값 |
-| `List<T>`, `T[]` | 리스트, 배열 | `[1, 2, 3]`은 리스트 |
+| `T[]`, `List<T>` | 배열, 리스트 | `[1, 2, 3]`은 배열, `List<long> xs = [1, 2, 3]`은 리스트 ([9장](#배열)) |
+| `Tuple<A, B>`, `Tuple<A, B, C>` | 튜플 (`ValueTuple`) | `Tuple.Create 1 "a"`, `t.Item1` |
 | `Func<...>`, `Action<...>` | 함수 값 | |
 | `bigint` | `BigInteger` | 크기 제한 없는 정수. `10n` |
 | `T?` | null 가능 타입 | `int?`는 `Nullable<int>` |
@@ -93,7 +94,7 @@ const long K = 42   // 상수 (컴파일할 때 값이 정해져야 함)
 
 | 우선순위 (높은 것부터) | |
 |---|---|
-| `x.y` `x?.y` `x[i]` `F a b` `:F` | 멤버, 인덱스, 호출, 함수 값 |
+| `x.y` `x?.y` `x[i]` `x[a..b]` `F a b` `:F` | 멤버, 인덱스, 슬라이스, 호출, 함수 값 |
 | `-x` `+x` `!x` `~x` `(int)x` | 단항, 형변환 |
 | `x -> T` | 클래스와 인터페이스로 바꿈 (실패하면 null) |
 | `*` `/` `%` | |
@@ -106,6 +107,9 @@ const long K = 42   // 상수 (컴파일할 때 값이 정해져야 함)
 | `??` | |
 | `c ? a : b` | |
 | `=` `+=` `-=` `*=` `/=` `%=` `&=` `\|=` `^=` `<<=` `>>=` `??=` | 대입 (문장) |
+
+- `xs[^1]`은 끝에서 첫째 원소, `xs[1..^1]`은 처음과 끝을 뺀 슬라이스입니다. `[1, ...xs]`는 스프레드입니다 ([9장](#배열)).
+- 클래스와 구조체에는 `+`, `==` 같은 연산자를 선언할 수 있습니다 ([6장](#연산자-오버로드)).
 
 ## 5. null 가능 타입
 
@@ -130,13 +134,11 @@ name ??= "기본"
 ## 6. 함수
 
 ```
-auto Add, x, y {                         // 매개변수와 반환 타입은 호출마다 정해짐
-    return x + y
-}
-long Mul, int x, long y {                // 타입을 적은 매개변수
+auto Add { x, y => return x + y }        // 매개변수와 반환 타입은 호출마다 정해짐
+long Mul { int x, long y =>              // 타입을 적은 매개변수
     return x * y
 }
-void PrintError, message, int line {     // 섞어 써도 됨
+void PrintError { message, int line =>   // 섞어 써도 됨
     Console.WriteLine message + " (line " + line + ")"
 }
 void Hello {                             // 매개변수 없음
@@ -147,11 +149,28 @@ PrintError "파일을 찾을 수 없음" 12        // 호출: 인자는 공백�
 Hello                                    // 인자 없는 호출은 이름만
 ```
 
-- 함수는 파일 최상위나 네임스페이스에 선언하고, 선언 위치와 관계없이 부를 수 있습니다.
+- 함수 선언은 `반환타입 이름 { 매개변수 => 본문 }`입니다. 매개변수는 람다처럼 중괄호 안에 적고, 매개변수가 없으면 `=>`도 뺍니다.
+- 예전 문법 `auto Add, x, y { ... }`는 컴파일 오류이고, 오류 메시지가 새 문법을 알려 줍니다.
+- 함수는 파일 최상위나 네임스페이스에 선언하고, 선언 위치와 관계없이 부를 수 있습니다 (호이스팅).
 - `auto` 함수는 인자 타입마다 따로 검사합니다 (C#의 제네릭 메서드처럼). 본문이 그 타입으로 성립하지 않으면 그 호출이 컴파일 오류입니다. 재귀 함수는 타입을 적는 것이 좋습니다.
 - 타입을 모두 적은 함수는 부르지 않아도 검사합니다.
 - 인자 하나는 연산자를 포함한 식입니다: `F x - 1`은 `F(x - 1)`, 인자가 둘이면 `F x (y - 1)`. 음수 인자는 `F (-1)`처럼 괄호로 씁니다. 다른 호출의 결과를 인자로 넘기려면 `F (G 1) 2`처럼 괄호로 감쌉니다.
 - 호출 결과에 연산하려면 `(F x) + 1`처럼 괄호로 감쌉니다.
+
+### 함수 선언과 람다 대입
+
+```
+Console.WriteLine (Twice 21)             // 42: 함수 선언은 호이스팅됨
+auto Twice { x => return x * 2 }
+
+Console.WriteLine (sq 3)                 // 컴파일 오류: sq는 아직 대입되지 않음
+sq = { int x => x * x }
+```
+
+- `auto Twice { ... }`는 함수 선언이고, `auto Twice = { ... }`는 람다를 변수에 대입하는 문장입니다 (JavaScript의 `function`과 `const f = () => ...`의 차이와 같음).
+- 함수 선언은 호이스팅됩니다. 파일 어디에 있든 처음부터 부를 수 있습니다.
+- 람다 대입은 그 문장이 실행된 뒤부터 씁니다. 최상위에서 대입하기 전에 쓰면 컴파일 오류이고, 함수 선언으로 바꾸라고 알려 줍니다. 함수 안에서 아직 대입되지 않은 전역 변수를 부르면 실행 오류입니다.
+- 람다를 담은 변수는 다시 대입할 수 있지만, 함수 선언은 다시 대입할 수 없습니다.
 
 ### 멤버 호출
 
@@ -160,7 +179,7 @@ s = "  Hello  "
 Console.WriteLine s.Trim                   // String.Trim s
 Console.WriteLine s.Trim.ToUpper           // 이어 쓰기
 t = s.Replace "l" "L"                      // String.Replace s "l" "L"
-xs = [3, 1, 2]
+List<long> xs = [3, 1, 2]
 xs.Add 4                                   // List.Add xs 4
 xs.Sort
 n = xs.Count { x => x > 1 }                // 인자가 있으면 함수 List.Count
@@ -189,7 +208,7 @@ Console.WriteLine (s.Substring 1 2)        // 인자로 넘길 때는 괄호
 f = :Add
 Console.WriteLine (f 3 4)
 
-bool ByLength, string a, string b { return a.Length < b.Length }
+bool ByLength { string a, string b => return a.Length < b.Length }
 Array.Sort words :ByLength
 Array.Sort words { a, b => a.Length < b.Length }
 
@@ -210,7 +229,7 @@ greet
 ### constexpr과 const
 
 ```
-constexpr string Concat, string a, string b {
+constexpr string Concat { string a, string b =>
     return a + b
 }
 name = Concat "Park" "JinYoung"          // 컴파일할 때 "ParkJinYoung"
@@ -223,6 +242,31 @@ const string Full = Concat "Park" "JinYoung"
 - 반환 타입은 숫자, char, bool, string(과 그 `?`)만 됩니다.
 - `Jyuno.Add`, `Jyuno.Sub`는 constexpr 함수라서 `:Add`처럼 함수 값으로 넘길 수 있고, 상수 인자면 미리 계산됩니다.
 - 순수 라이브러리 함수(`Math.Abs 3` 등)와 상수끼리의 연산도 미리 계산합니다. 이건 요청하지 않은 최적화라서 오류가 나면 실행할 때로 미룹니다.
+
+### 연산자 오버로드
+
+```
+struct Vec2 { double x, double y =>
+    X = x
+    Y = y
+    Vec2 operator* { Vec2 a, double k => return Vec2 (a.X * k) (a.Y * k) }   // 타입 본문 안에도 됨
+}
+Vec2 operator+ { Vec2 a, Vec2 b => return Vec2 (a.X + b.X) (a.Y + b.Y) }
+Vec2 operator- { Vec2 a => return Vec2 (-a.X) (-a.Y) }                       // 단항
+bool operator== { Vec2 a, Vec2 b => return a.X == b.X && a.Y == b.Y }
+
+p = (Vec2 1 2) + (Vec2 3 4)              // Vec2 { X = 4, Y = 6 }
+q = p * 2                                // Vec2 { X = 8, Y = 12 }
+p += Vec2 1 1                            // 복합 대입도 됨
+same = p != q                            // !=가 없으면 !(==)
+```
+
+- `반환타입 operator기호 { 매개변수 => 본문 }`으로 선언합니다. 파일 최상위, 네임스페이스, 클래스와 구조체의 본문 어디에 써도 전역 연산자입니다.
+- 이항 연산자 `+ - * / % & | ^ << >> == != < > <= >=`는 매개변수 2개, 단항 연산자 `- + ~ !`는 1개입니다 (`-`와 `+`는 매개변수 수로 구분).
+- 매개변수에는 타입을 적어야 하고, 적어도 하나는 스크립트의 클래스, 구조체, 인터페이스여야 합니다 (`long + long`은 다시 정의할 수 없음). 같은 연산자와 매개변수 타입은 한 번만 선언합니다.
+- 고르는 규칙은 함수의 오버로드와 같습니다. 자식 클래스는 부모의 연산자를 씁니다. 맞는 것이 둘 이상이면 컴파일 오류입니다.
+- `==`를 선언하지 않은 클래스의 `==`는 같은 객체인지, 구조체는 필드 비교입니다. `x == null`은 연산자를 부르지 않습니다.
+- 연산자는 함수 값(`:+`)으로 쓸 수 없습니다. `&&`, `||`, `??`, 대입, `->`는 다시 정의할 수 없습니다.
 
 ## 7. 제어문
 
@@ -264,12 +308,12 @@ import "library.uno"                       // 그 줄에서 불러와 실행 (�
 
 namespace Game {
     namespace Items {
-        void Spawn, name { ... }
+        void Spawn { name => ... }
     }
     void Start {
         Items.Spawn "sword"                // 바깥 네임스페이스 기준의 이름
     }
-    void Log, msg {
+    void Log { msg =>
         ::Jyuno.Console.WriteLine msg      // ::는 전역부터 찾음
     }
 }
@@ -297,7 +341,8 @@ Game.Items.Spawn "shield"
 | `Jyuno.Char` | `IsDigit`, `IsLetter`, `IsWhiteSpace`, `ToUpper` 등 | 항상 |
 | `Jyuno.Convert` | `ToInt32`, `ToInt64`, `ToDouble`, `ToDecimal`, `ToBoolean`, `ToString`, `TryToInt32`, `TryToInt64`, `TryToDouble`, `TryToBoolean` | 항상 |
 | `Jyuno.List` | `New`, `Add`, `Insert`, `RemoveAt`, `Remove`, `Contains`, `IndexOf`, `Sort`, `Reverse`, `Copy`, `Concat`, `Except`, `ForEach`, `Any`, `All`, `Count`, `Where`, `Select`, `Aggregate`, `FindIndex`, `Find`, `First`, `Last`, `Sum`, `Max`, `Min`, `Average`, `ToArray`, `Slice`, `Take`, `Skip`, `Distinct`, `OrderBy`, `OrderByDescending`, `GroupBy`, `ToDictionary`, `ToHashSet`, `RemoveAll`, `Pop`, `Zip`, `BinarySearch`, `Shuffle` | 항상 |
-| `Jyuno.Array` | `Range`, `New`, `Sort`, `Reverse`, `IndexOf`, `ToList`, `Fill`, `Copy`, `Slice`, `Contains`, `BinarySearch` | 항상 |
+| `Jyuno.Array` | F#의 `Array` 모듈 전체 (`Create`, `Init`, `Map`, `Filter`, `Fold`, `Scan`, `Zip`, `SortBy`, `GroupBy`, `Windowed` 등, [배열](#배열)), `Range`, `New`, `Sort`, `Reverse`, `IndexOf`, `ToList`, `Copy`, `Slice`, `Contains`, `BinarySearch` | 항상 |
+| `Jyuno.Tuple` | `Create`, `Item1`, `Item2`, `Item3` | 항상 |
 | `Jyuno.Dictionary`, `HashSet`, `Queue`, `Stack`, `PriorityQueue` | [컬렉션](#컬렉션) | 항상 |
 | `Jyuno.BigInt` | `Pow`, `ModPow`, `Gcd`, `Sqrt`, `BitLength`, `Parse`, `TryParse`, `ToString` | 항상 |
 | `Jyuno.Json` | `Parse`, `Stringify`, `Deserialize` ([Json](#json)) | 항상 |
@@ -306,7 +351,7 @@ Game.Items.Spawn "shield"
 | `Jyuno.Random` | `New` (시드를 정한 난수) | 항상 |
 | `Jyuno.Console` | `Write`, `WriteLine`, `ReadLine` | `JyunoLibrary.Console` |
 | `Jyuno.Math` | `Abs`, `Max`, `Min`, `Sign`, `Clamp`, `Sqrt`, `Cbrt`, `Pow`, `Hypot`, 삼각함수, `Sinh`, `Cosh`, `Tanh`, `Log`, `Log2`, `Log10`, `Exp`, `Floor`, `Ceiling`, `Round`, `Truncate`, `IsNaN`, `IsInfinity`, `IsFinite`, `Lerp`, `Gcd`, `Lcm`, `PI`, `E`, `Tau` | `JyunoLibrary.Math` |
-| `Jyuno.Random` | `Next`, `NextDouble`, `Secure`, `Guid.New`, `xs.Shuffle` (실행마다 다른 것) | `JyunoLibrary.Random` |
+| `Jyuno.Random` | `Next`, `NextDouble`, `Secure`, `Guid.New`, `xs.Shuffle`, `arr.RandomChoice`, `RandomChoices`, `RandomSample`, `RandomShuffle`, `RandomShuffleInPlace` (실행마다 다른 것) | `JyunoLibrary.Random` |
 | `Jyuno` | `Wait` (밀리초), `DateTime.Now`, `Stopwatch` | `JyunoLibrary.Time` |
 | `Jyuno` | `Thread` | `JyunoLibrary.Thread` |
 | `Jyuno.Threading` | `Run`, `Pause`, `Resume`, `Stop`, `Join`, `State`, `IsAlive` | `JyunoLibrary.Thread` |
@@ -314,6 +359,64 @@ Game.Items.Spawn "shield"
 - 길이는 `s.Length`, `array.Length`, `list.Count`로 읽습니다.
 - `Wait 500`은 0.5초 동안 기다립니다. 실행이 취소되거나 바깥 `ttl`의 시간이 되면 끝까지 기다리지 않고 바로 깨어납니다. 음수는 오류입니다. 스레드의 `yield` 안에서는 중지 요청에도 바로 깹니다.
 - `Array.Sort`와 `List.Sort`는 안정 정렬이고, 문자열은 서수 비교입니다. 비교 함수 `{ a, b => a < b }`를 넘길 수 있습니다.
+
+### 배열
+
+```
+using Jyuno
+arr = int[10]                      // 길이 10, 모두 0
+n = 5
+buf = int[] n                      // 길이 n인 배열 (int[]를 n으로 부르는 모양)
+xs = [1, 2, 3, 4]                  // 컬렉션 식: long[]
+cs = char[26, 'b', 'c']            // 타입을 적은 컬렉션 식: 26은 char로 바뀜
+string[] names = ["b", "a"]
+List<long> list = [3, 1, 2]        // 받는 자리가 List면 리스트
+
+dp = long[xs.Length + 1]
+for i in Array.Range xs.Length {
+    dp[i + 1] = dp[i] + xs[i]      // 인덱스 읽기와 쓰기
+}
+Console.WriteLine dp               // [0, 1, 3, 6, 10]
+Console.WriteLine xs[^1]           // 4: 끝에서 첫째
+Console.WriteLine xs[1..^1]        // [2, 3]
+Console.WriteLine [0, ...xs, 5]    // [0, 1, 2, 3, 4, 5]
+
+sq = xs.Map { x => x * x }         // [1, 4, 9, 16]
+total = xs.Fold 0 { acc, x => acc + x }
+evens = xs.Filter { x => x % 2 == 0 }
+big = xs.TryFind { x => x > 10 }   // 없으면 null
+pairs = Array.Zip xs sq            // [(1, 1), (2, 4), (3, 9), (4, 16)]
+```
+
+**만들기**
+- `T[n]`은 길이 n인 배열이고 `T[] n`도 같습니다 (`int[]` 타입을 n으로 부르는 모양). 원소는 처음 값이라서 `string[n]`은 `""`, 구조체 배열은 필드가 모두 처음 값인 구조체로 채웁니다. 음수 길이는 실행 오류입니다.
+- `[a, b, c]`는 컬렉션 식입니다. 받는 자리의 타입이 정해 주고(C#의 target typing), `List<T>`, `HashSet<T>` 같은 컬렉션에 넣으면 그 컬렉션이 됩니다. 정해 주는 곳이 없으면 배열입니다.
+- `T[a, b, c]`는 원소 타입을 적은 컬렉션 식이고, 원소는 `T`로 암묵적으로 바뀝니다. 대괄호 안이 하나뿐이면(`int[3]`) 길이로 봅니다. 원소 하나짜리 배열은 `int[] x = [3]`처럼 씁니다.
+- 2차원은 배열의 배열입니다: `grid = int[][] 3`은 빈 배열 3개, `grid[0] = int[4]`.
+- 예전에는 타입을 적지 않은 `[1, 2]`가 리스트였습니다. 이제는 배열이므로 리스트 함수(`Add`, `Count` 등)를 쓰면 `List<long> xs = [1, 2]`처럼 타입을 적으라는 오류가 납니다.
+
+**인덱스, 슬라이스, 스프레드**
+- `xs[i]`로 읽고 `xs[i] = v`, `xs[i] += v`로 씁니다. 범위를 벗어나면 실행 오류입니다.
+- `^k`는 끝에서 k번째입니다 (`xs[^1]`은 마지막). 배열, 리스트, 문자열에 씁니다.
+- `xs[a..b]`는 a부터 b 앞까지의 새 배열(리스트면 리스트, 문자열이면 문자열)입니다. `xs[..2]`, `xs[2..]`, `xs[..]`, `xs[1..^1]`처럼 양쪽을 뺄 수 있습니다. 범위가 거꾸로이거나 벗어나면 실행 오류입니다. 슬라이스에는 대입할 수 없습니다.
+- `[1, ...xs, 2]`는 배열, 리스트, 문자열(문자들)을 펼쳐 넣습니다. 결과는 받는 자리의 타입(없으면 배열)입니다.
+- 구조체 배열의 원소 필드는 직접 바꿀 수 없습니다 (`ps[0].X = 1`은 오류). 꺼내서 바꾼 뒤 다시 넣습니다.
+
+**Array 모듈** (F#의 `Array` 모듈을 파스칼 표기로)
+- 배열이 첫 인자라서 멤버로 부를 수 있습니다: `Array.Map xs f`와 `xs.Map f`가 같습니다. F#과 인자 순서가 다릅니다 (F#은 `Array.map f xs`).
+- 만들기: `Create n v`, `Replicate n v`, `ZeroCreate n`, `Init n f`, `Empty`, `Singleton v`, `OfList list`, `Unfold state f`(f가 null을 돌려주면 끝). `ZeroCreate`와 `Array.New`는 .NET의 기본값으로 채우므로 문자열과 구조체 배열은 null이 듭니다. 이때는 `T[n]`이나 `Create`, `Init`을 씁니다.
+- 원소: `Length`, `IsEmpty`, `Get`, `Item`, `Set`, `Head`, `Last`, `ExactlyOne`, `TryItem`, `TryHead`, `TryLast`, `TryExactlyOne`.
+- 자르고 붙이기: `Tail`, `Append`, `Concat`, `Sub`, `Blit`, `Fill`, `Rev`, `Take`, `Skip`, `Truncate`, `TakeWhile`, `SkipWhile`, `SplitAt`, `ChunkBySize`, `SplitInto`, `Windowed`, `InsertAt`, `InsertManyAt`, `RemoveAt`, `RemoveManyAt`, `UpdateAt`.
+- 바꾸기와 돌기: `Map`, `Mapi`, `Map2`, `Mapi2`, `Map3`, `Collect`, `Indexed`, `Permute`, `MapFold`, `MapFoldBack`, `Iter`, `Iteri`, `Iter2`, `Iteri2`.
+- 고르기: `Filter`(=`Where`), `Choose`, `Partition`, `Distinct`, `DistinctBy`, `Except`.
+- 찾기: `Exists`, `Exists2`, `ForAll`, `ForAll2`, `Find`, `FindBack`, `FindIndex`, `FindIndexBack`, `TryFind`, `TryFindBack`, `TryFindIndex`, `TryFindIndexBack`, `Pick`, `TryPick`.
+- 모으기: `Fold`, `FoldBack`, `Fold2`, `FoldBack2`, `Reduce`, `ReduceBack`, `Scan`, `ScanBack`, `Sum`, `SumBy`, `Average`, `AverageBy`, `Max`, `Min`, `MaxBy`, `MinBy`, `CountBy`, `GroupBy`, `CompareWith`.
+- 묶기: `Zip`, `Zip3`, `Unzip`, `Unzip3`, `Pairwise`, `AllPairs`, `Transpose`.
+- 정렬: `SortBy`, `SortByDescending`, `SortDescending`, `SortWith`(새 배열), `SortInPlace`, `SortInPlaceBy`, `SortInPlaceWith`(그 배열을 바꿈). 모두 안정 정렬입니다. `Array.Sort`는 예전처럼 그 배열을 바꿉니다.
+- 난수: `RandomChoice`, `RandomChoices n`, `RandomSample n`, `RandomShuffle`, `RandomShuffleInPlace`는 `JyunoLibrary.Random`에 있습니다. 결과를 정하려면 `RandomChoiceWith rng`(`Random.New 시드`), `RandomChoiceBy f`(0 이상 1 미만을 돌려주는 함수)처럼 `With`, `By`를 붙인 것을 씁니다. 이들은 항상 있습니다.
+- F#의 option은 null 가능 타입입니다: `TryFind`는 `T?`, `Choose`와 `TryPick`, `Unfold`의 함수는 `U?`를 돌려줍니다 (`{ x => x > 1 ? x * 10 : null }`).
+- 튜플은 `Tuple<A, B>`(`(1, a)`로 출력)이고 `t.Item1`, `t.Item2`로 읽습니다. `Zip`, `Indexed`, `Partition`, `SplitAt`, `CountBy`, `GroupBy`(넣은 순서), `Pairwise`, `MapFold`가 튜플을 돌려줍니다.
+- 빈 배열의 `Head`, `Reduce`, `Max`, 찾지 못한 `Find`, 길이가 다른 `Map2`처럼 F#이 예외를 던지는 곳은 실행 오류입니다 (`빈 배열입니다.` 등).
 - 문자열 길이와 원소 개수에는 상한이 있습니다 (`Runtime.MaxStringLength`, `MaxCollectionCount`, 기본 2^26). 넘으면 스크립트가 잡을 수 없는 오류입니다.
 
 ### 컬렉션
@@ -522,12 +625,12 @@ Console.WriteLine c                  // Cat { Sound = meow, Lives = 9 }
 interface IShow { string Show }
 interface IPlayable {
     this IShow                            // 부모 인터페이스 (여러개는 'this IA IB')
-    void Play, int times                  // 메서드 선언: 반환 타입과 매개변수 타입을 모두 적음
+    void Play { int times }               // 메서드 선언: 반환 타입과 매개변수 타입을 모두 적음 (=> 본문 없음)
 }
 class Piano { name =>
     this IPlayable                        // 구현 (부모 인터페이스의 메서드도 모두)
     Name = name
-    void Play, int times { repeat times { Console.WriteLine Name } }
+    void Play { int times => repeat times { Console.WriteLine Name } }
     string Show { return "Piano " + Name }
 }
 IShow s = Piano "Y"
@@ -552,10 +655,10 @@ Console.WriteLine s.Show
 **그 밖**
 - null은 `T?`에만 넣습니다. `x?.Field`는 쓸 수 있고, `?.`로 메서드를 부를 수는 없습니다. null인 객체의 필드와 메서드를 쓰면 실행 오류 `null을 처리할수 없습니다.`입니다.
 - 클래스 객체로 `lock`할 수 있습니다 (구조체는 오류).
-- 모든 멤버는 public입니다. 연산자 오버로딩은 아직 없습니다.
+- 모든 멤버는 public입니다. 연산자는 [연산자 오버로드](#연산자-오버로드)로 선언합니다.
 - 메서드는 함수 값(`:M`)으로 쓸 수 없습니다. 람다 `{ x => obj.M x }`를 씁니다.
 - 호스트(.NET)에는 `Jyuno.Execution.ScriptObject`로 넘어갑니다 (`TypeName`, `FieldNames`, `o["Sound"]`). AOT(Native C#)도 같은 모양이고, C#의 클래스나 구조체로 바꾸지는 않습니다.
 
 ## 12. 아직 없는 것
 
-연산자 오버로딩, private 멤버, 파일 라이브러리, 정규식, 메모리 한도, 1.x 변환기(`jyuno migrate`)는 다음 단계에서 정합니다.
+private 멤버, 파일 라이브러리, 정규식, 메모리 한도, 1.x 변환기(`jyuno migrate`)는 다음 단계에서 정합니다.

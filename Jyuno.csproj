@@ -14,7 +14,7 @@
   <!-- NuGet 패키지 정보 (버전은 릴리즈 워크플로우에서 태그로 지정) -->
   <PropertyGroup>
     <PackageId>Jyuno</PackageId>
-    <Version>2.0.0-preview.4</Version>
+    <Version>2.0.0-preview.5</Version>
     <Authors>jyunrcaea</Authors>
     <Description>Jyuno, a small statically-inferred scripting language for adding safe plugin support to C# programs (interpreter and JIT, plus AOT to C# and Native JS).</Description>
     <PackageTags>jyuno;script;scripting;interpreter;plugin;language;aot;javascript</PackageTags>

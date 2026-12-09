@@ -965,7 +965,7 @@ sealed class Finalizer
             fv.Method = m;
             // 델리게이트 타입과 메서드의 모양이 같아야 함
             var ft = (FuncType)fv.Type;
-            var ps = m.GetParameters().Skip(fv.Overload.Hidden).Select(p => p.ParameterType).ToList();
+            var ps = m.GetParameters().Skip(o.Hidden).Select(p => p.ParameterType).ToList();
             bool same = ps.Count == ft.Params.Count && ps.Zip(ft.Params , (a , b) => a == b.Find().Clr).All(x => x)
                 && (Unifier.IsVoid(ft.Return) ? m.ReturnType == typeof(void) : m.ReturnType == ft.Return.Find().Clr);
             if (!same)

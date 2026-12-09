@@ -17,7 +17,7 @@ but type errors are reported before the script runs.
 ```
 using Jyuno
 
-auto Add2, x, y {
+auto Add2 { x, y =>
     return x + y
 }
 
@@ -31,6 +31,10 @@ Console.WriteLine total
 ```
 
 Calls are `F a b` (no parentheses or commas), a function value is `:F`, and a lambda is `{ x => x * 2 }`.
+A function is declared as `long Mul { int x, long y => ... }` and is hoisted; `auto f = { ... }` assigns a lambda and is not.
+Scripts can overload operators for their own types: `Vec2 operator+ { Vec2 a, Vec2 b => ... }`.
+Arrays are written `int[]`: `int[10]` or `int[] n` creates one, `[1, 2, 3]` is a collection expression (an array unless the target type is a list or set),
+`xs[1..^2]` slices, `[1, ...xs]` spreads, and the `Array` module has every F# `Array` function in PascalCase (`Array.Map`, `Array.Fold`, `xs.SortBy f`).
 Library functions can be called as members: `s.Trim`, `xs.Add 4`. Scripts can start threads with `Jyuno.Thread { }`
 (opt-in through `JyunoLibrary.Thread`), and `yield { }` / `lock { }` mark where a thread may be paused or stopped and what runs under a lock.
 Scripts can declare classes, structs and interfaces: the body is the constructor (`class Animal { sound => ... }`), `base = Animal "meow"` inherits,

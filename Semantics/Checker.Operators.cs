@@ -196,7 +196,9 @@ sealed partial class Checker
             {
                 var a = operands[i].Type.Find();
                 var p = f.DeclaredParams[i]!;
-                score = Unifier.SameType(a , p) ? score + 2 : a is not TypeVar && Unifier.Implicit(a , p) ? score + 1 : -1;
+                score = Unifier.SameType(a , p) ? score + 2
+                    : a is TypeVar tv ? (Unifier.KindAccepts(tv , p) ? score + 1 : -1)
+                    : Unifier.Implicit(a , p) ? score + 1 : -1;
             }
             if (score < 0)
                 continue;

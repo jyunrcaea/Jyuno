@@ -363,7 +363,9 @@ public sealed class Parser
                 case "operator":
                     throw error(pos , "연산자 오버로드에는 반환 타입이 필요합니다. (Vec2 operator+ { Vec2 a, Vec2 b => ... })");
             }
-            if (t.Text == "auto" || t.Text == "void" || isTypeKeyword(t.Text))
+            // 'int[n]', 'char[66, 'b']'은 배열을 만드는 식 ('int[] xs'는 선언)
+            bool arrayCreation = isTypeKeyword(t.Text) && peek(1).Kind == TokenKind.LBracket && !peek(1).SpaceBefore && peek(2).Kind != TokenKind.RBracket;
+            if (t.Text == "auto" || t.Text == "void" || isTypeKeyword(t.Text) && !arrayCreation)
                 return declaration(constexpr: false);
         }
         if (t.Kind == TokenKind.LBrace)
@@ -527,16 +529,17 @@ public sealed class Parser
     }
 
     // 'auto Add, x, y { }' (preview.4까지의 함수 선언): 새 모양을 알려주는 오류
-    ParseError oldFunctionSyntax(TypeSyntax? type , bool auto , string name , SourcePos pos)
+    ParseError oldFunctionSyntax(TypeSyntax? type , bool auto , string name , SourcePos pos , bool signature = false)
     {
         var ps = new List<string>();
         int i = 0;
-        while (peek(i).Kind is not (TokenKind.LBrace or TokenKind.NewLine or TokenKind.End))
+        bool stop(TokenKind k) => k is TokenKind.LBrace or TokenKind.NewLine or TokenKind.End || signature && k is TokenKind.RBrace;
+        while (!stop(peek(i).Kind))
         {
             if (peek(i).Kind != TokenKind.Comma)
             {
                 var part = new System.Text.StringBuilder();
-                while (peek(i).Kind is not (TokenKind.Comma or TokenKind.LBrace or TokenKind.NewLine or TokenKind.End))
+                while (peek(i).Kind != TokenKind.Comma && !stop(peek(i).Kind))
                 {
                     if (part.Length > 0 && peek(i).SpaceBefore)
                         part.Append(' ');
@@ -549,6 +552,8 @@ public sealed class Parser
             i++;
         }
         string head = auto ? "auto" : type?.ToString() ?? "auto";
+        if (signature)
+            return error(pos , $"함수의 매개변수는 중괄호 안에 씁니다: '{head} {name} {{ {string.Join(", " , ps)} }}' (2.0-preview.5부터)");
         return error(pos , $"함수의 매개변수는 중괄호 안에 씁니다: '{head} {name} {{ {string.Join(", " , ps)} => ... }}' (2.0-preview.5부터)");
     }
 
@@ -663,7 +668,7 @@ public sealed class Parser
         string name = identifier("메서드 이름");
         var ps = new List<Param>();
         if (at(TokenKind.Comma))
-            throw oldFunctionSyntax(ret , false , name , pos);
+            throw oldFunctionSyntax(ret , false , name , pos , signature: true);
         // 'void Play { int times }': 매개변수만 중괄호 안에 (본문 없음)
         if (accept(TokenKind.LBrace))
         {

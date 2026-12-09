@@ -452,6 +452,18 @@ sealed partial class Checker
                     error(c , pos , $"{what}: '{sv.Show()}' 값을 '{t.Show()}'에 넣을수 없습니다.");
                 return new BConvert { Operand = value , Type = t , Pos = pos };
             }
+            if (t is NullableType nn && sv.Nullable && sv.Kind != VarKind.Any && nn.Inner.Find() is TypeVar)
+            {
+                // null과 상수가 섞인 값 (c ? 1 : null)을 아직 모르는 T?에: T는 그 상수의 종류
+                var kind = sv.Kind;
+                sv.Nullable = false;
+                sv.Kind = VarKind.Any;
+                var inner = new TypeVar(kind);
+                if (Unifier.Unify(inner , nn.Inner) && Unifier.Unify(sv , new NullableType(inner)))
+                    return value;
+                sv.Nullable = true;
+                sv.Kind = kind;
+            }
             if (!Unifier.Unify(sv , t))
             {
                 if (sv.Nullable && !Unifier.AcceptsNull(t))
