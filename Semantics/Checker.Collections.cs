@@ -215,6 +215,13 @@ sealed partial class Checker
         if (typeTarget(ix.Target , c) is JType elementType)
             return bindArrayCreation(elementType , ix.Items , c , ix.Pos);
         var target = bindExpr(ix.Target , c);
+        if (target is not BError)
+        {
+            settle(target.Type);
+            // 클래스와 구조체의 인덱서: get 메서드
+            if (Unifier.UserOf(target.Type) is TypeSymbol ut)
+                return bindUserIndex(target , ut , ix , c);
+        }
         if (!singleIndex(ix , c))
             return bad(ix);
         var item = ix.Index;

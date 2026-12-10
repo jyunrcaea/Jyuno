@@ -24,6 +24,8 @@ Jyuno 스크립트는 프로그램이 넣어준 함수만 쓸수 있으므로, �
 - 멤버 호출 `s.Trim`, `xs.Add 4`와 스레드 `Jyuno.Thread { }`, `yield { }`, `lock { }` (프리뷰)
 - AOT(Native C#)와 Native JS: 스크립트를 C# 코드나 JavaScript 파일 하나로 바꿈 (프리뷰)
 - 클래스, 구조체, 인터페이스: 상속 `base = Animal "meow"`, 가상 함수, 형변환 `a -> Cat`, `this` (프리뷰)
+- `private` 멤버, 프로퍼티 `int Day, get { day }, private set { x => day = x }`, 인덱서 `bool this[], get { i => ... }`, 식 하나인 본문의 `return` 생략 `auto Twice { x => x * 2 }` (preview.5)
+- C 계열처럼 넓은 암묵적 형변환: 숫자와 `char`끼리는 좁아지는 쪽도(`int i = someLong`), 숫자와 `bool` 사이도(`bool on = 2`, `if count { }`, `true + 1`) 자동으로 바뀝니다 (preview.5)
 - 표준 API: Dictionary 리터럴 `["a": 1]`과 HashSet, Queue, Stack, PriorityQueue, 크기 제한 없는 정수 `bigint`(`10n`), Json(`Parse`, `Stringify`, 타입으로 읽는 `Deserialize`), `DateTime`/`TimeSpan`/`Stopwatch`, `String.Format`과 `StringBuilder`, 시드를 정한 `Random.New 42`, Base64, SHA-256 (프리뷰)
 
 언어 문법은 [Language/README.md](Language/README.md)를 보세요.

@@ -47,6 +47,9 @@ sealed partial class Checker
                 if (!topLevel)
                     error(c , stmt.Pos , "클래스, 구조체, 인터페이스는 파일 최상위나 네임스페이스에만 선언할수 있습니다.");
                 return null;
+            case PropertyDecl:
+                error(c , stmt.Pos , "프로퍼티와 인덱서는 클래스와 구조체 본문에만 선언할수 있습니다.");
+                return null;
             case BaseStmt b:
                 if (c.InCtor && c.Scope == c.BodyScope)
                     return c.Owner!.BaseDecl == b ? bindBaseCall(b , c) : null; // 다른 base = 는 타입을 정할 때 오류
@@ -599,8 +602,16 @@ sealed partial class Checker
                     target = new BProperty { Symbol = p , Type = p.Type , Pos = n.Pos };
                     break;
                 case FieldSymbol fs:
+                    // 'private x = 1'인데 x가 부모의 필드면 필드를 모을 때 이미 오류
+                    if (a.Private && fs.Owner != c.Owner || !checkAccess(fs , c , n.Pos))
+                        return null;
                     target = field(thisRead(c , n.Pos)! , fs , false , n.Pos);
                     break;
+                case ScriptPropertySymbol prop:
+                {
+                    var self = thisRead(c , n.Pos);
+                    return self is null ? null : assignProperty(a , self , prop , Array.Empty<Expr>() , c , n.Pos);
+                }
                 case null:
                     error(c , n.Pos , $"'{n.Name}'이(가) 없습니다.");
                     return null;
@@ -626,19 +637,24 @@ sealed partial class Checker
             BExpr? obj = sym is null && !m.NullConditional ? (m.Target is BaseExpr ? thisRead(c , m.Pos) : bindExpr(m.Target , c)) : null;
             if (obj is not null && Unifier.UserOf(obj.Type) is TypeSymbol ut)
             {
-                // 필드에 대입
+                // 필드나 프로퍼티에 대입
                 ensureResolved(ut);
-                var fields = m.Target is BaseExpr ? c.Owner?.Base?.FieldMap : ut.FieldMap;
+                var owner = m.Target is BaseExpr ? c.Owner?.Base : ut;
+                var fields = owner?.FieldMap;
                 if (obj.Type.Find() is NullableType)
                 {
                     error(c , m.Pos , $"null일수 있는 값('{obj.Type.Find().Show()}')의 필드에는 대입할수 없습니다. null을 먼저 확인하세요.");
                     return null;
                 }
+                if (owner is not null && owner.Properties.TryGetValue(m.Name , out var prop))
+                    return assignProperty(a , obj , prop , Array.Empty<Expr>() , c , m.Pos , direct: m.Target is BaseExpr);
                 if (fields is null || !fields.TryGetValue(m.Name , out var fs))
                 {
                     error(c , m.Pos , ut.Methods.ContainsKey(m.Name) ? $"메서드 '{m.Name}'에는 대입할수 없습니다." : $"'{ut.FullName}'에는 필드 '{m.Name}'이(가) 없습니다.");
                     return null;
                 }
+                if (!checkAccess(fs , c , m.Pos))
+                    return null;
                 var bf = (BField)field(obj , fs , false , m.Pos);
                 if (!checkFieldTarget(bf , c , a.Pos))
                     return null;
@@ -668,6 +684,21 @@ sealed partial class Checker
         else if (a.Target is IndexExpr ix)
         {
             var obj = bindExpr(ix.Target , c);
+            if (obj is not BError)
+            {
+                settle(obj.Type);
+                // 클래스와 구조체의 인덱서: set 메서드
+                if (Unifier.UserOf(obj.Type) is TypeSymbol ut)
+                {
+                    ensureResolved(ut);
+                    if (!userIndexItems(obj , ut , ix , c))
+                    {
+                        bindExpr(a.Value , c);
+                        return null;
+                    }
+                    return assignProperty(a , obj , ut.Indexer! , ix.Items , c , ix.Pos);
+                }
+            }
             if (!singleIndex(ix , c) || obj is BError)
                 return null;
             settle(obj.Type);

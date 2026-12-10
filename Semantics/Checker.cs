@@ -48,6 +48,8 @@ sealed partial class Checker
         public TypeSymbol? Owner;
         /// <summary>생성자 (클래스 본문)를 검사 중</summary>
         public bool InCtor;
+        /// <summary>private 멤버를 쓸수 있는 타입 (그 타입의 메서드, 생성자, 프로퍼티, 본문의 연산자 오버로드 안)</summary>
+        public TypeSymbol? Access;
 
         public Ctx Copy() => (Ctx)MemberwiseClone();
     }
@@ -123,11 +125,14 @@ sealed partial class Checker
                     declareFunction(unit , f , ns , topLevel);
                     break;
                 case TypeDecl td:
-                    // 타입은 declareTypes에서 등록함. 타입 안의 연산자 오버로드는 여기서 (메서드가 아님)
+                {
+                    // 타입은 declareTypes에서 등록함. 타입 안의 연산자 오버로드는 여기서 (메서드가 아님, 그 타입의 private 멤버를 씀)
+                    var owner = (topLevel ? unit.Root : ns.Members).TryGetValue(td.Name , out var ts) && ts is TypeSymbol { Decl: var dd } t && dd == td ? t : null;
                     foreach (var inner in td.Body.Statements)
                         if (inner is FuncDecl { Operator: not null } op)
-                            declareOperator(unit , op , ns);
+                            declareOperator(unit , op , ns , owner);
                     break;
+                }
                 case NamespaceDecl n:
                 {
                     var inner = ns;
@@ -310,7 +315,7 @@ sealed partial class Checker
     /// <c>Vec2 operator+{ Vec2 a, Vec2 b => ... }</c>: 이름으로는 부를수 없고, 피연산자의 타입이 맞는 연산에 쓰임.
     /// 매개변수 하나는 단항 연산자 (-, +, ~, !)
     /// </summary>
-    void declareOperator(UnitInfo unit , FuncDecl f , NamespaceSymbol ns)
+    void declareOperator(UnitInfo unit , FuncDecl f , NamespaceSymbol ns , TypeSymbol? access = null)
     {
         string op = f.Operator!;
         int n = f.Params.Count;
@@ -332,7 +337,7 @@ sealed partial class Checker
             error(unit , f.Params[1].Pos , $"매개변수 '{f.Params[1].Name}'이(가) 두번 있습니다.");
             return;
         }
-        var sym = new FunctionSymbol { Name = "operator" + op , Decl = f , Namespace = ns , Unit = unit };
+        var sym = new FunctionSymbol { Name = "operator" + op , Decl = f , Namespace = ns , Unit = unit , AccessType = access };
         bool known = f.Params.All(p => tryResolveType(p.Type! , unit , ns) is not null)
             && (f.ReturnType is null || tryResolveType(f.ReturnType , unit , ns) is not null);
         if (known)
@@ -630,6 +635,7 @@ sealed partial class Checker
         inst.Body = body;
         var scope = new Scope(null , body);
         var c = new Ctx { Body = body , Scope = scope , BodyScope = scope , Namespace = f.Namespace , Unit = f.Unit , Constexpr = f.Constexpr };
+        c.Access = f.Owner ?? f.AccessType;
         int first = 0;
         if (f.Owner is TypeSymbol owner)
         {
@@ -651,9 +657,16 @@ sealed partial class Checker
             inst.Params.Add(v);
         }
         var block = new BBlock { Line = f.Decl.Pos.Line };
-        bindStatements(f.Decl.Body.Statements , block , c , topLevel: false);
+        string what = f.IsCtor ? $"'{f.Name}'의 생성자" : f.Property is not null ? f.Title : f.Owner is not null ? $"메서드 '{f.FullName}'" : $"함수 '{f.Name}'";
+        // 본문이 식 하나면 그 값을 반환 ('{ x => x * 2 }', 'get { => day }'). void 함수와 생성자는 그냥 문장
+        if (!f.IsCtor && !(f.DeclaredReturn is JType dr && Unifier.IsVoid(dr)) && expressionBody(f.Decl.Body) is ExprStmt es)
+            bindExpressionBody(es , block , c , what);
+        else
+        {
+            bindStatements(f.Decl.Body.Statements , block , c , topLevel: false);
+            finishReturns(c , f.Decl.Body , f.DeclaredReturn is null , f.Decl.Pos , what);
+        }
         inst.Block = block;
-        finishReturns(c , f.Decl.Body , f.DeclaredReturn is null , f.Decl.Pos , f.IsCtor ? $"'{f.Name}'의 생성자" : f.Owner is not null ? $"메서드 '{f.FullName}'" : $"함수 '{f.Name}'");
         if (f.Constexpr)
         {
             var ret = inst.ReturnType.Find();
@@ -665,6 +678,34 @@ sealed partial class Checker
         inst.Checking = false;
         inst.Checked = true;
         program.PendingInstances.Add(inst);
+    }
+
+    /// <summary>본문이 식 문장 하나뿐이면 그 문장 (그 값을 return 없이 반환)</summary>
+    static ExprStmt? expressionBody(BlockStmt body) => body.Statements is [ExprStmt es] ? es : null;
+
+    /// <summary>
+    /// 식 하나인 본문: 값이 있으면 반환하고, 값이 없는 호출(void)이면 그냥 문장 (반환 타입이 auto면 void가 됨).
+    /// 람다, 함수, 메서드, 연산자 오버로드, 프로퍼티의 get/set에 모두 씀
+    /// </summary>
+    void bindExpressionBody(ExprStmt es , BBlock block , Ctx c , string what)
+    {
+        var ret = c.Body.Return;
+        var known = ret.Find();
+        var x = bindExpr(es.Expr , c , expected: known is TypeVar || Unifier.IsVoid(known) ? null : known);
+        BStmt stmt;
+        if (Unifier.IsVoid(x.Type) || Unifier.IsVoid(known))
+        {
+            if (!Unifier.IsVoid(known) && !Unifier.Unify(ret , PrimType.Void))
+                error(c , es.Pos , $"{(what == "람다" ? "람다가" : what + "이(가)")} 값을 반환해야 합니다. (반환 타입 {known.Show()})");
+            stmt = new BExprStmt { Expr = x };
+        }
+        else
+        {
+            c.HasValueReturn = true;
+            stmt = new BReturn { Value = coerce(x , ret , c , es.Pos , $"{what}의 반환값") };
+        }
+        stmt.Line = es.Pos.Line;
+        block.Statements.Add(stmt);
     }
 
     internal static bool Immutable(JType t) => t.Find() switch {
@@ -765,7 +806,7 @@ sealed partial class Checker
                     return v;
                 }
             }
-            // 메서드와 생성자 안: 자기 타입의 필드와 메서드 (부모 것 포함)
+            // 메서드와 생성자 안: 자기 타입의 필드, 메서드, 프로퍼티 (부모 것 포함)
             if (c.Owner is TypeSymbol owner)
             {
                 ensureResolved(owner);
@@ -773,6 +814,8 @@ sealed partial class Checker
                     return field;
                 if (owner.Methods.TryGetValue(name , out var method))
                     return method;
+                if (owner.Properties.TryGetValue(name , out var property))
+                    return property;
             }
             for (var ns = c.Namespace ; ns is not null && ns != program.Root ; ns = ns.Parent)
                 if (ns.Members.TryGetValue(name , out var m))

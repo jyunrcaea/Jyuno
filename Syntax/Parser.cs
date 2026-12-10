@@ -32,6 +32,11 @@ public sealed class Parser
 
     sealed class ParseError : Exception { }
 
+    /// <summary>지금 읽는 문장이 클래스나 구조체 본문의 맨 바깥 문장 (private, 프로퍼티, 인덱서를 쓸수 있는 자리)</summary>
+    bool typeBodyTop;
+    /// <summary>다음 <see cref="statements"/>가 클래스나 구조체의 본문</summary>
+    bool enterTypeBody;
+
     /// <summary>tryType가 '>>'를 '>' 두개로 나눈 자리와 원래 토큰 (선행 탐색이 실패해서 되돌아갈 때 다시 합침)</summary>
     readonly List<(int at, Token original)> splits = new();
 
@@ -210,8 +215,25 @@ public sealed class Parser
     List<Stmt> statements(bool top)
     {
         var list = new List<Stmt>();
+        bool typeBody = enterTypeBody;
+        enterTypeBody = false;
+        bool saved = typeBodyTop;
+        try
+        {
+            statementsCore(list , top , typeBody);
+        }
+        finally
+        {
+            typeBodyTop = saved;
+        }
+        return list;
+    }
+
+    void statementsCore(List<Stmt> list , bool top , bool typeBody)
+    {
         while (true)
         {
+            typeBodyTop = typeBody;
             skipNewLines();
             if (at(TokenKind.End))
                 break;
@@ -234,7 +256,6 @@ public sealed class Parser
                 synchronize();
             }
         }
-        return list;
     }
 
     BlockStmt block()
@@ -362,6 +383,8 @@ public sealed class Parser
                     return implementsStatement();
                 case "operator":
                     throw error(pos , "연산자 오버로드에는 반환 타입이 필요합니다. (Vec2 operator+ { Vec2 a, Vec2 b => ... })");
+                case "private":
+                    return privateMember();
             }
             // 'int[n]', 'char[66, 'b']'은 배열을 만드는 식 ('int[] xs'는 선언)
             bool arrayCreation = isTypeKeyword(t.Text) && peek(1).Kind == TokenKind.LBracket && !peek(1).SpaceBefore && peek(2).Kind != TokenKind.RBracket;
@@ -400,6 +423,40 @@ public sealed class Parser
         return new AssignStmt { Target = target , Op = op , Value = value , Pos = pos };
     }
 
+    // 'private 필드 = 값', 'private int x', 'private void M { }', 'private int P, get { ... }' (클래스와 구조체 본문의 맨 바깥에만)
+    Stmt privateMember()
+    {
+        var pos = next().Pos;
+        if (!typeBodyTop)
+            throw error(pos , "private은 클래스와 구조체 본문에서 필드, 메서드, 프로퍼티 앞에만 씁니다.");
+        if (atKeyword("private"))
+            throw error(peek().Pos , "private이 두번 있습니다.");
+        if (atTerminator())
+            throw error(pos , "private 뒤에 필드, 메서드, 프로퍼티가 필요합니다.");
+        var inner = statement();
+        switch (inner)
+        {
+            case VarDeclStmt { Const: false } d:
+                d.Private = true;
+                return d;
+            case AssignStmt { Target: NameExpr { Global: false } , Op: null } a:
+                a.Private = true;
+                return a;
+            case FuncDecl { Operator: null } f:
+                f.Private = true;
+                return f;
+            case FuncDecl:
+                throw error(pos , "연산자 오버로드에는 private을 쓸수 없습니다. (연산자는 어디서나 쓰는 전역 함수입니다)");
+            case PropertyDecl p:
+                p.Private = true;
+                return p;
+            case VarDeclStmt { Const: true }:
+                throw error(pos , "const에는 private을 쓸수 없습니다.");
+            default:
+                throw error(pos , "private은 필드, 메서드, 프로퍼티 앞에만 씁니다.");
+        }
+    }
+
     /// <summary>점 없는 이름이 여기서 보이는 타입 이름인지 (최상위나 라이브러리의 타입, 지금 네임스페이스나 using한 네임스페이스의 타입)</summary>
     bool knownTypeName(string name)
     {
@@ -433,6 +490,9 @@ public sealed class Parser
             // 'Vec2 operator+ { ... }': 연산자 오버로드
             if (peek(i + 1).IsKeyword("operator"))
                 return true;
+            // 'Vec2 this[], get { ... }': 인덱서
+            if (atIndexerName(i + 1))
+                return true;
             if (peek(i + 1).Kind == TokenKind.Identifier)
             {
                 var after = peek(i + 2).Kind;
@@ -458,7 +518,7 @@ public sealed class Parser
         {
             if (!tryType(out _))
                 return false;
-            if (atKeyword("operator"))
+            if (atKeyword("operator") || atIndexerName(0))
                 return true;
             if (!at(TokenKind.Identifier))
                 return false;
@@ -503,7 +563,18 @@ public sealed class Parser
         var nameTok = peek();
         if (atKeyword("operator"))
             return operatorDeclaration(type , constexpr , pos);
+        if (atIndexerName(0))
+        {
+            next();
+            next();
+            next();
+            if (!at(TokenKind.Comma) || !atAccessor(1))
+                throw error(nameTok.Pos , "인덱서는 'bool this[], get { i => ... }, set { i, v => ... }'처럼 선언합니다.");
+            return propertyDeclaration(type , auto , constexpr , "this[]" , indexer: true , pos);
+        }
         string name = declaredName(constexpr ? "함수 이름" : "이름");
+        if (at(TokenKind.Comma) && atAccessor(1))
+            return propertyDeclaration(type , auto , constexpr , name , indexer: false , pos);
         if (at(TokenKind.Comma))
             throw oldFunctionSyntax(type , auto , name , pos);
         if (at(TokenKind.LBrace))
@@ -526,6 +597,65 @@ public sealed class Parser
         if (!atTerminator())
             throw error(peek().Pos , $"선언 뒤에 {peek()}이(가) 있습니다. 값은 '='로 넣습니다.");
         return new VarDeclStmt { Type = type , Name = name , Pos = pos };
+    }
+
+    /// <summary><c>this[]</c> (인덱서의 이름)</summary>
+    bool atIndexerName(int offset) => peek(offset).IsKeyword("this") && peek(offset + 1).Kind == TokenKind.LBracket
+        && !peek(offset + 1).SpaceBefore && peek(offset + 2).Kind == TokenKind.RBracket;
+
+    /// <summary>프로퍼티의 접근자 <c>get {</c>, <c>set {</c>, <c>private get {</c>가 시작되는지</summary>
+    bool atAccessor(int offset)
+    {
+        if (peek(offset).IsKeyword("private"))
+            offset++;
+        return peek(offset) is { Kind: TokenKind.Identifier , Text: "get" or "set" } && peek(offset + 1).Kind == TokenKind.LBrace;
+    }
+
+    // 'int Day, get { return day }, private set { x => day = x }', 'bool this[], get { i => ... }, set { i, v => ... }'
+    Stmt propertyDeclaration(TypeSyntax? type , bool auto , bool constexpr , string name , bool indexer , SourcePos pos)
+    {
+        string what = indexer ? "인덱서" : "프로퍼티";
+        if (!typeBodyTop)
+            throw error(pos , $"{what}는 클래스와 구조체 본문에만 선언할수 있습니다.");
+        if (constexpr)
+            throw error(pos , $"{what}에는 constexpr을 쓸수 없습니다.");
+        if (auto || type is null)
+            throw error(pos , $"{what}에는 타입을 적어야 합니다. (int {(indexer ? "this[]" : name)}, get {{ ... }})");
+        if (type.Name == "void")
+            throw error(pos , $"{what}의 타입은 void일수 없습니다.");
+        AccessorDecl? getter = null, setter = null;
+        while (accept(TokenKind.Comma))
+        {
+            var apos = peek().Pos;
+            bool priv = false;
+            if (atKeyword("private"))
+            {
+                next();
+                priv = true;
+            }
+            if (peek() is { Kind: TokenKind.Identifier } unknown && peek(1) is { Kind: TokenKind.Identifier , Text: "get" or "set" })
+                throw error(unknown.Pos , $"'{unknown.Text}'은(는) 접근제한자가 아닙니다. (get과 set 앞에는 private만 씁니다)");
+            if (peek() is not { Kind: TokenKind.Identifier , Text: "get" or "set" })
+                throw error(peek().Pos , $"{what}에는 'get {{ ... }}'과 'set {{ 값 => ... }}'을 쉼표로 이어서 씁니다.");
+            string which = next().Text;
+            if (!at(TokenKind.LBrace))
+                throw error(peek().Pos , $"{which} 뒤에는 본문 '{{ ... }}'이 필요합니다.");
+            var fn = (LambdaExpr)lambda();
+            var accessor = new AccessorDecl { Private = priv , Params = fn.Params , Body = fn.Body , Pos = apos };
+            if (which == "get")
+            {
+                if (getter is not null)
+                    throw error(apos , $"{what}에 get이 두번 있습니다.");
+                getter = accessor;
+            }
+            else
+            {
+                if (setter is not null)
+                    throw error(apos , $"{what}에 set이 두번 있습니다.");
+                setter = accessor;
+            }
+        }
+        return new PropertyDecl { Type = type , Name = name , Indexer = indexer , Getter = getter , Setter = setter , Pos = pos };
     }
 
     // 'auto Add, x, y { }' (preview.4까지의 함수 선언): 새 모양을 알려주는 오류
@@ -621,7 +751,16 @@ public sealed class Parser
         if (kind == TypeDeclKind.Interface)
             return interfaceBody(name , pos);
         // 본문은 람다처럼 '{ 매개변수 =>'로 시작할수 있음 (본문이 곧 생성자)
-        var body = (LambdaExpr)lambda();
+        LambdaExpr body;
+        enterTypeBody = true;
+        try
+        {
+            body = (LambdaExpr)lambda();
+        }
+        finally
+        {
+            enterTypeBody = false;
+        }
         return new TypeDecl { Kind = kind , Name = name , Params = body.Params , Body = body.Body , Pos = pos };
     }
 
@@ -639,6 +778,8 @@ public sealed class Parser
             {
                 if (atKeyword("this") && peek(1).Kind == TokenKind.Identifier)
                     bases.Add(implementsStatement());
+                else if (atKeyword("private"))
+                    throw error(peek().Pos , "인터페이스의 메서드에는 private을 쓸수 없습니다.");
                 else
                     sigs.Add(methodSignature());
                 if (!atTerminator())
@@ -665,8 +806,12 @@ public sealed class Parser
             throw error(pos , "인터페이스의 메서드에는 반환 타입을 적어야 합니다. (auto는 쓸수 없음)");
         if (!tryType(out var ret))
             throw error(pos , "인터페이스 안에는 메서드 선언(반환 타입 이름, 매개변수)과 'this 부모 인터페이스'만 쓸수 있습니다.");
+        if (atIndexerName(0))
+            throw error(pos , "인터페이스에는 인덱서를 선언할수 없습니다.");
         string name = identifier("메서드 이름");
         var ps = new List<Param>();
+        if (at(TokenKind.Comma) && (peek(1).IsKeyword("private") || peek(1) is { Kind: TokenKind.Identifier , Text: "get" or "set" }))
+            throw error(pos , "인터페이스에는 프로퍼티를 선언할수 없습니다. 메서드로 선언하세요.");
         if (at(TokenKind.Comma))
             throw oldFunctionSyntax(ret , false , name , pos , signature: true);
         // 'void Play { int times }': 매개변수만 중괄호 안에 (본문 없음)

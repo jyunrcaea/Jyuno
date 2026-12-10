@@ -39,6 +39,9 @@ Library functions can be called as members: `s.Trim`, `xs.Add 4`. Scripts can st
 (opt-in through `JyunoLibrary.Thread`), and `yield { }` / `lock { }` mark where a thread may be paused or stopped and what runs under a lock.
 Scripts can declare classes, structs and interfaces: the body is the constructor (`class Animal { sound => ... }`), `base = Animal "meow"` inherits,
 class methods are virtual, structs are copied like C# structs, and `a -> Cat` casts (null on failure).
+Members are public unless marked `private`; properties are `int Day, get { day }, private set { x => day = x }` and an indexer is `bool this[], get { i => ... }, set { i, v => ... }`.
+A body that is a single expression returns it without `return`: `auto Twice { x => x * 2 }`.
+Numbers, `char` and `bool` convert implicitly like the C family: `int i = someLong` truncates, `bool on = 2` is true, `if count { }` tests `count != 0`, and `true + 1` is 2.
 The standard library has dictionaries (`["a": 1]`), sets, queues, stacks and priority queues, an unbounded `bigint` (`10n`),
 Json (`Json.Parse`, `Json.Stringify`, and `Json.Deserialize` that reads into the declared type), `DateTime`/`TimeSpan`/`Stopwatch`,
 `String.Format`, `StringBuilder`, a seeded `Random.New 42` that gives the same sequence in every mode, Base64 and SHA-256.

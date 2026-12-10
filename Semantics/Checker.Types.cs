@@ -155,7 +155,7 @@ sealed partial class Checker
 
         // 부모 (base = 는 본문의 첫 문장)
         var statements = d.Body.Statements;
-        var code = statements.Where(s => s is not (FuncDecl or ImplementsStmt)).ToList();
+        var code = statements.Where(s => s is not (FuncDecl or ImplementsStmt or PropertyDecl)).ToList();
         for (int i = 0 ; i < code.Count ; i++)
         {
             if (code[i] is not BaseStmt b)
@@ -202,6 +202,9 @@ sealed partial class Checker
             }
             foreach (var (name, m) in bt.Methods)
                 t.Methods[name] = m;
+            foreach (var (name, p) in bt.Properties)
+                t.Properties[name] = p;
+            t.Indexer = bt.Indexer;
             t.Slots.AddRange(bt.Slots);
             t.AllInterfaces.UnionWith(bt.AllInterfaces);
         }
@@ -218,6 +221,10 @@ sealed partial class Checker
             foreach (var name in im.Names)
                 addInterface(t , name , im.Pos);
         }
+        // 프로퍼티와 인덱서 (필드보다 먼저: 생성자의 'Day = 1'은 필드를 만들지 않고 프로퍼티에 대입)
+        foreach (var s in statements)
+            if (s is PropertyDecl p)
+                declareProperty(t , p);
         // 필드 (생성자 본문에서 만든 변수)
         var ctorParams = new HashSet<string>(d.Params.Select(p => p.Name));
         collectFields(t , statements , ctorParams);
@@ -228,7 +235,7 @@ sealed partial class Checker
         // 생성자
         var ctorDecl = new FuncDecl {
             Name = t.Name , Params = d.Params , Pos = d.Pos ,
-            Body = new BlockStmt { Statements = statements.Where(s => s is not (FuncDecl or ImplementsStmt)).ToList() , Pos = d.Body.Pos , End = d.Body.End }
+            Body = new BlockStmt { Statements = statements.Where(s => s is not (FuncDecl or ImplementsStmt or PropertyDecl)).ToList() , Pos = d.Body.Pos , End = d.Body.End }
         };
         var seen = new HashSet<string>();
         foreach (var p in d.Params)
@@ -281,22 +288,17 @@ sealed partial class Checker
             switch (stmt)
             {
                 case VarDeclStmt { Const: false } d:
-                    if (t.FieldMap.TryGetValue(d.Name , out var existing))
-                    {
-                        error(t.Unit , d.Pos , existing.Owner == t
-                            ? $"필드 '{d.Name}'이(가) 이미 있습니다."
-                            : $"'{d.Name}'은(는) 부모 '{existing.Owner.FullName}'에 이미 있는 필드입니다.");
+                    if (!newFieldName(t , d.Name , d.Pos , ctorParams))
                         break;
-                    }
-                    if (ctorParams.Contains(d.Name))
-                    {
-                        error(t.Unit , d.Pos , $"'{d.Name}'은(는) 생성자의 매개변수라서 필드 이름으로 쓸수 없습니다.");
-                        break;
-                    }
-                    addField(t , d.Name , d.Type is null ? new TypeVar() : resolveType(d.Type , t.Unit , t.Namespace) , d.Pos , d);
+                    addField(t , d.Name , d.Type is null ? new TypeVar() : resolveType(d.Type , t.Unit , t.Namespace) , d.Pos , d).Private = d.Private;
+                    break;
+                case AssignStmt { Target: NameExpr { Global: false } n , Op: null , Private: true }:
+                    // 'private data = 값': 여기서 처음 만드는 필드여야 함
+                    if (newFieldName(t , n.Name , n.Pos , ctorParams))
+                        addField(t , n.Name , new TypeVar() , n.Pos , null).Private = true;
                     break;
                 case AssignStmt { Target: NameExpr { Global: false } n , Op: null }:
-                    if (!t.FieldMap.ContainsKey(n.Name) && !ctorParams.Contains(n.Name) && hidden?.Contains(n.Name) != true)
+                    if (!t.FieldMap.ContainsKey(n.Name) && !t.Properties.ContainsKey(n.Name) && !ctorParams.Contains(n.Name) && hidden?.Contains(n.Name) != true)
                         addField(t , n.Name , new TypeVar() , n.Pos , null);
                     break;
                 case IfStmt i:
@@ -338,7 +340,32 @@ sealed partial class Checker
         }
     }
 
-    void addField(TypeSymbol t , string name , JType type , SourcePos pos , Stmt? decl)
+    /// <summary>선언하는 필드의 이름이 새 이름인지 (아니면 오류)</summary>
+    bool newFieldName(TypeSymbol t , string name , SourcePos pos , HashSet<string> ctorParams)
+    {
+        if (t.FieldMap.TryGetValue(name , out var existing))
+        {
+            error(t.Unit , pos , existing.Owner == t
+                ? $"필드 '{name}'이(가) 이미 있습니다."
+                : $"'{name}'은(는) 부모 '{existing.Owner.FullName}'에 이미 있는 필드입니다.");
+            return false;
+        }
+        if (t.Properties.TryGetValue(name , out var property))
+        {
+            error(t.Unit , pos , property.Owner == t
+                ? $"'{name}'은(는) 이미 프로퍼티 이름입니다."
+                : $"'{name}'은(는) 부모 '{property.Owner.FullName}'에 이미 있는 프로퍼티입니다.");
+            return false;
+        }
+        if (ctorParams.Contains(name))
+        {
+            error(t.Unit , pos , $"'{name}'은(는) 생성자의 매개변수라서 필드 이름으로 쓸수 없습니다.");
+            return false;
+        }
+        return true;
+    }
+
+    FieldSymbol addField(TypeSymbol t , string name , JType type , SourcePos pos , Stmt? decl)
     {
         if (Unifier.IsVoid(type))
         {
@@ -348,6 +375,7 @@ sealed partial class Checker
         var f = new FieldSymbol { Name = name , Type = type , Index = t.Fields.Count , Owner = t , Pos = pos , Decl = decl };
         t.Fields.Add(f);
         t.FieldMap[name] = f;
+        return f;
     }
 
     void declareMethod(TypeSymbol t , FuncDecl f)
@@ -358,6 +386,11 @@ sealed partial class Checker
         if (t.FieldMap.ContainsKey(f.Name))
         {
             error(unit , f.Pos , $"'{f.Name}'은(는) 이미 필드 이름입니다.");
+            return;
+        }
+        if (t.Properties.TryGetValue(f.Name , out var property))
+        {
+            error(unit , f.Pos , property.Owner == t ? $"'{f.Name}'은(는) 이미 프로퍼티 이름입니다." : $"'{f.Name}'은(는) 부모 '{property.Owner.FullName}'에 있는 프로퍼티입니다.");
             return;
         }
         if (t.OwnMethods.Any(m => m.Name == f.Name))
@@ -374,40 +407,61 @@ sealed partial class Checker
         foreach (var p in f.Params)
             if (!seen.Add(p.Name))
                 error(unit , p.Pos , $"매개변수 '{p.Name}'이(가) 두번 있습니다.");
+        var declaredParams = new JType?[] { t.Type }.Concat(f.Params.Select(p => p.Type is null ? null : resolveType(p.Type , unit , t.Namespace))).ToArray();
+        var declaredReturn = f.ReturnType is null ? null : resolveType(f.ReturnType , unit , t.Namespace);
+        addMethod(t , f , declaredParams , declaredReturn , f.Private , null , false);
+    }
+
+    /// <summary>
+    /// 메서드 (프로퍼티의 get/set 포함)를 타입에 더함. 부모에 같은 이름이 있으면 다시 정의 (가상 함수 자리를 이어받음).
+    /// private 메서드는 가상 함수가 아니고, 부모의 private 메서드와 이름이 같아도 다시 정의가 아닌 새 메서드
+    /// </summary>
+    FunctionSymbol? addMethod(TypeSymbol t , FuncDecl f , JType?[] declaredParams , JType? declaredReturn , bool isPrivate , ScriptPropertySymbol? property , bool setter)
+    {
+        var unit = t.Unit;
         var m = new FunctionSymbol {
             Name = f.Name , Decl = f , Namespace = t.Namespace , Unit = unit , Owner = t ,
-            DeclaredReturn = f.ReturnType is null ? null : resolveType(f.ReturnType , unit , t.Namespace),
+            DeclaredReturn = declaredReturn , DeclaredParams = declaredParams , Private = isPrivate , Property = property , IsSetter = setter ,
         };
-        m.DeclaredParams = new JType?[] { t.Type }.Concat(f.Params.Select(p => p.Type is null ? null : resolveType(p.Type , unit , t.Namespace))).ToArray();
         // 반환 타입은 auto여도 됨 (매개변수 타입이 모두 있으면 인스턴스가 하나)
         m.Generic = m.DeclaredParams.Any(p => p is null);
-        if (t.Methods.TryGetValue(f.Name , out var inherited))
+        string title = m.Title;
+        if (t.Methods.TryGetValue(f.Name , out var inherited) && !inherited.Private)
         {
+            if (isPrivate)
+            {
+                error(unit , f.Pos , $"{title}은(는) 부모 '{inherited.Owner!.FullName}'에 있는 public {(property is null ? "메서드" : "접근자")}라서 private으로 다시 정의할수 없습니다.");
+                return null;
+            }
             if (t.IsStruct)
             {
-                error(unit , f.Pos , $"구조체는 부모 '{inherited.Owner!.FullName}'의 메서드 '{f.Name}'을(를) 다시 정의할수 없습니다.");
-                return;
+                error(unit , f.Pos , property is null
+                    ? $"구조체는 부모 '{inherited.Owner!.FullName}'의 메서드 '{f.Name}'을(를) 다시 정의할수 없습니다."
+                    : $"구조체는 부모 '{inherited.Owner!.FullName}'의 {(property.Indexer ? "인덱서" : $"프로퍼티 '{property.Name}'")}를 다시 정의할수 없습니다.");
+                return null;
             }
             if (m.Generic || inherited.Generic)
             {
-                error(unit , f.Pos , $"'{f.Name}'은(는) 부모 '{inherited.Owner!.FullName}'에 있는 메서드입니다. 다시 정의하려면 두 메서드 모두 매개변수의 타입을 적어야 합니다.");
-                return;
+                error(unit , f.Pos , property is null
+                    ? $"'{f.Name}'은(는) 부모 '{inherited.Owner!.FullName}'에 있는 메서드입니다. 다시 정의하려면 두 메서드 모두 매개변수의 타입을 적어야 합니다."
+                    : $"{title}은(는) 부모 '{inherited.Owner!.FullName}'에 있습니다. 다시 정의하려면 두 쪽 모두 인덱스의 타입을 적어야 합니다.");
+                return null;
             }
             if (!sameParams(m , inherited))
             {
-                error(unit , f.Pos , $"'{f.Name}'의 매개변수가 부모 '{inherited.Owner!.FullName}'의 메서드와 다릅니다. ({signature(inherited)})");
-                return;
+                error(unit , f.Pos , $"{(property is null ? $"'{f.Name}'" : title)}의 매개변수가 부모 '{inherited.Owner!.FullName}'의 것과 다릅니다. ({signature(inherited)})");
+                return null;
             }
             if (m.DeclaredReturn is JType r1 && inherited.DeclaredReturn is JType r2 && !Unifier.SameType(r1 , r2))
             {
-                error(unit , f.Pos , $"'{f.Name}'의 반환 타입 '{r1.Show()}'이(가) 부모 '{inherited.Owner!.FullName}'의 메서드('{r2.Show()}')와 다릅니다.");
-                return;
+                error(unit , f.Pos , $"{(property is null ? $"'{f.Name}'" : title)}의 반환 타입 '{r1.Show()}'이(가) 부모 '{inherited.Owner!.FullName}'의 메서드('{r2.Show()}')와 다릅니다.");
+                return null;
             }
             m.Overrides = inherited;
             m.Slot = inherited.Slot;
             t.Slots[m.Slot] = m;
         }
-        else if (t.IsClass && !m.Generic)
+        else if (t.IsClass && !m.Generic && !isPrivate)
         {
             m.Slot = t.Slots.Count;
             t.Slots.Add(m);
@@ -415,6 +469,105 @@ sealed partial class Checker
         t.Methods[f.Name] = m;
         t.OwnMethods.Add(m);
         program.Functions.Add(m);
+        return m;
+    }
+
+    /// <summary>
+    /// 프로퍼티 <c>int Day, get { ... }, private set { x =&gt; ... }</c>와 인덱서 <c>bool this[], get { i =&gt; ... }, set { i, v =&gt; ... }</c>.
+    /// get은 (인덱스를 받고) 프로퍼티 타입을 돌려주는 메서드, set은 (인덱스와) 값을 받는 void 메서드.
+    /// 부모의 프로퍼티와 이름이 같으면 다시 정의 (적지 않은 get이나 set은 부모 것을 씀)
+    /// </summary>
+    void declareProperty(TypeSymbol t , PropertyDecl p)
+    {
+        var unit = t.Unit;
+        string title = p.Indexer ? "인덱서" : $"프로퍼티 '{p.Name}'";
+        if (!p.Indexer)
+        {
+            if (t.FieldMap.TryGetValue(p.Name , out var fs))
+            {
+                error(unit , p.Pos , fs.Owner == t ? $"'{p.Name}'은(는) 이미 필드 이름입니다." : $"'{p.Name}'은(는) 부모 '{fs.Owner.FullName}'에 있는 필드입니다.");
+                return;
+            }
+            if (t.Methods.TryGetValue(p.Name , out var ms))
+            {
+                error(unit , p.Pos , $"'{p.Name}'은(는) 부모 '{ms.Owner!.FullName}'에 있는 메서드입니다.");
+                return;
+            }
+        }
+        var inherited = p.Indexer ? t.Indexer : t.Properties.GetValueOrDefault(p.Name);
+        if (inherited?.Owner == t)
+        {
+            error(unit , p.Pos , p.Indexer ? "인덱서가 이미 있습니다. (인덱서는 하나만 둘수 있습니다)" : $"프로퍼티 '{p.Name}'이(가) 이미 있습니다.");
+            return;
+        }
+        var type = resolveType(p.Type , unit , t.Namespace);
+        if (inherited is not null && !inherited.Private && !Unifier.SameType(type , inherited.Type))
+        {
+            error(unit , p.Pos , $"{title}의 타입 '{type.Show()}'이(가) 부모 '{inherited.Owner.FullName}'의 것('{inherited.Type.Show()}')과 다릅니다.");
+            return;
+        }
+        if (p.Private && (p.Getter?.Private == true || p.Setter?.Private == true))
+            error(unit , p.Pos , $"{title}이(가) 이미 private입니다. get과 set에는 private을 따로 붙이지 않습니다.");
+        else if (p.Getter?.Private == true && p.Setter?.Private == true)
+            error(unit , p.Pos , $"get과 set이 모두 private이면 {title}에 private을 붙이세요. ('private {p.Type} {(p.Indexer ? "this[]" : p.Name)}, ...')");
+        // 인덱스 개수: get의 매개변수 전부, set은 마지막(값)을 뺀 것
+        int indexCount = p.Getter?.Params.Count ?? (p.Setter!.Params.Count - 1);
+        if (p.Getter is AccessorDecl g)
+        {
+            if (!p.Indexer && g.Params.Count != 0)
+                error(unit , g.Pos , $"{title}의 get에는 매개변수가 없습니다. ('get {{ return 값 }}')");
+            else if (p.Indexer && g.Params.Count == 0)
+                error(unit , g.Pos , "인덱서의 get은 인덱스를 매개변수로 받습니다. ('get { i => ... }')");
+        }
+        if (p.Setter is AccessorDecl s)
+        {
+            if (!p.Indexer && s.Params.Count != 1)
+                error(unit , s.Pos , $"{title}의 set은 넣을 값 하나를 매개변수로 받습니다. ('set {{ value => ... }}')");
+            else if (p.Indexer && (s.Params.Count < 2 || s.Params.Count != indexCount + 1))
+                error(unit , s.Pos , p.Getter is null || s.Params.Count < 2
+                    ? "인덱서의 set은 인덱스와 넣을 값을 매개변수로 받습니다. ('set { i, value => ... }')"
+                    : $"인덱서의 set은 get의 인덱스 {indexCount}개와 넣을 값을 받습니다. (매개변수 {indexCount + 1}개)");
+        }
+        var prop = new ScriptPropertySymbol { Name = p.Name , Decl = p , Owner = t , Type = type , Private = p.Private , Indexer = p.Indexer };
+        FunctionSymbol? accessor(AccessorDecl a , bool setter)
+        {
+            if (a.Params.Count + 1 > DelegateTypes.MaxParams)
+            {
+                error(unit , a.Pos , $"{title}의 매개변수는 {DelegateTypes.MaxParams - 1}개까지입니다.");
+                return null;
+            }
+            var seen = new HashSet<string>();
+            foreach (var ap in a.Params)
+                if (!seen.Add(ap.Name))
+                    error(unit , ap.Pos , $"매개변수 '{ap.Name}'이(가) 두번 있습니다.");
+            var ps = new List<JType?> { t.Type };
+            for (int i = 0 ; i < a.Params.Count ; i++)
+            {
+                var ap = a.Params[i];
+                var declared = ap.Type is null ? null : resolveType(ap.Type , unit , t.Namespace);
+                // set의 마지막 매개변수는 넣을 값: 타입은 프로퍼티의 타입
+                if (setter && i == a.Params.Count - 1)
+                {
+                    if (declared is not null && !Unifier.SameType(declared , type))
+                        error(unit , ap.Pos , $"{title}의 set이 받는 값의 타입은 '{type.Show()}'입니다. ('{declared.Show()}'이(가) 아님)");
+                    declared = type;
+                }
+                ps.Add(declared);
+            }
+            var decl = new FuncDecl {
+                ReturnType = setter ? new TypeSyntax { Name = "void" , Pos = a.Pos } : p.Type , Name = p.Name + (setter ? ".set" : ".get") ,
+                Params = a.Params , Body = a.Body , Pos = a.Pos
+            };
+            return addMethod(t , decl , ps.ToArray() , setter ? PrimType.Void : type , p.Private || a.Private , prop , setter);
+        }
+        var parentGetter = inherited is { Private: false } ? inherited.Getter : null;
+        var parentSetter = inherited is { Private: false } ? inherited.Setter : null;
+        prop.Getter = p.Getter is null ? parentGetter : accessor(p.Getter , setter: false);
+        prop.Setter = p.Setter is null ? parentSetter : accessor(p.Setter , setter: true);
+        if (p.Indexer)
+            t.Indexer = prop;
+        else
+            t.Properties[p.Name] = prop;
     }
 
     static bool sameParams(FunctionSymbol a , FunctionSymbol b)
@@ -491,6 +644,12 @@ sealed partial class Checker
                     if (!t.Methods.TryGetValue(im.Name , out var cm))
                     {
                         error(unit , t.Decl.Pos , $"'{t.FullName}'에 인터페이스 '{itf.FullName}'의 메서드 '{signature(im)}'이(가) 없습니다.");
+                        ok = false;
+                        continue;
+                    }
+                    if (cm.Private)
+                    {
+                        error(unit , cm.Decl.Pos , $"'{t.FullName}'의 '{cm.Name}'은(는) private이라서 인터페이스 '{itf.FullName}'의 메서드가 될수 없습니다.");
                         ok = false;
                         continue;
                     }
@@ -607,7 +766,7 @@ sealed partial class Checker
         if (c.Constexpr)
             error(c , pos , "constexpr 함수에서는 메서드를 부를수 없습니다.");
         var owner = m.Owner!;
-        var bound = bindArgs(m , args , c , pos , $"'{owner.Name}.{m.Name}'");
+        var bound = bindArgs(m , args , c , pos , m.Title);
         if (bound is null)
             return bad(new NameExpr { Name = m.Name , Pos = pos });
         if (Unifier.StructOf(receiver.Type) is not null && !isPlace(receiver) && !isFresh(receiver))
@@ -625,7 +784,7 @@ sealed partial class Checker
         var inst = getInstance(m , new JType[] { owner.Type }.Concat(bound.Select(b => b.Type)).ToList() , c , pos);
         for (int i = 0 ; i < bound.Count ; i++)
             if (m.DeclaredParams[i + 1] is null)
-                all[i + 1] = coerce(all[i + 1] , inst.ParamTypes[i + 1] , c , args[i].Pos , $"'{owner.Name}.{m.Name}'의 {i + 1}번째 인자");
+                all[i + 1] = coerce(all[i + 1] , inst.ParamTypes[i + 1] , c , args[i].Pos , $"{m.Title}의 {i + 1}번째 인자");
         bool isVirtual = !direct && owner.IsClass && m.Slot >= 0;
         return new BCall {
             Kind = isVirtual ? CallKind.Virtual : CallKind.Script , Function = inst , Slot = m.Slot , Args = all , Receiver = true ,
@@ -656,7 +815,7 @@ sealed partial class Checker
     {
         ensureResolved(t);
         if (t.FieldMap.TryGetValue(name , out var f))
-            return field(target , f , nullConditional , pos);
+            return checkAccess(f , c , pos) ? field(target , f , nullConditional , pos) : bad(new NameExpr { Name = name , Pos = pos });
         if (t.Methods.TryGetValue(name , out var m))
         {
             if (nullConditional)
@@ -664,11 +823,202 @@ sealed partial class Checker
                 error(c , pos , $"'?.{name}'처럼 null일수 있는 값의 메서드는 부를수 없습니다. null을 먼저 확인하세요.");
                 return bad(new NameExpr { Name = name , Pos = pos });
             }
+            if (!checkAccess(m , c , pos))
+                return bad(new NameExpr { Name = name , Pos = pos });
             return callMethod(target , m , Array.Empty<Expr>() , c , pos);
         }
+        if (t.Properties.TryGetValue(name , out var p))
+            return nullConditional ? nullConditionalProperty(target , name , c , pos) : readProperty(target , p , Array.Empty<Expr>() , c , pos);
         error(c , pos , $"'{t.FullName}'에는 '{name}'이(가) 없습니다.");
         return bad(new NameExpr { Name = name , Pos = pos });
     }
+
+    // ================= private, 프로퍼티, 인덱서 =================
+
+    /// <summary>private 멤버를 여기서 쓸수 있는지 (선언한 타입의 메서드, 생성자, 프로퍼티, 본문의 연산자 오버로드 안)</summary>
+    static bool accessible(TypeSymbol owner , bool isPrivate , Ctx c) => !isPrivate || c.Access == owner;
+
+    bool checkAccess(FieldSymbol f , Ctx c , SourcePos pos)
+    {
+        if (accessible(f.Owner , f.Private , c))
+            return true;
+        error(c , pos , $"'{f.Name}'은(는) '{f.Owner.FullName}'의 private 필드라서 여기서 쓸수 없습니다.");
+        return false;
+    }
+
+    bool checkAccess(FunctionSymbol m , Ctx c , SourcePos pos)
+    {
+        if (accessible(m.Owner! , m.Private , c))
+            return true;
+        if (m.Property is not ScriptPropertySymbol p)
+            error(c , pos , $"'{m.Name}'은(는) '{m.Owner!.FullName}'의 private 메서드라서 여기서 부를수 없습니다.");
+        else if (p.Private)
+            error(c , pos , p.Indexer ? $"'{p.Owner.FullName}'의 인덱서는 private이라서 여기서 쓸수 없습니다." : $"'{p.Name}'은(는) '{p.Owner.FullName}'의 private 프로퍼티라서 여기서 쓸수 없습니다.");
+        else
+            error(c , pos , $"{m.Title}은(는) private이라서 여기서 {(m.IsSetter ? "대입할수" : "읽을수")} 없습니다.");
+        return false;
+    }
+
+    /// <summary>프로퍼티 읽기: get 메서드를 부름 (인덱서는 인덱스가 인자)</summary>
+    BExpr readProperty(BExpr receiver , ScriptPropertySymbol p , IReadOnlyList<Expr> index , Ctx c , SourcePos pos , bool direct = false)
+    {
+        if (p.Getter is not FunctionSymbol getter || !checkAccess(getter , c , pos))
+        {
+            if (p.Getter is null)
+                error(c , pos , $"{p.Title}에는 get이 없어서 읽을수 없습니다.");
+            foreach (var a in index)
+                bindExpr(a , c);
+            return bad(new NameExpr { Name = p.Name , Pos = pos });
+        }
+        return callMethod(receiver , getter , index , c , pos , direct);
+    }
+
+    /// <summary><c>x?.Day</c>: x가 null이면 null, 아니면 x.Day (x는 변수여야 함: 두번 읽음)</summary>
+    BExpr nullConditionalProperty(BExpr target , string name , Ctx c , SourcePos pos)
+    {
+        if (!rereadable(target))
+        {
+            error(c , pos , $"'?.{name}'로 프로퍼티를 읽으려면 값을 먼저 변수에 넣으세요.");
+            return bad(new NameExpr { Name = name , Pos = pos });
+        }
+        var inner = target.Type.Find() is NullableType n ? n.Inner : target.Type;
+        var nonNullTarget = new BConvert { Operand = reread(target) , Type = inner , Explicit = true , Pos = target.Pos };
+        var lowered = new ConditionalExpr {
+            Condition = new BinaryExpr { Op = BinaryOp.Eq , Left = new PreboundExpr { Bound = reread(target) , Pos = pos } , Right = new LiteralExpr { Kind = LiteralKind.Null , Text = "null" , Pos = pos } , Pos = pos } ,
+            WhenTrue = new LiteralExpr { Kind = LiteralKind.Null , Text = "null" , Pos = pos } ,
+            WhenFalse = new MemberExpr { Target = new PreboundExpr { Bound = nonNullTarget , Pos = pos } , Name = name , Pos = pos } ,
+            Pos = pos
+        };
+        return bindExpr(lowered , c);
+    }
+
+    /// <summary>인덱서 읽기 <c>bits[3]</c>, <c>grid[x, y]</c></summary>
+    BExpr bindUserIndex(BExpr target , TypeSymbol t , IndexExpr ix , Ctx c)
+    {
+        ensureResolved(t);
+        if (!userIndexItems(target , t , ix , c))
+            return bad(ix);
+        return readProperty(target , t.Indexer! , ix.Items , c , ix.Pos);
+    }
+
+    /// <summary>인덱서의 인덱스 확인: 인덱서가 있고, 범위(a..b), 끝에서 센 인덱스(^), 스프레드가 없음</summary>
+    bool userIndexItems(BExpr target , TypeSymbol t , IndexExpr ix , Ctx c)
+    {
+        string? problem = null;
+        if (target.Type.Find() is NullableType)
+            problem = $"null일수 있는 값('{target.Type.Find().Show()}')에는 인덱스를 쓸수 없습니다. null을 먼저 확인하세요.";
+        else if (t.Indexer is null)
+            problem = $"'{t.FullName}'에는 인덱서가 없습니다. ('T this[], get {{ i => ... }}'로 선언합니다)";
+        else if (ix.Items.FirstOrDefault(i => i is RangeExpr or FromEndExpr or SpreadExpr) is Expr bad)
+            problem = $"인덱서에는 {(bad is RangeExpr ? "범위(a..b)" : bad is FromEndExpr ? "끝에서 센 인덱스(^)" : "'...'")}를 쓸수 없습니다.";
+        if (problem is null)
+            return true;
+        error(c , ix.Pos , problem);
+        foreach (var item in ix.Items)
+            if (item is not (RangeExpr or FromEndExpr or SpreadExpr))
+                bindExpr(item , c);
+        return false;
+    }
+
+    /// <summary>
+    /// 프로퍼티와 인덱서에 대입: set 메서드를 부름. 복합 대입(<c>+=</c> 등)은 get으로 읽고 set으로 쓰며,
+    /// 받는 객체와 인덱스는 한번만 계산 (임시 변수). 구조체는 변수나 필드여야 함 (복사본에 쓰면 사라지므로)
+    /// </summary>
+    BStmt? assignProperty(AssignStmt a , BExpr receiver , ScriptPropertySymbol p , IReadOnlyList<Expr> index , Ctx c , SourcePos pos , bool direct = false)
+    {
+        void skip()
+        {
+            foreach (var x in index)
+                bindExpr(x , c);
+            bindExpr(a.Value , c);
+        }
+        if (p.Setter is not FunctionSymbol setter)
+        {
+            error(c , a.Pos , $"{p.Title}은(는) 읽기 전용입니다. (set이 없음)");
+            skip();
+            return null;
+        }
+        if (!checkAccess(setter , c , pos))
+        {
+            skip();
+            return null;
+        }
+        if (Unifier.StructOf(receiver.Type) is not null && !isPlace(receiver))
+        {
+            error(c , a.Pos , receiver is BIndex
+                ? "리스트나 배열 안의 구조체 값은 프로퍼티에 바로 대입할수 없습니다. 변수에 꺼내서 바꾼 뒤 다시 넣으세요."
+                : "변수가 아닌 구조체 값(함수의 결과 등)의 프로퍼티에는 대입할수 없습니다. 변수에 넣은 뒤 바꾸세요.");
+            skip();
+            return null;
+        }
+        static Expr pre(BExpr e) => new PreboundExpr { Bound = e , Pos = e.Pos };
+        if (a.Op is not BinaryOp op)
+            return new BExprStmt { Expr = callMethod(receiver , setter , index.Append(a.Value).ToList() , c , a.Pos , direct) , Line = a.Pos.Line };
+        if (p.Getter is not FunctionSymbol getter || !checkAccess(getter , c , pos))
+        {
+            if (p.Getter is null)
+                error(c , a.Pos , $"{p.Title}에는 get이 없어서 복합 대입을 쓸수 없습니다.");
+            skip();
+            return null;
+        }
+        var block = new BBlock { Line = a.Pos.Line };
+        BVar temp(BExpr value)
+        {
+            var v = new VariableSymbol { Name = "tmp" , Type = value.Type , Scope = VarScope.Local , Owner = c.Body , Pos = value.Pos , Unit = c.Unit };
+            c.Body.Locals.Add(v);
+            block.Statements.Add(new BAssign { Target = new BVar { Symbol = v , Type = v.Type , Pos = value.Pos } , Value = value , Line = a.Pos.Line });
+            return new BVar { Symbol = v , Type = v.Type , Pos = value.Pos };
+        }
+        var recv = stablePlace(receiver , temp , c);
+        var idx = new List<BExpr>();
+        for (int i = 0 ; i < index.Count ; i++)
+        {
+            var declared = i + 1 < getter.DeclaredParams.Length ? getter.DeclaredParams[i + 1] : null;
+            var x = bindExpr(index[i] , c , expected: declared);
+            if (declared is not null)
+                x = coerce(x , declared , c , index[i].Pos , $"{p.Title}의 {i + 1}번째 인덱스");
+            idx.Add(temp(x));
+        }
+        var current = callMethod(recv , getter , idx.Select(x => pre(dup(x))).ToList() , c , pos , direct);
+        var right = bindExpr(a.Value , c);
+        var value = op == BinaryOp.Coalesce ? bindCoalesce(current , right , c , a.Pos) : binaryOp(op , current , right , c , a.Pos);
+        var tt = current.Type.Find();
+        var vt = value.Type.Find();
+        if (!Unifier.SameType(tt , vt) && tt is not TypeVar && vt is not TypeVar && !Unifier.Implicit(vt , tt))
+        {
+            var rt = right.Type.Find();
+            if ((rt is TypeVar || Unifier.Implicit(rt , tt)) && Unifier.Explicit(vt , tt))
+                value = new BConvert { Operand = value , Type = tt , Explicit = true , Pos = a.Pos };
+        }
+        var args = idx.Select(x => pre(dup(x))).ToList();
+        args.Add(pre(value));
+        block.Statements.Add(new BExprStmt { Expr = callMethod(dup(recv) , setter , args , c , a.Pos , direct) , Line = a.Pos.Line });
+        return block;
+    }
+
+    /// <summary>
+    /// 두번 계산해도 같은 값인 받는 객체: 클래스 객체는 임시 변수(this는 그대로), 구조체는 그 자리
+    /// (변수, 필드. 필드를 가진 클래스 객체는 임시 변수)
+    /// </summary>
+    BExpr stablePlace(BExpr e , Func<BExpr , BVar> temp , Ctx c)
+    {
+        if (Unifier.StructOf(e.Type) is null)
+            return e is BVar { Symbol.Name: "this" , Symbol.Scope: VarScope.Param } ? e : temp(e);
+        return e switch {
+            BVar => e,
+            BConvert { Explicit: true , Operand: BVar } => e,
+            BField f => new BField { Target = stablePlace(f.Target , temp , c) , Field = f.Field , NullConditional = f.NullConditional , Type = f.Type , Pos = f.Pos },
+            _ => temp(e)
+        };
+    }
+
+    /// <summary>두번 쓰는 식의 새 노드 (같은 노드를 트리의 두 곳에 두지 않음)</summary>
+    static BExpr dup(BExpr e) => e switch {
+        BVar v => new BVar { Symbol = v.Symbol , Type = v.Type , Pos = v.Pos },
+        BConvert cv => new BConvert { Operand = dup(cv.Operand) , Type = cv.Type , Explicit = cv.Explicit , Kind = cv.Kind , Pos = cv.Pos },
+        BField f => new BField { Target = dup(f.Target) , Field = f.Field , NullConditional = f.NullConditional , Type = f.Type , Pos = f.Pos },
+        _ => e
+    };
 
     static BExpr field(BExpr target , FieldSymbol f , bool nullConditional , SourcePos pos)
     {
@@ -693,11 +1043,27 @@ sealed partial class Checker
         }
         if (parent.FieldMap.TryGetValue(name , out var f))
         {
+            if (!checkAccess(f , c , pos))
+                return bad(new NameExpr { Name = name , Pos = pos });
             var read = field(self , f , false , pos);
             return args is null || args.Count == 0 ? read : invokeDelegate(read , args , c , pos);
         }
         if (parent.Methods.TryGetValue(name , out var m))
+        {
+            if (!checkAccess(m , c , pos))
+            {
+                if (args is not null)
+                    foreach (var a in args)
+                        bindExpr(a , c);
+                return bad(new NameExpr { Name = name , Pos = pos });
+            }
             return callMethod(self , m , args ?? Array.Empty<Expr>() , c , pos , direct: true);
+        }
+        if (parent.Properties.TryGetValue(name , out var p))
+        {
+            var read = readProperty(self , p , Array.Empty<Expr>() , c , pos , direct: true);
+            return args is null || args.Count == 0 || read is BError ? read : invokeDelegate(read , args , c , pos);
+        }
         error(c , pos , $"부모 '{parent.FullName}'에는 '{name}'이(가) 없습니다.");
         return bad(new NameExpr { Name = name , Pos = pos });
     }

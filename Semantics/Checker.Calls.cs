@@ -25,7 +25,7 @@ sealed partial class Checker
             case FunctionSymbol { Owner: not null } method:
             {
                 var self = thisRead(c , call.Pos);
-                if (self is null)
+                if (self is null || !checkAccess(method , c , call.Callee.Pos))
                 {
                     foreach (var a in call.Args)
                         bindExpr(a , c);
@@ -38,13 +38,26 @@ sealed partial class Checker
             case FieldSymbol fs:
             {
                 var self = thisRead(c , call.Pos);
-                if (self is null)
+                if (self is null || !checkAccess(fs , c , call.Callee.Pos))
                 {
                     foreach (var a in call.Args)
                         bindExpr(a , c);
                     return bad(call);
                 }
                 return invokeDelegate(field(self , fs , false , call.Callee.Pos) , call.Args , c , call.Pos);
+            }
+            case ScriptPropertySymbol prop:
+            {
+                // 프로퍼티에 담긴 함수 값을 부름
+                var self = thisRead(c , call.Pos);
+                var read = self is null ? bad(call) : readProperty(self , prop , Array.Empty<Expr>() , c , call.Callee.Pos);
+                if (read is BError)
+                {
+                    foreach (var a in call.Args)
+                        bindExpr(a , c);
+                    return read;
+                }
+                return invokeDelegate(read , call.Args , c , call.Pos);
             }
             case FunctionSymbol f:
                 return callScript(f , call.Args , c , call.Pos , expected);
@@ -96,10 +109,24 @@ sealed partial class Checker
             return bad(m);
         }
         if (t.Methods.TryGetValue(m.Name , out var method))
-            return callMethod(target , method , args , c , pos);
-        if (t.FieldMap.TryGetValue(m.Name , out var fs))
-            return invokeDelegate(field(target , fs , false , m.Pos) , args , c , pos);
-        error(c , m.Pos , $"'{t.FullName}'에는 '{m.Name}'이(가) 없습니다.");
+        {
+            if (checkAccess(method , c , m.Pos))
+                return callMethod(target , method , args , c , pos);
+        }
+        else if (t.FieldMap.TryGetValue(m.Name , out var fs))
+        {
+            if (checkAccess(fs , c , m.Pos))
+                return invokeDelegate(field(target , fs , false , m.Pos) , args , c , pos);
+        }
+        else if (t.Properties.TryGetValue(m.Name , out var prop))
+        {
+            // 프로퍼티에 담긴 함수 값을 부름
+            var read = readProperty(target , prop , Array.Empty<Expr>() , c , m.Pos);
+            if (read is not BError)
+                return invokeDelegate(read , args , c , pos);
+        }
+        else
+            error(c , m.Pos , $"'{t.FullName}'에는 '{m.Name}'이(가) 없습니다.");
         foreach (var a in args)
             bindExpr(a , c);
         return bad(m);
@@ -305,6 +332,17 @@ sealed partial class Checker
                 bestScore = score;
             }
         }
+        // 맞는 오버로드가 없으면 C 계열의 넓은 숫자 변환(long → int, int → bool 등)으로 받을수 있는 것
+        if (best is null)
+            foreach (var o in candidates)
+            {
+                int score = applicable(o , bound , args , loose: true);
+                if (score > bestScore)
+                {
+                    best = o;
+                    bestScore = score;
+                }
+            }
         if (best is null)
         {
             var shown = string.Join(", " , bound.Select((b , i) => b is null ? "(함수)" : b.Type.Find().Show()));
@@ -373,7 +411,7 @@ sealed partial class Checker
     }
 
     // 오버로드가 이 인자들을 받을수 있는지 (점수가 높을수록 잘 맞음, -1이면 안 됨)
-    static int applicable(LibraryOverload o , BExpr?[] bound , IReadOnlyList<Expr> args)
+    static int applicable(LibraryOverload o , BExpr?[] bound , IReadOnlyList<Expr> args , bool loose = false)
     {
         if (o.Variadic)
             return 0;
@@ -411,12 +449,26 @@ sealed partial class Checker
                 if (nullable && a is NullableType na)
                     a = na.Inner.Find();
                 s = nullable && a is TypeVar { Nullable: true } ? 1 : match(p , a , local);
+                if (s < 0 && loose && looseMatch(p , a , local))
+                    s = 0;
             }
             if (s < 0)
                 return -1;
             total += s;
         }
         return total;
+    }
+
+    /// <summary>C 계열의 넓은 숫자 변환으로만 받을수 있는 인자 (<see cref="Unifier.Arithmetic"/>)</summary>
+    static bool looseMatch(Type p , JType a , Dictionary<Type , JType> local)
+    {
+        // 제네릭 매개변수는 앞 인자로 정해진 타입 (List<int>.Add의 T는 int)
+        JType? pj = p.IsGenericParameter ? (local.TryGetValue(p , out var bound) ? bound.Find() : null)
+            : p.ContainsGenericParameters ? null : Unifier.FromClr(p , null);
+        if (pj is null or TypeVar)
+            return false;
+        a = a.Find();
+        return a is TypeVar v ? Unifier.NumericVar(v) && Unifier.Arithmetic(Unifier.Default(v) , pj) : Unifier.Arithmetic(a , pj);
     }
 
     static int match(Type p , JType a , Dictionary<Type , JType> local)
@@ -540,7 +592,12 @@ sealed partial class Checker
             case FieldSymbol fs:
             {
                 var self = thisRead(c , fr.Pos);
-                return self is null ? bad(fr) : field(self , fs , false , fr.Pos);
+                return self is null || !checkAccess(fs , c , fr.Pos) ? bad(fr) : field(self , fs , false , fr.Pos);
+            }
+            case ScriptPropertySymbol prop:
+            {
+                var self = thisRead(c , fr.Pos);
+                return self is null ? bad(fr) : readProperty(self , prop , Array.Empty<Expr>() , c , fr.Pos);
             }
             case FunctionSymbol f:
             {
@@ -675,22 +732,8 @@ sealed partial class Checker
         }
         var block = new BBlock { Line = l.Pos.Line };
         // 식 하나면 그 값이 반환값
-        if (l.Body.Statements.Count == 1 && l.Body.Statements[0] is ExprStmt es)
-        {
-            var known = ret.Find();
-            var x = bindExpr(es.Expr , lc , expected: known is TypeVar || Unifier.IsVoid(known) ? null : known);
-            BStmt stmt;
-            if (Unifier.IsVoid(x.Type) || Unifier.IsVoid(known))
-            {
-                if (!Unifier.IsVoid(known) && !Unifier.Unify(ret , PrimType.Void))
-                    error(c , es.Pos , $"람다가 값을 반환해야 합니다. (반환 타입 {known.Show()})");
-                stmt = new BExprStmt { Expr = x };
-            }
-            else
-                stmt = new BReturn { Value = coerce(x , ret , lc , es.Pos , "람다의 반환값") };
-            stmt.Line = es.Pos.Line;
-            block.Statements.Add(stmt);
-        }
+        if (expressionBody(l.Body) is ExprStmt es)
+            bindExpressionBody(es , block , lc , "람다");
         else
         {
             bindStatements(l.Body.Statements , block , lc , topLevel: false);
