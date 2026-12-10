@@ -332,6 +332,17 @@ sealed partial class Checker
                 bestScore = score;
             }
         }
+        // 맞는 오버로드가 없으면 C 계열의 넓은 숫자 변환(long → int, int → bool 등)으로 받을수 있는 것
+        if (best is null)
+            foreach (var o in candidates)
+            {
+                int score = applicable(o , bound , args , loose: true);
+                if (score > bestScore)
+                {
+                    best = o;
+                    bestScore = score;
+                }
+            }
         if (best is null)
         {
             var shown = string.Join(", " , bound.Select((b , i) => b is null ? "(함수)" : b.Type.Find().Show()));
@@ -400,7 +411,7 @@ sealed partial class Checker
     }
 
     // 오버로드가 이 인자들을 받을수 있는지 (점수가 높을수록 잘 맞음, -1이면 안 됨)
-    static int applicable(LibraryOverload o , BExpr?[] bound , IReadOnlyList<Expr> args)
+    static int applicable(LibraryOverload o , BExpr?[] bound , IReadOnlyList<Expr> args , bool loose = false)
     {
         if (o.Variadic)
             return 0;
@@ -438,12 +449,26 @@ sealed partial class Checker
                 if (nullable && a is NullableType na)
                     a = na.Inner.Find();
                 s = nullable && a is TypeVar { Nullable: true } ? 1 : match(p , a , local);
+                if (s < 0 && loose && looseMatch(p , a , local))
+                    s = 0;
             }
             if (s < 0)
                 return -1;
             total += s;
         }
         return total;
+    }
+
+    /// <summary>C 계열의 넓은 숫자 변환으로만 받을수 있는 인자 (<see cref="Unifier.Arithmetic"/>)</summary>
+    static bool looseMatch(Type p , JType a , Dictionary<Type , JType> local)
+    {
+        // 제네릭 매개변수는 앞 인자로 정해진 타입 (List<int>.Add의 T는 int)
+        JType? pj = p.IsGenericParameter ? (local.TryGetValue(p , out var bound) ? bound.Find() : null)
+            : p.ContainsGenericParameters ? null : Unifier.FromClr(p , null);
+        if (pj is null or TypeVar)
+            return false;
+        a = a.Find();
+        return a is TypeVar v ? Unifier.NumericVar(v) && Unifier.Arithmetic(Unifier.Default(v) , pj) : Unifier.Arithmetic(a , pj);
     }
 
     static int match(Type p , JType a , Dictionary<Type , JType> local)

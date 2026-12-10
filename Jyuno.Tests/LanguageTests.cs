@@ -69,20 +69,22 @@ public class InferenceTests
     }
 
     [Fact]
-    public void MixingUlongAndSignedNeedsCast()
+    public void MixingUlongAndSignedIsUlong()
     {
-        J.CompileErrorContains("""
-            ulong a = 1
-            long b = 2
-            c = a + b
-            """ , "ulong");
+        // C처럼 ulong과 부호 있는 정수는 ulong으로 계산
+        Assert.Equal(7UL , J.Result("""
+            ulong a = 10
+            long b = -3
+            return a + b
+            """));
     }
 
     [Fact]
-    public void ImplicitWideningOnly()
+    public void ImplicitNarrowingTruncatesLikeC()
     {
         Assert.Equal(3L , J.Result("int a = 1\nlong b = 2\nreturn a + b"));
-        J.CompileErrorContains("long a = 1\nint b = a" , "형변환");
+        Assert.Equal(1 , J.Result("long a = 1\nint b = a\nreturn b"));
+        Assert.Equal(705032704 , J.Result("long a = 5000000000\nint b = a\nreturn b"));
         Assert.Equal(1 , J.Result("long a = 1\nint b = (int)a\nreturn b"));
     }
 
@@ -135,7 +137,7 @@ public class FunctionTests
     {
         J.CompileError("""
             auto Neg { x => return !x }
-            y = Neg 1
+            y = Neg "text"
             """);
     }
 

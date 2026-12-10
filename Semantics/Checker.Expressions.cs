@@ -418,7 +418,7 @@ sealed partial class Checker
 
     /// <summary>
     /// 값을 <paramref name="target"/> 타입이 필요한 곳에 넣음. 정해지지 않은 쪽은 상대 타입을 따르고(합치기),
-    /// 둘 다 정해졌으면 C#의 암시적 변환만 허용합니다.
+    /// 둘 다 정해졌으면 C#의 암시적 변환과 C 계열의 넓은 숫자 변환(<see cref="arithmetic"/>)을 허용합니다.
     /// </summary>
     BExpr coerce(BExpr value , JType target , Ctx c , SourcePos pos , string what)
     {
@@ -448,8 +448,18 @@ sealed partial class Checker
                 tv.Nullable = true;
                 tv.Kind = kind;
             }
-            if (!Unifier.Unify(tv , s))
-                error(c , pos , $"{what}의 타입 '{s.Show()}'이(가) '{t.Show()}'와(과) 맞지 않습니다.");
+            if (Unifier.Unify(tv , s))
+                return value;
+            // 숫자 연산에 쓰인 값 자리에 bool이나 다른 숫자: bool은 int로, 그래도 안 맞으면 기본 타입으로 정하고 변환
+            if (Unifier.NumericVar(tv) && s is PrimType ps && (Unifier.NumberLike(ps) || ps.Kind == Prim.Bool))
+            {
+                var asNumber = ps.Kind == Prim.Bool ? boolToInt(value , pos) : value;
+                if (Unifier.Unify(tv , asNumber.Type))
+                    return asNumber;
+                if (arithmetic(asNumber , Unifier.Resolve(tv) , c , pos) is BExpr converted)
+                    return converted;
+            }
+            error(c , pos , $"{what}의 타입 '{s.Show()}'이(가) '{t.Show()}'와(과) 맞지 않습니다.");
             return value;
         }
         if (s is TypeVar sv)
@@ -457,7 +467,11 @@ sealed partial class Checker
             if (t is NullableType nt && !sv.Nullable)
             {
                 if (!Unifier.Unify(sv , nt.Inner))
+                {
+                    if (numericConstant(value , sv , t , c , pos) is BExpr converted)
+                        return converted;
                     error(c , pos , $"{what}: '{sv.Show()}' 값을 '{t.Show()}'에 넣을수 없습니다.");
+                }
                 return new BConvert { Operand = value , Type = t , Pos = pos };
             }
             if (t is NullableType nn && sv.Nullable && sv.Kind != VarKind.Any && nn.Inner.Find() is TypeVar)
@@ -474,6 +488,8 @@ sealed partial class Checker
             }
             if (!Unifier.Unify(sv , t))
             {
+                if (numericConstant(value , sv , t , c , pos) is BExpr converted)
+                    return converted;
                 if (sv.Nullable && !Unifier.AcceptsNull(t))
                     error(c , pos , $"{what}: null을 '{t.Show()}'에 넣을수 없습니다. null을 넣으려면 '{t.Show()}?'로 선언하세요.");
                 else if (sv.Kind == VarKind.RealLit && t is PrimType { IsIntegral: true })
@@ -497,6 +513,8 @@ sealed partial class Checker
         // List<var> 같은 구조 안의 변수
         if (Unifier.Unify(s , t))
             return value;
+        if (arithmetic(value , t , c , pos) is BExpr loose)
+            return loose;
         string hint = Unifier.UserOf(t) is TypeSymbol ut && (Unifier.UserOf(s) is { IsStruct: false } || Unifier.IsObject(Unifier.Underlying(s))) && !ut.IsStruct
             ? $" 'x -> {ut.Name}'로 바꾸세요. (실패하면 null)"
             : Unifier.Explicit(s , t) && Unifier.UserOf(t) is null ? $" ({t.Show()})x 처럼 형변환하세요." : "";
@@ -504,13 +522,84 @@ sealed partial class Checker
         return value;
     }
 
+    // ---------- C 계열의 넓은 변환 ----------
+
+    /// <summary>숫자 (char, 숫자 상수 포함. null 가능은 아님)</summary>
+    static bool numberish(JType t) => t.Find() is PrimType p ? Unifier.NumberLike(p) : Unifier.NumericVar(t);
+
+    static BLiteral intLiteral(int v , JType type , SourcePos pos) =>
+        new() { Value = new BigInteger(v) , Kind = LiteralKind.Integer , Type = type , Pos = pos };
+
+    /// <summary>bool을 int로 (true는 1, false는 0)</summary>
+    static BExpr boolToInt(BExpr value , SourcePos pos) => new BConditional {
+        Condition = value , WhenTrue = intLiteral(1 , PrimType.Int , pos) , WhenFalse = intLiteral(0 , PrimType.Int , pos) ,
+        Type = PrimType.Int , Pos = pos
+    };
+
+    /// <summary>
+    /// C 계열의 넓은 암묵적 변환 (<see cref="Unifier.Arithmetic"/>): 숫자와 char끼리는 명시적 변환처럼 (좁아지면 잘림),
+    /// 숫자 → bool은 <c>x != 0</c>, bool → 숫자는 <c>x ? 1 : 0</c>. 안 되면 null
+    /// </summary>
+    BExpr? arithmetic(BExpr value , JType target , Ctx c , SourcePos pos)
+    {
+        var s = value.Type.Find();
+        var t = target.Find();
+        if (!Unifier.Arithmetic(s , t))
+            return null;
+        var si = (PrimType)Unifier.Underlying(s);
+        var ti = (PrimType)Unifier.Underlying(t);
+        if (Unifier.NumberLike(si) && Unifier.NumberLike(ti))
+            return numberConvert(value , s , t , pos);
+        BExpr r;
+        if (si.Kind == Prim.Bool)
+        {
+            r = boolToInt(value , pos);
+            if (ti.Kind != Prim.Int)
+                r = numberConvert(r , PrimType.Int , ti , pos);
+        }
+        else
+        {
+            // 0이 아니면 true (실수의 NaN도 true)
+            var zero = intLiteral(0 , si.IsNumeric ? si : PrimType.Int , pos);
+            r = binaryOp(BinaryOp.Ne , value , zero , c , pos);
+        }
+        return ReferenceEquals(ti , t) ? r : new BConvert { Operand = r , Type = t , Pos = pos };
+    }
+
+    /// <summary>숫자와 char 사이의 명시적 변환 (char와 bigint 사이는 int를 거침)</summary>
+    static BExpr numberConvert(BExpr value , JType from , JType to , SourcePos pos)
+    {
+        var fp = (PrimType)Unifier.Underlying(from);
+        var tp = (PrimType)Unifier.Underlying(to);
+        if (fp.Kind == Prim.Char && tp.IsBigInt || fp.IsBigInt && tp.Kind == Prim.Char)
+            value = new BConvert { Operand = value , Type = from is NullableType ? new NullableType(PrimType.Int) : PrimType.Int , Explicit = true , Pos = pos };
+        return new BConvert { Operand = value , Type = to , Explicit = true , Pos = pos };
+    }
+
+    /// <summary>
+    /// 정해지지 않은 숫자 상수나 값이 그 타입이 될수 없는 곳에 (int x = 1.5, bool b = 1, char c = 65):
+    /// 기본 타입(long/double)으로 정하고 C처럼 변환. 안 되면 null
+    /// </summary>
+    BExpr? numericConstant(BExpr value , TypeVar v , JType target , Ctx c , SourcePos pos)
+    {
+        if (!Unifier.NumericVar(v) || !Unifier.Arithmetic(Unifier.Default(v) , target))
+            return null;
+        Unifier.Resolve(v);
+        return arithmetic(value , target , c , pos);
+    }
+
     // 조건 연산자의 두 값의 타입
     JType commonType(BExpr a , BExpr b , Ctx c , SourcePos pos , out BExpr ca , out BExpr cb)
     {
-        ca = a;
-        cb = b;
         var ta = a.Type.Find();
         var tb = b.Type.Find();
+        // C처럼 숫자와 섞인 bool은 int (c ? true : 2)
+        if (ta is PrimType { Kind: Prim.Bool } && numberish(tb))
+            (a, ta) = (boolToInt(a , a.Pos), PrimType.Int);
+        else if (tb is PrimType { Kind: Prim.Bool } && numberish(ta))
+            (b, tb) = (boolToInt(b , b.Pos), PrimType.Int);
+        ca = a;
+        cb = b;
         if (ta is TypeVar || tb is TypeVar)
         {
             // 한쪽이 null이면 다른쪽의 null 가능 타입 (c ? null : 1 처럼 int면 int?, string이면 string?)
@@ -518,8 +607,16 @@ sealed partial class Checker
                 return withNull(b , tb , a , out cb , out ca);
             if (tb is TypeVar { Nullable: true } && ta is not TypeVar)
                 return withNull(a , ta , b , out ca , out cb);
-            cb = coerce(b , ta , c , pos , "조건 연산자의 값");
-            return ta;
+            // 상대 타입이 될수 없는 숫자 상수 (c ? n : 1.5): 기본 타입으로 정하고 아래에서 승격
+            if (ta is TypeVar va && tb is PrimType pb && Unifier.NumberLike(pb) && Unifier.NumericVar(va) && !Unifier.KindAccepts(va , pb))
+                ta = settle(va , pb);
+            else if (tb is TypeVar vb && ta is PrimType pa && Unifier.NumberLike(pa) && Unifier.NumericVar(vb) && !Unifier.KindAccepts(vb , pa))
+                tb = settle(vb , pa);
+            else
+            {
+                cb = coerce(b , ta , c , pos , "조건 연산자의 값");
+                return ta;
+            }
         }
         if (Unifier.SameType(ta , tb))
             return ta;
@@ -532,6 +629,14 @@ sealed partial class Checker
         {
             ca = coerce(a , tb , c , pos , "조건 연산자의 값");
             return tb;
+        }
+        // 숫자끼리는 C처럼 승격 (c ? 1UL : -1L 은 ulong)
+        if (Unifier.Underlying(ta) is PrimType ua && Unifier.Underlying(tb) is PrimType ub && Unifier.Promote(ua , ub) is PrimType common)
+        {
+            JType ct = ta is NullableType || tb is NullableType ? new NullableType(common) : common;
+            ca = coerce(a , ct , c , pos , "조건 연산자의 값");
+            cb = coerce(b , ct , c , pos , "조건 연산자의 값");
+            return ct;
         }
         error(c , pos , $"조건 연산자의 두 값의 타입 '{ta.Show()}'와(과) '{tb.Show()}'이(가) 맞지 않습니다.");
         return ta;

@@ -33,6 +33,12 @@ sealed partial class Checker
             return scriptOp;
         if (t is ClrType && libraryOperator(u.Op switch { UnaryOp.Negate => "-x" , UnaryOp.Complement => "~x" , _ => "+x" } , new[] { x } , c , u.Pos) is BExpr userOp)
             return userOp;
+        // C처럼 bool은 int로 (-true 는 -1, ~true 는 -2)
+        if (t is PrimType { Kind: Prim.Bool })
+        {
+            x = boolToInt(x , x.Pos);
+            t = PrimType.Int;
+        }
         var inner = Unifier.Underlying(t);
         bool lifted = t is NullableType;
         if (inner is TypeVar v)
@@ -120,23 +126,32 @@ sealed partial class Checker
             case BinaryOp.Mul:
             case BinaryOp.Div:
             case BinaryOp.Rem:
-                node.Type = numeric(op , l , r , c , pos);
+                arithmeticOperands(node , bools: true);
+                node.Type = numeric(op , node.Left , node.Right , c , pos);
                 return node;
             case BinaryOp.Lt:
             case BinaryOp.Gt:
             case BinaryOp.Le:
             case BinaryOp.Ge:
-                numeric(op , l , r , c , pos);
+                arithmeticOperands(node , bools: true);
+                numeric(op , node.Left , node.Right , c , pos);
                 node.Type = PrimType.Bool;
                 return node;
             case BinaryOp.Eq:
             case BinaryOp.Ne:
-                equality(l , r , c , pos);
+                arithmeticOperands(node , bools: false);
+                equality(node.Left , node.Right , c , pos);
                 node.Type = PrimType.Bool;
                 return node;
             case BinaryOp.And:
             case BinaryOp.Or:
             case BinaryOp.Xor:
+                // bool과 숫자가 섞이면 C처럼 bool을 int로 바꿔 비트 연산 (true & 2 는 0)
+                if (arithmeticOperands(node , bools: false))
+                {
+                    node.Type = numeric(op , node.Left , node.Right , c , pos , integral: true);
+                    return node;
+                }
                 if (Unifier.IsBool(lt) || Unifier.IsBool(rt) || Unifier.Underlying(lt) is PrimType { Kind: Prim.Bool } || Unifier.Underlying(rt) is PrimType { Kind: Prim.Bool })
                 {
                     node.Left = coerce(l , Unifier.Underlying(lt) is PrimType { Kind: Prim.Bool } && lt is NullableType ? lt : PrimType.Bool , c , pos , $"'{opText(op)}'의 왼쪽");
@@ -144,11 +159,16 @@ sealed partial class Checker
                     node.Type = lt is NullableType || rt is NullableType ? new NullableType(PrimType.Bool) : PrimType.Bool;
                     return node;
                 }
-                node.Type = numeric(op , l , r , c , pos , integral: true);
+                node.Type = numeric(op , node.Left , node.Right , c , pos , integral: true);
                 return node;
             case BinaryOp.Shl:
             case BinaryOp.Shr:
             {
+                if (lt is PrimType { Kind: Prim.Bool })
+                {
+                    node.Left = boolToInt(l , l.Pos);
+                    lt = PrimType.Int;
+                }
                 var lu = Unifier.Underlying(lt);
                 if (lu is TypeVar lv)
                 {
@@ -265,7 +285,40 @@ sealed partial class Checker
         }
     }
 
-    /// <summary>숫자 연산: 정해지지 않은 쪽은 상대 타입을 따르고, 둘 다 정해졌으면 C#의 숫자 승격</summary>
+    /// <summary>
+    /// C처럼 숫자 연산의 피연산자를 맞춤: bool은 int로 (<paramref name="bools"/>가 false면 상대가 숫자일 때만),
+    /// bigint와 섞인 char는 int로. bool을 바꿨으면 true
+    /// </summary>
+    static bool arithmeticOperands(BBinary node , bool bools)
+    {
+        var lt = node.Left.Type.Find();
+        var rt = node.Right.Type.Find();
+        bool lb = lt is PrimType { Kind: Prim.Bool };
+        bool rb = rt is PrimType { Kind: Prim.Bool };
+        bool changed = false;
+        if (lb && (bools || numberish(rt)))
+        {
+            node.Left = boolToInt(node.Left , node.Left.Pos);
+            lt = PrimType.Int;
+            changed = true;
+        }
+        if (rb && (bools || numberish(lt)))
+        {
+            node.Right = boolToInt(node.Right , node.Right.Pos);
+            rt = PrimType.Int;
+            changed = true;
+        }
+        if (Unifier.Underlying(lt) is PrimType { Kind: Prim.Char } && Unifier.Underlying(rt) is PrimType { IsBigInt: true })
+            node.Left = charToInt(node.Left , lt);
+        else if (Unifier.Underlying(rt) is PrimType { Kind: Prim.Char } && Unifier.Underlying(lt) is PrimType { IsBigInt: true })
+            node.Right = charToInt(node.Right , rt);
+        return changed;
+
+        static BExpr charToInt(BExpr x , JType t) =>
+            new BConvert { Operand = x , Type = t is NullableType ? new NullableType(PrimType.Int) : PrimType.Int , Pos = x.Pos };
+    }
+
+    /// <summary>숫자 연산: 정해지지 않은 쪽은 상대 타입을 따르고, 둘 다 정해졌으면 C 계열의 숫자 승격</summary>
     JType numeric(BinaryOp op , BExpr l , BExpr r , Ctx c , SourcePos pos , bool integral = false)
     {
         var lt = l.Type.Find();
@@ -290,21 +343,28 @@ sealed partial class Checker
             ru = Unifier.Resolve(iv2);
         if (lu is TypeVar v1)
         {
-            if (!(ru is PrimType p1 && (p1.IsNumeric || p1.Kind == Prim.Char)) || !Unifier.Unify(v1 , ru))
+            if (ru is PrimType p1 && Unifier.NumberLike(p1) && Unifier.Unify(v1 , ru))
+                lu = ru;
+            // 상대 타입이 될수 없는 숫자 상수 (n + 1.5, c + 1): 기본 타입(long/double)으로 정하고 승격
+            else if (ru is PrimType p1b && Unifier.NumberLike(p1b) && Unifier.NumericVar(v1))
+                lu = settle(v1 , p1b);
+            else
             {
-                error(c , pos , mismatch(op , lt , rt , v1));
+                error(c , pos , mismatch(op , lt , rt));
                 return ru;
             }
-            lu = ru;
         }
         else if (ru is TypeVar v2)
         {
-            if (!(lu is PrimType p2 && (p2.IsNumeric || p2.Kind == Prim.Char)) || !Unifier.Unify(v2 , lu))
+            if (lu is PrimType p2 && Unifier.NumberLike(p2) && Unifier.Unify(v2 , lu))
+                ru = lu;
+            else if (lu is PrimType p2b && Unifier.NumberLike(p2b) && Unifier.NumericVar(v2))
+                ru = settle(v2 , p2b);
+            else
             {
-                error(c , pos , mismatch(op , rt , lt , v2));
+                error(c , pos , mismatch(op , rt , lt));
                 return lu;
             }
-            ru = lu;
         }
         if (lu is PrimType a && ru is PrimType b && Unifier.Promote(a , b) is PrimType p)
         {
@@ -320,15 +380,18 @@ sealed partial class Checker
             }
             return lifted ? new NullableType(p) : p;
         }
-        error(c , pos , $"'{lt.Show()}'와(과) '{rt.Show()}'에는 '{opText(op)}'를 쓸수 없습니다."
-            + (lu is PrimType { Kind: Prim.ULong } || ru is PrimType { Kind: Prim.ULong } ? " (ulong과 부호 있는 정수는 섞을수 없습니다. 형변환하세요)" : ""));
+        error(c , pos , $"'{lt.Show()}'와(과) '{rt.Show()}'에는 '{opText(op)}'를 쓸수 없습니다.");
         return lu;
     }
 
-    static string mismatch(BinaryOp op , JType varSide , JType other , TypeVar v) =>
-        v.Kind == VarKind.RealLit && Unifier.Underlying(other) is PrimType { IsIntegral: true }
-            ? $"실수와 '{other.Show()}'에는 '{opText(op)}'를 쓸수 없습니다. 실수 쪽을 형변환하거나 '{other.Show()}' 쪽을 실수 타입으로 바꾸세요."
-            : $"'{varSide.Show()}'와(과) '{other.Show()}'에는 '{opText(op)}'를 쓸수 없습니다.";
+    /// <summary>
+    /// 상대 타입이 될수 없는 숫자 상수의 타입을 정함: char와는 C처럼 int, 그 외는 기본 타입 (정수 long, 실수 double)
+    /// </summary>
+    static JType settle(TypeVar v , PrimType other) =>
+        other.Kind == Prim.Char && Unifier.KindAccepts(v , PrimType.Int) && Unifier.Unify(v , PrimType.Int) ? PrimType.Int : Unifier.Resolve(v);
+
+    static string mismatch(BinaryOp op , JType varSide , JType other) =>
+        $"'{varSide.Show()}'와(과) '{other.Show()}'에는 '{opText(op)}'를 쓸수 없습니다.";
 
     void equality(BExpr l , BExpr r , Ctx c , SourcePos pos)
     {
@@ -350,8 +413,15 @@ sealed partial class Checker
             var (v, other) = lu is TypeVar x ? (x, ru) : ((TypeVar)ru, lu);
             if (other is PrimType { Kind: Prim.Object })
                 return;
-            if (!Unifier.Unify(v , other))
-                error(c , pos , $"'{lt.Show()}'와(과) '{rt.Show()}'는 비교할수 없습니다.");
+            if (Unifier.Unify(v , other))
+                return;
+            // 상대 타입이 될수 없는 숫자 상수 (n == 1.5, c == 65): 기본 타입으로 정하고 승격해서 비교
+            if (other is PrimType po && Unifier.NumberLike(po) && Unifier.NumericVar(v))
+            {
+                settle(v , po);
+                return;
+            }
+            error(c , pos , $"'{lt.Show()}'와(과) '{rt.Show()}'는 비교할수 없습니다.");
             return;
         }
         if (Unifier.IsObject(lu) || Unifier.IsObject(ru))

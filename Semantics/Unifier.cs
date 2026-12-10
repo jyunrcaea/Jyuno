@@ -339,26 +339,31 @@ static class Unifier
     }
 
     /// <summary>
-    /// C#의 이항 숫자 승격: 두 피연산자를 바꿀 타입. 없으면 null (ulong과 부호 있는 정수, decimal과 float/double).
+    /// 이항 숫자 승격: 두 피연산자를 바꿀 타입. 숫자(char 포함)가 아니면 null.
+    /// C#과 같고, C#이 막는 조합은 C처럼 넓게: ulong과 부호 있는 정수는 ulong,
+    /// decimal이나 bigint와 float/double은 double, bigint와 decimal은 decimal.
     /// </summary>
     public static PrimType? Promote(PrimType a , PrimType b)
     {
-        if (!(a.IsNumeric || a.Kind == Prim.Char) || !(b.IsNumeric || b.Kind == Prim.Char))
+        if (!NumberLike(a) || !NumberLike(b))
             return null;
-        // bigint와 정수는 bigint (실수, decimal, char와는 섞을수 없음)
-        if (a.IsBigInt || b.IsBigInt)
-            return (a.IsBigInt || a.IsIntegral) && (b.IsBigInt || b.IsIntegral) ? PrimType.BigInt : null;
-        if (a.Kind == Prim.Decimal || b.Kind == Prim.Decimal)
-            return a.Kind is Prim.Float or Prim.Double || b.Kind is Prim.Float or Prim.Double ? null : PrimType.Decimal;
+        static bool real(PrimType p) => p.Kind is Prim.Float or Prim.Double;
+        if (a.IsBigInt || b.IsBigInt || a.Kind == Prim.Decimal || b.Kind == Prim.Decimal)
+        {
+            if (real(a) || real(b))
+                return PrimType.Double;
+            if (a.Kind == Prim.Decimal || b.Kind == Prim.Decimal)
+                return PrimType.Decimal;
+            // bigint와 정수, char는 bigint
+            return PrimType.BigInt;
+        }
         if (a.Kind == Prim.Double || b.Kind == Prim.Double)
             return PrimType.Double;
         if (a.Kind == Prim.Float || b.Kind == Prim.Float)
             return PrimType.Float;
+        // ulong과 부호 있는 정수는 C처럼 ulong (같은 크기면 부호 없는 쪽)
         if (a.Kind == Prim.ULong || b.Kind == Prim.ULong)
-        {
-            var other = a.Kind == Prim.ULong ? b : a;
-            return other.Kind is Prim.SByte or Prim.Short or Prim.Int or Prim.Long ? null : PrimType.ULong;
-        }
+            return PrimType.ULong;
         if (a.Kind == Prim.Long || b.Kind == Prim.Long)
             return PrimType.Long;
         if (a.Kind == Prim.UInt || b.Kind == Prim.UInt)
@@ -368,6 +373,29 @@ static class Unifier
         }
         return PrimType.Int;
     }
+
+    /// <summary>숫자나 char (C에서 산술 타입인 것, bool 제외)</summary>
+    public static bool NumberLike(PrimType p) => p.IsNumeric || p.Kind == Prim.Char;
+
+    /// <summary>
+    /// C 계열의 넓은 암묵적 변환이 되는지 (C#의 암시적 변환은 아님): 숫자(char 포함)끼리는 좁아지는 쪽도,
+    /// 숫자와 bool 사이도 (0이 아니면 true, true는 1). null 가능 값은 null 가능 숫자 타입으로만
+    /// </summary>
+    public static bool Arithmetic(JType from , JType to)
+    {
+        from = from.Find();
+        to = to.Find();
+        if (from is NullableType nf)
+            return to is NullableType nt && nf.Inner.Find() is PrimType a && nt.Inner.Find() is PrimType b && NumberLike(a) && NumberLike(b);
+        if (to is NullableType n)
+            to = n.Inner.Find();
+        return from is PrimType p && to is PrimType q
+            && (NumberLike(p) || p.Kind == Prim.Bool) && (NumberLike(q) || q.Kind == Prim.Bool)
+            && !(p.Kind == Prim.Bool && q.Kind == Prim.Bool);
+    }
+
+    /// <summary>숫자 상수나 숫자 연산에 쓰인, 아직 정해지지 않은 타입</summary>
+    public static bool NumericVar(JType t) => t.Find() is TypeVar { Nullable: false , Kind: VarKind.Numeric or VarKind.IntLit or VarKind.RealLit or VarKind.Integral };
 
     /// <summary>단항 승격 (+x, -x, ~x): 작은 정수와 char는 int</summary>
     public static PrimType? PromoteUnary(PrimType a) => a.Kind switch {

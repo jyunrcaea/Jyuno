@@ -6,7 +6,7 @@ public class PropertyTests
     [Fact]
     public void ProposalExamples()
     {
-        // 제안한 예제 (BitSet의 get은 int를 bool로 바꾸지 않으므로 '!= 0'을 붙임)
+        // 제안한 예제 그대로 (BitSet의 get은 int를 돌려주고, C처럼 0이 아니면 true)
         J.Lines("""
             using Jyuno
             class Date {
@@ -16,7 +16,7 @@ public class PropertyTests
             }
             class BitSet { size =>
                 private data = int[] size
-                bool this[], get { x => (data[x/32] & (1 << (x % 32))) != 0 }, set { x, on =>
+                bool this[], get { x => data[x/32] & (1 << (x % 32)) }, set { x, on =>
                     if on {
                         data[x/32] |= 1 << (x % 32)
                     } else {
