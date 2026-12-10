@@ -59,10 +59,41 @@ public sealed class MemberExpr : Expr
     public bool NullConditional { get; init; }
 }
 
+/// <summary>
+/// <c>x[i]</c>, <c>x[1..^2]</c> (범위), <c>x[^1]</c> (끝에서). 대상이 타입이면 배열 만들기:
+/// <c>Vec2[10]</c> (길이), <c>Vec2[a, b, ...xs]</c> (원소). 원소가 둘 이상이거나 스프레드가 있으면 <see cref="Items"/>에 모두 있음
+/// </summary>
 public sealed class IndexExpr : Expr
 {
     public required Expr Target { get; init; }
-    public required Expr Index { get; init; }
+    public required IReadOnlyList<Expr> Items { get; init; }
+    public Expr Index => Items[0];
+}
+
+/// <summary>타입이 키워드나 제네릭인 배열 만들기: <c>int[10]</c> (길이 하나), <c>char[26, 'b', 'c']</c> (원소), <c>List&lt;int&gt;[3]</c></summary>
+public sealed class ArrayCreationExpr : Expr
+{
+    public required TypeSyntax Element { get; init; }
+    public required IReadOnlyList<Expr> Items { get; init; }
+}
+
+/// <summary>스프레드 <c>...xs</c> (컬렉션 식의 원소 자리에만)</summary>
+public sealed class SpreadExpr : Expr
+{
+    public required Expr Operand { get; init; }
+}
+
+/// <summary>범위 <c>a..b</c>, <c>..b</c>, <c>a..</c>, <c>..</c> (인덱스 자리에만)</summary>
+public sealed class RangeExpr : Expr
+{
+    public Expr? Start { get; init; }
+    public Expr? End { get; init; }
+}
+
+/// <summary>끝에서 센 인덱스 <c>^n</c> (인덱스와 범위 자리에만)</summary>
+public sealed class FromEndExpr : Expr
+{
+    public required Expr Operand { get; init; }
 }
 
 public sealed class CallExpr : Expr
@@ -123,7 +154,7 @@ public sealed class ThisExpr : Expr { }
 /// <summary><c>base</c>: 부모 타입의 멤버 (<c>base.Sound</c>, <c>base.Play</c>)</summary>
 public sealed class BaseExpr : Expr { }
 
-/// <summary>리스트 상수 <c>[1, 2, 3]</c> (제안)</summary>
+/// <summary>컬렉션 식 <c>[1, 2, 3]</c>, <c>[1, ...xs, 2]</c>: 받는 자리의 타입(리스트, 배열 등)으로 만들고, 정해주는 곳이 없으면 배열</summary>
 public sealed class ListExpr : Expr
 {
     public required IReadOnlyList<Expr> Items { get; init; }
@@ -179,6 +210,8 @@ public sealed class FuncDecl : Stmt
 {
     /// <summary>null이면 <c>auto</c></summary>
     public TypeSyntax? ReturnType { get; init; }
+    /// <summary>연산자 오버로드 <c>Vec2 operator+ { Vec2 a, Vec2 b => ... }</c>의 연산자 (<c>+</c>, <c>==</c> 등). 아니면 null</summary>
+    public string? Operator { get; init; }
     public bool Constexpr { get; init; }
     public required string Name { get; init; }
     public required IReadOnlyList<Param> Params { get; init; }

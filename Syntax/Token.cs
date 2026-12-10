@@ -14,6 +14,10 @@ public enum TokenKind
     // 기호
     LParen, RParen, LBracket, RBracket, LBrace, RBrace,
     Comma, Dot, QuestionDot, Colon, ColonColon, Question, Arrow,
+    /// <summary><c>..</c> (범위 <c>a[1..^2]</c>)</summary>
+    DotDot,
+    /// <summary><c>...</c> (스프레드 <c>[1, ...xs]</c>)</summary>
+    Ellipsis,
     /// <summary><c>-&gt;</c> (형변환 <c>a -&gt; Cat</c>)</summary>
     ThinArrow,
     Plus, Minus, Star, Slash, Percent, Amp, Pipe, Caret, Tilde, Bang,

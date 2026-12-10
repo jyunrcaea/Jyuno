@@ -772,6 +772,19 @@ sealed class ListLiteral<T> : Node<List<T>>
     }
 }
 
+sealed class ArrayLiteral<T> : Node<T[]>
+{
+    readonly Node<T>[] items;
+    public ArrayLiteral(Node[] items) => this.items = items.Cast<Node<T>>().ToArray();
+    public override T[] Eval(Frame f)
+    {
+        var array = new T[items.Length];
+        for (int i = 0 ; i < items.Length ; i++)
+            array[i] = items[i].Eval(f);
+        return array;
+    }
+}
+
 // ================= 문장 =================
 
 sealed class Block : SNode

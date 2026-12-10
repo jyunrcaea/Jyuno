@@ -134,7 +134,7 @@ public class CollectionTests
             using Jyuno
             HashSet<int> a
             for x in [1, 2, 3, 4] { a.Add x }
-            b = [3, 4, 5].ToHashSet
+            HashSet<int> b = [3, 4, 5]
             u = a.Copy
             u.UnionWith b
             Console.WriteLine u
@@ -203,14 +203,14 @@ public class CollectionTests
     {
         J.Lines("""
             using Jyuno
-            l = [5, 3, 8, 1, 3, 9, 2]
+            List<long> l = [5, 3, 8, 1, 3, 9, 2]
             Console.WriteLine (l.Slice 1 3)
             Console.WriteLine (l.Take 2)
             Console.WriteLine (l.Skip 5)
             Console.WriteLine l.Distinct
             Console.WriteLine (l.OrderBy { x => x })
             Console.WriteLine (l.OrderByDescending { x => x % 4 })
-            words = ["apple", "bob", "cat", "avocado", "banana"]
+            List<string> words = ["apple", "bob", "cat", "avocado", "banana"]
             g = words.GroupBy { w => w[0] }
             Console.WriteLine g
             Console.WriteLine (words.ToDictionary { w => w } { w => w.Length })
@@ -222,7 +222,7 @@ public class CollectionTests
             Console.WriteLine m.Pop
             Console.WriteLine m
             Console.WriteLine (Jyuno.List.Zip [1, 2, 3] ["a", "b"] { n, s => s + n })
-            sorted = [1, 3, 5, 7]
+            List<long> sorted = [1, 3, 5, 7]
             Console.WriteLine (sorted.BinarySearch 5)
             Console.WriteLine (sorted.BinarySearch 4)
             Console.WriteLine [1, 2, 4].Average
@@ -230,7 +230,7 @@ public class CollectionTests
             a.Fill 7
             Console.WriteLine a
             Console.WriteLine (a.Contains 7)
-            Console.WriteLine ([1, 2, 3, 4].ToArray.Slice 1 2)
+            Console.WriteLine ([1, 2, 3, 4].Slice 1 2)
             """ ,
             "[3, 8, 1]", "[5, 3]", "[9, 2]", "[5, 3, 8, 1, 9, 2]", "[1, 2, 3, 3, 5, 8, 9]", "[3, 3, 2, 5, 1, 9, 8]",
             "[a: [apple, avocado], b: [bob, banana], c: [cat]]", "[apple: 5, bob: 3, cat: 3, avocado: 7, banana: 6]",

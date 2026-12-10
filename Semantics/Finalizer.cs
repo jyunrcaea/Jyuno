@@ -352,6 +352,8 @@ sealed class Finalizer
                 return ix;
             case BList list:
                 list.Element = rt(list.Element);
+                if (list.Spread is bool[] spread)
+                    return spreadList(list , spread);
                 for (int i = 0 ; i < list.Items.Count ; i++)
                     list.Items[i] = store(list.Items[i] , list.Element);
                 list.Clr = list.Type.Clr;
@@ -786,14 +788,13 @@ sealed class Finalizer
                 if (m.IsGenericMethodDefinition)
                 {
                     var typeArgs = c.TypeArgs!.Select(clr).ToArray();
-                    try
+                    if (instantiate(c.Library! , ref o , typeArgs) is MethodInfo made)
                     {
-                        m = m.MakeGenericMethod(typeArgs);
+                        m = made;
+                        c.Overload = o;
                     }
-                    catch (ArgumentException)
-                    {
+                    else
                         error(c.Pos , $"'{c.Library!.FullName}'을(를) ({string.Join(", " , c.TypeArgs!.Select(t => t.Find().Show()))})(으)로 부를수 없습니다.");
-                    }
                 }
                 c.Method = m;
                 var ps = m.GetParameters();
@@ -842,6 +843,100 @@ sealed class Finalizer
         return c;
     }
 
+    static readonly LibraryFunctionSymbol spreadSymbol = new() { Name = "Spread" , FullName = "Jyuno.Spread" };
+
+    /// <summary>
+    /// <c>[a, b, ...xs, c]</c>: 부분들(펼치지 않은 원소의 배열, 펼친 값)을 object 배열에 담아 이어붙이는 함수로
+    /// (리스트인지 배열인지 정해진 뒤라서 여기서 바꿈)
+    /// </summary>
+    BExpr spreadList(BList list , bool[] spread)
+    {
+        var parts = new BList { Element = PrimType.Object , Type = new ArrayType(PrimType.Object) , Pos = list.Pos };
+        BList? run = null;
+        for (int i = 0 ; i < list.Items.Count ; i++)
+        {
+            var item = list.Items[i];
+            if (spread[i])
+            {
+                run = null;
+                parts.Items.Add(item);
+                continue;
+            }
+            if (run is null)
+            {
+                run = new BList { Element = list.Element , Type = new ArrayType(list.Element) , Pos = item.Pos };
+                parts.Items.Add(run);
+            }
+            run.Items.Add(item);
+        }
+        var bound = X(parts);
+        bool isList = rt(list.Type) is ListType;
+        var definition = typeof(Library.RangeLibrary).GetMethod(isList ? nameof(Library.RangeLibrary.SpreadList) : nameof(Library.RangeLibrary.Spread))!;
+        var overload = new LibraryOverload { Method = definition };
+        var m = definition.MakeGenericMethod(clr(list.Element));
+        return new BCall {
+            Kind = CallKind.Library , Library = spreadSymbol , Overload = overload , Method = m , TypeArgs = new[] { list.Element } ,
+            Args = new List<BExpr> { bound } , Type = rt(list.Type) , Clr = m.ReturnType , Pos = list.Pos
+        };
+    }
+
+    /// <summary>
+    /// 제네릭 라이브러리 함수를 타입 인자로 만듦. 제약(where T : struct 또는 class)이 맞지 않으면 모양이 같은 다른 오버로드
+    /// (T?를 돌려주는 TryHead 등의 값 타입 쪽과 참조 타입 쪽)
+    /// </summary>
+    static MethodInfo? instantiate(LibraryFunctionSymbol lf , ref LibraryOverload o , Type[] typeArgs)
+    {
+        if (tryMake(o.Method , typeArgs) is MethodInfo m)
+            return m;
+        var shape = signatureShape(o.Method);
+        foreach (var other in lf.Overloads)
+        {
+            if (other == o || other.Hidden != o.Hidden || !other.Method.IsGenericMethodDefinition
+                || other.Method.GetGenericArguments().Length != typeArgs.Length || signatureShape(other.Method) != shape)
+                continue;
+            if (tryMake(other.Method , typeArgs) is MethodInfo made)
+            {
+                o = other;
+                return made;
+            }
+        }
+        return null;
+    }
+
+    static MethodInfo? tryMake(MethodInfo m , Type[] typeArgs)
+    {
+        try
+        {
+            return m.MakeGenericMethod(typeArgs);
+        }
+        catch (ArgumentException)
+        {
+            return null;
+        }
+    }
+
+    // 매개변수와 반환값의 모양 (Nullable<T>와 T는 같게 봄)
+    static string signatureShape(MethodInfo m)
+    {
+        static string shape(Type t)
+        {
+            if (t.IsGenericParameter)
+                return "!" + t.GenericParameterPosition;
+            if (t.IsArray)
+                return shape(t.GetElementType()!) + "[]";
+            if (t.IsGenericType)
+            {
+                var def = t.GetGenericTypeDefinition();
+                var args = t.GetGenericArguments();
+                if (def == typeof(Nullable<>))
+                    return shape(args[0]);
+                return def.FullName + "<" + string.Join("," , args.Select(shape)) + ">";
+            }
+            return t.FullName ?? t.Name;
+        }
+        return string.Join(";" , m.GetParameters().Select(p => shape(p.ParameterType))) + "->" + shape(m.ReturnType);
+    }
+
     BExpr convTo(BExpr x , Type t)
     {
         var r = convClr(x , t , x.Pos);
@@ -855,13 +950,22 @@ sealed class Finalizer
         fv.Clr = fv.Type.Clr;
         if (fv.Library is not null)
         {
-            var m = fv.Overload!.Method;
+            var o = fv.Overload!;
+            var m = o.Method;
             if (m.IsGenericMethodDefinition)
-                m = m.MakeGenericMethod(fv.TypeArgs!.Select(clr).ToArray());
+            {
+                if (instantiate(fv.Library , ref o , fv.TypeArgs!.Select(clr).ToArray()) is not MethodInfo made)
+                {
+                    error(fv.Pos , $"'{fv.Library.FullName}'을(를) ({string.Join(", " , fv.TypeArgs!.Select(t => t.Find().Show()))})(으)로 쓸수 없습니다.");
+                    return fv;
+                }
+                m = made;
+                fv.Overload = o;
+            }
             fv.Method = m;
             // 델리게이트 타입과 메서드의 모양이 같아야 함
             var ft = (FuncType)fv.Type;
-            var ps = m.GetParameters().Skip(fv.Overload.Hidden).Select(p => p.ParameterType).ToList();
+            var ps = m.GetParameters().Skip(o.Hidden).Select(p => p.ParameterType).ToList();
             bool same = ps.Count == ft.Params.Count && ps.Zip(ft.Params , (a , b) => a == b.Find().Clr).All(x => x)
                 && (Unifier.IsVoid(ft.Return) ? m.ReturnType == typeof(void) : m.ReturnType == ft.Return.Find().Clr);
             if (!same)

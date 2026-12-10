@@ -44,6 +44,54 @@ static class LibraryLoader
         });
     }
 
+    static readonly System.Collections.Concurrent.ConcurrentDictionary<MemberInfo , bool> nullableReturns = new();
+    static readonly System.Collections.Concurrent.ConcurrentDictionary<(MemberInfo, int) , bool> nullableFuncReturns = new();
+
+    /// <summary>where T : class인 제네릭 매개변수 T 자리가 T? (C#의 nullable 주석)</summary>
+    static bool nullableGeneric(Type t , IEnumerable<CustomAttributeData> attributes , MemberInfo member , int position)
+    {
+        if (!t.IsGenericParameter || (t.GenericParameterAttributes & GenericParameterAttributes.ReferenceTypeConstraint) == 0)
+            return false;
+        var flags = nullableFlags(attributes);
+        // 바이트 하나면 모든 자리, 배열이면 타입을 앞에서부터 센 자리
+        byte? flag = flags is null ? null : flags.Length == 1 ? flags[0] : position < flags.Length ? flags[position] : null;
+        for (MemberInfo? m = member ; flag is null && m is not null ; m = m.DeclaringType)
+            flag = nullableFlag(m.CustomAttributes , "NullableContextAttribute");
+        return flag == 2;
+    }
+
+    /// <summary>반환값이 where T : class인 T?: 스크립트에는 T?로 보임 (TryHead 같은 참조 타입 쪽 오버로드)</summary>
+    public static bool ReturnsNullable(MethodInfo m) => nullableReturns.GetOrAdd(m , _ =>
+        nullableGeneric(m.ReturnType , m.ReturnParameter.CustomAttributes , m , 0));
+
+    /// <summary>Func&lt;..., U?&gt; 매개변수 (U는 where U : class): 함수가 U?를 돌려줌</summary>
+    public static bool FuncReturnsNullable(ParameterInfo p)
+    {
+        var t = p.ParameterType;
+        if (!DelegateTypes.IsFunc(t))
+            return false;
+        var args = t.GetGenericArguments();
+        // 타입 인자가 모두 제네릭 매개변수면 nullable 주석은 [Func, 인자들...] 순서
+        if (!args.All(a => a.IsGenericParameter))
+            return false;
+        return nullableFuncReturns.GetOrAdd((p.Member, p.Position) , _ => nullableGeneric(args[^1] , p.CustomAttributes , p.Member , args.Length));
+    }
+
+    static byte[]? nullableFlags(IEnumerable<CustomAttributeData> attributes)
+    {
+        foreach (var a in attributes)
+        {
+            if (a.AttributeType.Namespace != "System.Runtime.CompilerServices" || a.AttributeType.Name != "NullableAttribute" || a.ConstructorArguments.Count != 1)
+                continue;
+            var value = a.ConstructorArguments[0].Value;
+            if (value is byte b)
+                return new[] { b };
+            if (value is IReadOnlyCollection<CustomAttributeTypedArgument> list)
+                return list.Select(x => x.Value is byte v ? v : (byte)0).ToArray();
+        }
+        return null;
+    }
+
     static byte? nullableFlag(IEnumerable<CustomAttributeData> attributes , string name)
     {
         foreach (var a in attributes)

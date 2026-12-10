@@ -46,7 +46,7 @@ public class MemberCallTests
     {
         J.Lines("""
             using Jyuno
-            xs = [3, 1, 2]
+            List<long> xs = [3, 1, 2]
             xs.Add 5
             xs.Sort
             Console.WriteLine xs
@@ -62,7 +62,7 @@ public class MemberCallTests
     {
         J.Lines("""
             using Jyuno
-            a = [3, 1, 2].ToArray
+            a = [3, 1, 2]
             a.Sort
             Console.WriteLine a.ToList
             c = 'q'

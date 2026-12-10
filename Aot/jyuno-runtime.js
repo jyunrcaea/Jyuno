@@ -2342,6 +2342,422 @@ const $ = (() => {
         }
     }
 
+    // ---------- F#의 Array 모듈 (Library/ArrayModule.cs와 같은 규칙, 순서, 메시지) ----------
+    const emptyArray = () => err('빈 배열입니다.');
+    const notFound = () => err('조건에 맞는 원소가 없습니다.');
+    const negativeCount = () => err('개수는 0 이상이어야 합니다.');
+    function sameLength(a, b) { if (a !== b) throw err('배열의 길이가 다릅니다.'); }
+    function alloc(t, n, v) {
+        if (n < 0) throw negativeCount();
+        limitCount(n);
+        return newList(t, new Array(n).fill(v));
+    }
+    function findIndex(a, f, back) {
+        list(a);
+        if (back) { for (let i = a.length - 1; i >= 0; i--) if (f(a[i])) return i; }
+        else { for (let i = 0; i < a.length; i++) if (f(a[i])) return i; }
+        return -1;
+    }
+    function bestOf(k, a, key, sign) {
+        if (list(a).length === 0) throw emptyArray();
+        let result = a[0], rk = key(result);
+        for (let i = 1; i < a.length; i++) {
+            const ki = key(a[i]);
+            if (Math.sign(k.cmp(ki, rk)) === sign) { result = a[i]; rk = ki; }
+        }
+        return result;
+    }
+    function insertMany(t, a, i, vs) {
+        const n = list(a).length;
+        if (i < 0 || i > n) throw index();
+        limitCount(n + list(vs).length);
+        return newList(t, a.slice(0, i).concat(vs, a.slice(i)));
+    }
+    function removeMany(t, a, i, n) {
+        if (i < 0 || n < 0 || i > list(a).length - n) throw index();
+        return newList(t, a.slice(0, i).concat(a.slice(i + n)));
+    }
+    /** Tuple (.NET의 ValueTuple, 값으로 비교) */
+    class JTuple extends JVal {
+        constructor(t, i) { super(); this.t = t; this.i = i; }
+        show() { let s = '('; for (let k = 0; k < this.i.length; k++) s += (k > 0 ? ', ' : '') + this.t[k].show(this.i[k]); return s + ')'; }
+        equals(o) {
+            if (!(o instanceof JTuple) || o.i.length !== this.i.length) return false;
+            for (let k = 0; k < this.i.length; k++) if (!this.t[k].eq(this.i[k], o.i[k])) return false;
+            return true;
+        }
+        compare(o) {
+            for (let k = 0; k < this.i.length; k++) { const c = this.t[k].cmp(this.i[k], o.i[k]); if (c !== 0) return c < 0 ? -1 : 1; }
+            return 0;
+        }
+        key() { let s = '('; for (const x of this.i) s += encKey(x) + ','; return s + ')'; }
+    }
+    const tup = (t, ...i) => new JTuple(t, i);
+    // 난수 (next n은 0 이상 n 미만)
+    const byRandom = (rf) => (n) => {
+        const r = rf();
+        if (!(r >= 0 && r < 1)) throw err('난수 함수는 0 이상 1 미만의 값을 돌려줘야 합니다.');
+        return Math.floor(r * n);
+    };
+    const withRandom = (r) => { nn(r); return (n) => r.next(n); };
+    const unseeded = (n) => Math.floor(random() * n);
+    function randomChoice(a, next) { if (list(a).length === 0) throw emptyArray(); return a[next(a.length)]; }
+    function randomChoices(t, a, n, next) {
+        if (n < 0) throw negativeCount();
+        if (list(a).length === 0 && n > 0) throw emptyArray();
+        limitCount(n);
+        const r = new Array(n);
+        for (let i = 0; i < n; i++) r[i] = a[next(a.length)];
+        return newList(t, r);
+    }
+    function randomSample(t, a, n, next) {
+        if (n < 0) throw negativeCount();
+        if (n > list(a).length) throw err('개수가 배열의 길이보다 큽니다.');
+        const pool = a.slice();
+        for (let i = 0; i < n; i++) {
+            const j = i + next(pool.length - i), x = pool[i];
+            pool[i] = pool[j];
+            pool[j] = x;
+        }
+        return newList(t, pool.slice(0, n));
+    }
+    function randomShuffled(t, a, next) { const r = list(a).slice(); shuffle(r, next); return newList(t, r); }
+    // T?를 돌려주는 함수 (값 타입 쪽 ArrayLibrary, 참조 타입 쪽 ArrayRefLibrary가 같음)
+    const ArrayOptions = {
+        TryItem_2: (t, a, i) => i >= 0 && i < list(a).length ? a[i] : null,
+        TryHead_1: (t, a) => list(a).length > 0 ? a[0] : null,
+        TryLast_1: (t, a) => list(a).length > 0 ? a[a.length - 1] : null,
+        TryExactlyOne_1: (t, a) => list(a).length === 1 ? a[0] : null,
+        TryFind_2: (t, a, f) => { const i = findIndex(a, f, false); return i >= 0 ? a[i] : null; },
+        TryFindBack_2: (t, a, f) => { const i = findIndex(a, f, true); return i >= 0 ? a[i] : null; },
+        Choose_2: (t, u, a, f) => { const r = []; for (const x of list(a)) { const v = f(x); if (v !== null) r.push(v); } return newList(u, r); },
+        Pick_2: (t, u, a, f) => { for (const x of list(a)) { const v = f(x); if (v !== null) return v; } throw notFound(); },
+        TryPick_2: (t, u, a, f) => { for (const x of list(a)) { const v = f(x); if (v !== null) return v; } return null; },
+    };
+    const ArrayModule = {
+        Create_2: (t, n, v) => alloc(t, n, v),
+        Replicate_2: (t, n, v) => alloc(t, n, v),
+        ZeroCreate_1: (t, n) => alloc(t, n, t.def),
+        Init_2: (t, n, f) => { const r = alloc(t, n, t.def); for (let i = 0; i < r.length; i++) r[i] = f(i); return r; },
+        Empty_0: (t) => newList(t, []),
+        Singleton_1: (t, v) => newList(t, [v]),
+        OfList_1: (t, l) => newList(t, list(l).slice()),
+        Unfold_2: (t, s, state, g) => {
+            const r = newList(t, []);
+            for (;;) {
+                const next = g(state);
+                if (next === null) return r;
+                limitCount(r.length + 1);
+                r.push(next.i[0]);
+                state = next.i[1];
+            }
+        },
+        Length_1: (t, a) => list(a).length,
+        IsEmpty_1: (t, a) => list(a).length === 0,
+        Get_2: (t, a, i) => at(a, i),
+        Item_2: (t, a, i) => at(a, i),
+        Set_3: (t, a, i, v) => set(a, i, v),
+        Head_1: (t, a) => { if (list(a).length === 0) throw emptyArray(); return a[0]; },
+        Last_1: (t, a) => { if (list(a).length === 0) throw emptyArray(); return a[a.length - 1]; },
+        ExactlyOne_1: (t, a) => { if (list(a).length !== 1) throw err('배열의 원소가 하나가 아닙니다.'); return a[0]; },
+        ...ArrayOptions,
+        Tail_1: (t, a) => { if (list(a).length === 0) throw emptyArray(); return newList(t, a.slice(1)); },
+        Append_2: (t, a, b) => { limitCount(list(a).length + list(b).length); return newList(t, a.concat(b)); },
+        Concat_1: (t, arrays) => {
+            let n = 0;
+            for (const a of list(arrays)) n += list(a).length;
+            limitCount(n);
+            const r = [];
+            for (const a of arrays) for (let i = 0; i < a.length; i++) r.push(a[i]);
+            return newList(t, r);
+        },
+        Sub_3: (t, a, start, n) => { if (start < 0 || n < 0 || start > list(a).length - n) throw index(); return newList(t, a.slice(start, start + n)); },
+        Blit_5: (t, src, si, dst, di, n) => {
+            if (si < 0 || di < 0 || n < 0 || si > list(src).length - n || di > list(dst).length - n) throw index();
+            const part = src.slice(si, si + n);
+            for (let k = 0; k < n; k++) dst[di + k] = part[k];
+        },
+        Fill_4: (t, a, start, n, v) => { if (start < 0 || n < 0 || start > list(a).length - n) throw index(); a.fill(v, start, start + n); },
+        Rev_1: (t, a) => newList(t, list(a).slice().reverse()),
+        Take_2: (t, a, n) => { if (n < 0) throw negativeCount(); if (n > list(a).length) throw index(); return newList(t, a.slice(0, n)); },
+        Skip_2: (t, a, n) => { if (n > list(a).length) throw index(); return newList(t, a.slice(Math.max(n, 0))); },
+        Truncate_2: (t, a, n) => newList(t, list(a).slice(0, Math.min(Math.max(n, 0), a.length))),
+        TakeWhile_2: (t, a, f) => { let i = 0; while (i < list(a).length && f(a[i])) i++; return newList(t, a.slice(0, i)); },
+        SkipWhile_2: (t, a, f) => { let i = 0; while (i < list(a).length && f(a[i])) i++; return newList(t, a.slice(i)); },
+        SplitAt_2: (t, a, i) => {
+            if (i < 0) throw negativeCount();
+            if (i > list(a).length) throw index();
+            return tup([T.ref, T.ref], newList(t, a.slice(0, i)), newList(t, a.slice(i)));
+        },
+        ChunkBySize_2: (t, a, size) => {
+            if (size <= 0) throw err('크기는 1 이상이어야 합니다.');
+            const r = [];
+            for (let i = 0; i < list(a).length; i += size) r.push(newList(t, a.slice(i, i + size)));
+            return r;
+        },
+        SplitInto_2: (t, a, count) => {
+            if (count <= 0) throw err('개수는 1 이상이어야 합니다.');
+            const n = list(a).length, parts = Math.min(count, n), r = [];
+            if (parts === 0) return r;
+            const size = Math.floor(n / parts), extra = n % parts;
+            let k = 0;
+            for (let i = 0; i < parts; i++) {
+                const len = size + (i < extra ? 1 : 0);
+                r.push(newList(t, a.slice(k, k + len)));
+                k += len;
+            }
+            return r;
+        },
+        Windowed_2: (t, a, size) => {
+            if (size <= 0) throw err('크기는 1 이상이어야 합니다.');
+            const n = list(a).length;
+            if (size > n) return [];
+            limitCount((n - size + 1) * size);
+            const r = [];
+            for (let i = 0; i + size <= n; i++) r.push(newList(t, a.slice(i, i + size)));
+            return r;
+        },
+        InsertAt_3: (t, a, i, v) => insertMany(t, a, i, [v]),
+        InsertManyAt_3: (t, a, i, vs) => insertMany(t, a, i, vs),
+        RemoveAt_2: (t, a, i) => { const n = list(a).length; if (i < 0 || i >= n) throw index(); return removeMany(t, a, i, 1); },
+        RemoveManyAt_3: (t, a, i, n) => removeMany(t, a, i, n),
+        UpdateAt_3: (t, a, i, v) => { const n = list(a).length; if (i < 0 || i >= n) throw index(); const r = newList(t, a.slice()); r[i] = v; return r; },
+        Map_2: (t, u, a, f) => { const r = new Array(list(a).length); for (let i = 0; i < r.length; i++) r[i] = f(a[i]); return newList(u, r); },
+        Mapi_2: (t, u, a, f) => { const r = new Array(list(a).length); for (let i = 0; i < r.length; i++) r[i] = f(i, a[i]); return newList(u, r); },
+        Map2_3: (t1, t2, u, a, b, f) => {
+            sameLength(list(a).length, list(b).length);
+            const r = new Array(a.length);
+            for (let i = 0; i < r.length; i++) r[i] = f(a[i], b[i]);
+            return newList(u, r);
+        },
+        Mapi2_3: (t1, t2, u, a, b, f) => {
+            sameLength(list(a).length, list(b).length);
+            const r = new Array(a.length);
+            for (let i = 0; i < r.length; i++) r[i] = f(i, a[i], b[i]);
+            return newList(u, r);
+        },
+        Map3_4: (t1, t2, t3, u, a, b, c, f) => {
+            sameLength(list(a).length, list(b).length);
+            sameLength(a.length, list(c).length);
+            const r = new Array(a.length);
+            for (let i = 0; i < r.length; i++) r[i] = f(a[i], b[i], c[i]);
+            return newList(u, r);
+        },
+        Collect_2: (t, u, a, f) => {
+            const r = [];
+            for (const x of list(a)) {
+                const part = list(f(x));
+                limitCount(r.length + part.length);
+                for (let i = 0; i < part.length; i++) r.push(part[i]);
+            }
+            return newList(u, r);
+        },
+        Indexed_1: (t, a) => list(a).map((x, i) => tup([T.i32, t], i, x)),
+        Permute_2: (t, a, f) => {
+            const n = list(a).length, r = new Array(n), seen = new Array(n).fill(false);
+            for (let i = 0; i < n; i++) {
+                const j = f(i);
+                if (j < 0 || j >= n || seen[j]) throw err('순열이 아닙니다.');
+                seen[j] = true;
+                r[j] = a[i];
+            }
+            return newList(t, r);
+        },
+        MapFold_3: (t, s, u, a, state, f) => {
+            const r = new Array(list(a).length);
+            for (let i = 0; i < r.length; i++) { const p = f(state, a[i]); r[i] = p.i[0]; state = p.i[1]; }
+            return tup([T.ref, s], newList(u, r), state);
+        },
+        MapFoldBack_3: (t, s, u, a, state, f) => {
+            const r = new Array(list(a).length);
+            for (let i = r.length - 1; i >= 0; i--) { const p = f(a[i], state); r[i] = p.i[0]; state = p.i[1]; }
+            return tup([T.ref, s], newList(u, r), state);
+        },
+        Iter_2: (t, a, f) => { for (let i = 0; i < list(a).length; i++) f(a[i]); },
+        Iteri_2: (t, a, f) => { for (let i = 0; i < list(a).length; i++) f(i, a[i]); },
+        Iter2_3: (t1, t2, a, b, f) => { sameLength(list(a).length, list(b).length); for (let i = 0; i < a.length; i++) f(a[i], b[i]); },
+        Iteri2_3: (t1, t2, a, b, f) => { sameLength(list(a).length, list(b).length); for (let i = 0; i < a.length; i++) f(i, a[i], b[i]); },
+        Filter_2: (t, a, f) => { const r = []; for (const x of list(a)) if (f(x)) r.push(x); return newList(t, r); },
+        Where_2: (t, a, f) => { const r = []; for (const x of list(a)) if (f(x)) r.push(x); return newList(t, r); },
+        Partition_2: (t, a, f) => {
+            const yes = [], no = [];
+            for (const x of list(a)) (f(x) ? yes : no).push(x);
+            return tup([T.ref, T.ref], newList(t, yes), newList(t, no));
+        },
+        Distinct_1: (t, a) => { const seen = new Slots(), r = []; for (const x of list(a)) if (seen.index(x) < 0) { seen.add(x, true); r.push(x); } return newList(t, r); },
+        DistinctBy_2: (t, k, a, f) => {
+            const seen = new Slots(), r = [];
+            for (const x of list(a)) { const key = f(x); if (seen.index(key) < 0) { seen.add(key, true); r.push(x); } }
+            return newList(t, r);
+        },
+        Except_2: (t, a, items) => {
+            const seen = new Slots(), r = [];
+            for (const x of list(items)) if (seen.index(x) < 0) seen.add(x, true);
+            for (const x of list(a)) if (seen.index(x) < 0) { seen.add(x, true); r.push(x); }
+            return newList(t, r);
+        },
+        Exists_2: (t, a, f) => { for (const x of list(a)) if (f(x)) return true; return false; },
+        Exists2_3: (t1, t2, a, b, f) => { sameLength(list(a).length, list(b).length); for (let i = 0; i < a.length; i++) if (f(a[i], b[i])) return true; return false; },
+        ForAll_2: (t, a, f) => { for (const x of list(a)) if (!f(x)) return false; return true; },
+        ForAll2_3: (t1, t2, a, b, f) => { sameLength(list(a).length, list(b).length); for (let i = 0; i < a.length; i++) if (!f(a[i], b[i])) return false; return true; },
+        Find_2: (t, a, f) => { const i = findIndex(a, f, false); if (i < 0) throw notFound(); return a[i]; },
+        FindBack_2: (t, a, f) => { const i = findIndex(a, f, true); if (i < 0) throw notFound(); return a[i]; },
+        FindIndex_2: (t, a, f) => { const i = findIndex(a, f, false); if (i < 0) throw notFound(); return i; },
+        FindIndexBack_2: (t, a, f) => { const i = findIndex(a, f, true); if (i < 0) throw notFound(); return i; },
+        TryFindIndex_2: (t, a, f) => { const i = findIndex(a, f, false); return i >= 0 ? i : null; },
+        TryFindIndexBack_2: (t, a, f) => { const i = findIndex(a, f, true); return i >= 0 ? i : null; },
+        Fold_3: (t, s, a, state, f) => { for (const x of list(a)) state = f(state, x); return state; },
+        FoldBack_3: (t, s, a, state, f) => { for (let i = list(a).length - 1; i >= 0; i--) state = f(a[i], state); return state; },
+        Fold2_4: (t1, t2, s, a, b, state, f) => { sameLength(list(a).length, list(b).length); for (let i = 0; i < a.length; i++) state = f(state, a[i], b[i]); return state; },
+        FoldBack2_4: (t1, t2, s, a, b, state, f) => { sameLength(list(a).length, list(b).length); for (let i = a.length - 1; i >= 0; i--) state = f(a[i], b[i], state); return state; },
+        Reduce_2: (t, a, f) => { if (list(a).length === 0) throw emptyArray(); let acc = a[0]; for (let i = 1; i < a.length; i++) acc = f(acc, a[i]); return acc; },
+        ReduceBack_2: (t, a, f) => { if (list(a).length === 0) throw emptyArray(); let acc = a[a.length - 1]; for (let i = a.length - 2; i >= 0; i--) acc = f(a[i], acc); return acc; },
+        Scan_3: (t, s, a, state, f) => {
+            const r = alloc(s, list(a).length + 1, s.def);
+            r[0] = state;
+            for (let i = 0; i < a.length; i++) r[i + 1] = state = f(state, a[i]);
+            return r;
+        },
+        ScanBack_3: (t, s, a, state, f) => {
+            const r = alloc(s, list(a).length + 1, s.def);
+            r[r.length - 1] = state;
+            for (let i = a.length - 1; i >= 0; i--) r[i] = state = f(a[i], state);
+            return r;
+        },
+        Sum_1: (t, a) => { let acc = t.from(0); for (const x of list(a)) acc = t.add(acc, x); return acc; },
+        SumBy_2: (t, u, a, f) => { let acc = u.from(0); for (const x of list(a)) acc = u.add(acc, f(x)); return acc; },
+        Average_1: (t, a) => { if (list(a).length === 0) throw emptyArray(); let sum = 0; for (const x of a) sum += Number(x); return sum / a.length; },
+        AverageBy_2: (t, u, a, f) => { if (list(a).length === 0) throw emptyArray(); let sum = 0; for (const x of a) sum += Number(f(x)); return sum / a.length; },
+        Max_1: (t, a) => bestOf(t, a, (x) => x, 1),
+        Min_1: (t, a) => bestOf(t, a, (x) => x, -1),
+        MaxBy_2: (t, k, a, f) => bestOf(k, a, f, 1),
+        MinBy_2: (t, k, a, f) => bestOf(k, a, f, -1),
+        CountBy_2: (t, k, a, f) => {
+            const index = new Slots(), keys = [], counts = [];
+            for (const x of list(a)) {
+                const key = nk(f(x)), i = index.index(key);
+                if (i < 0) { index.add(key, keys.length); keys.push(key); counts.push(1); }
+                else counts[index.v[i]]++;
+            }
+            return keys.map((key, i) => tup([k, T.i32], key, counts[i]));
+        },
+        GroupBy_2: (t, k, a, f) => {
+            const index = new Slots(), keys = [], groups = [];
+            for (const x of list(a)) {
+                const key = nk(f(x)), i = index.index(key);
+                if (i < 0) { index.add(key, keys.length); keys.push(key); groups.push([x]); }
+                else groups[index.v[i]].push(x);
+            }
+            return keys.map((key, i) => tup([k, T.ref], key, newList(t, groups[i])));
+        },
+        CompareWith_3: (t, a, b, f) => {
+            const n = Math.min(list(a).length, list(b).length);
+            for (let i = 0; i < n; i++) { const c = f(a[i], b[i]); if (c !== 0) return c; }
+            return a.length < b.length ? -1 : a.length > b.length ? 1 : 0;
+        },
+        Zip_2: (t1, t2, a, b) => { sameLength(list(a).length, list(b).length); return a.map((x, i) => tup([t1, t2], x, b[i])); },
+        Zip3_3: (t1, t2, t3, a, b, c) => {
+            sameLength(list(a).length, list(b).length);
+            sameLength(a.length, list(c).length);
+            return a.map((x, i) => tup([t1, t2, t3], x, b[i], c[i]));
+        },
+        Unzip_1: (t1, t2, ps) => {
+            const a = [], b = [];
+            for (const p of list(ps)) { a.push(p.i[0]); b.push(p.i[1]); }
+            return tup([T.ref, T.ref], newList(t1, a), newList(t2, b));
+        },
+        Unzip3_1: (t1, t2, t3, ps) => {
+            const a = [], b = [], c = [];
+            for (const p of list(ps)) { a.push(p.i[0]); b.push(p.i[1]); c.push(p.i[2]); }
+            return tup([T.ref, T.ref, T.ref], newList(t1, a), newList(t2, b), newList(t3, c));
+        },
+        Pairwise_1: (t, a) => { const r = []; for (let i = 0; i + 1 < list(a).length; i++) r.push(tup([t, t], a[i], a[i + 1])); return r; },
+        AllPairs_2: (t1, t2, a, b) => {
+            limitCount(list(a).length * list(b).length);
+            const r = [];
+            for (const x of a) for (const y of b) r.push(tup([t1, t2], x, y));
+            return r;
+        },
+        Transpose_1: (t, arrays) => {
+            if (list(arrays).length === 0) return [];
+            const n = list(arrays[0]).length;
+            for (const a of arrays) sameLength(list(a).length, n);
+            const r = [];
+            for (let j = 0; j < n; j++) {
+                const row = new Array(arrays.length);
+                for (let i = 0; i < arrays.length; i++) row[i] = arrays[i][j];
+                r.push(newList(t, row));
+            }
+            return r;
+        },
+        SortInPlace_1: (t, a) => sortInPlace(list(a), t.cmp),
+        SortInPlaceBy_2: (t, k, a, f) => { const r = sortedBy(t, k, list(a), f, false); for (let i = 0; i < r.length; i++) a[i] = r[i]; },
+        SortInPlaceWith_2: (t, a, f) => sortInPlace(list(a), (x, y) => f(x, y)),
+        SortBy_2: (t, k, a, f) => sortedBy(t, k, list(a), f, false),
+        SortByDescending_2: (t, k, a, f) => sortedBy(t, k, list(a), f, true),
+        SortDescending_1: (t, a) => sortedBy(t, t, list(a), (x) => x, true),
+        SortWith_2: (t, a, f) => { const r = list(a).slice(); sortInPlace(r, (x, y) => f(x, y)); return newList(t, r); },
+        RandomChoiceBy_2: (t, a, rf) => randomChoice(a, byRandom(rf)),
+        RandomChoiceWith_2: (t, a, r) => randomChoice(a, withRandom(r)),
+        RandomChoicesBy_3: (t, a, n, rf) => randomChoices(t, a, n, byRandom(rf)),
+        RandomChoicesWith_3: (t, a, n, r) => randomChoices(t, a, n, withRandom(r)),
+        RandomSampleBy_3: (t, a, n, rf) => randomSample(t, a, n, byRandom(rf)),
+        RandomSampleWith_3: (t, a, n, r) => randomSample(t, a, n, withRandom(r)),
+        RandomShuffleBy_2: (t, a, rf) => randomShuffled(t, a, byRandom(rf)),
+        RandomShuffleWith_2: (t, a, r) => randomShuffled(t, a, withRandom(r)),
+        RandomShuffleInPlaceBy_2: (t, a, rf) => shuffle(list(a), byRandom(rf)),
+        RandomShuffleInPlaceWith_2: (t, a, r) => shuffle(list(a), withRandom(r)),
+    };
+    const ArrayRandomLibrary = {
+        RandomChoice_1: (t, a) => randomChoice(a, unseeded),
+        RandomChoices_2: (t, a, n) => randomChoices(t, a, n, unseeded),
+        RandomSample_2: (t, a, n) => randomSample(t, a, n, unseeded),
+        RandomShuffle_1: (t, a) => randomShuffled(t, a, unseeded),
+        RandomShuffleInPlace_1: (t, a) => shuffle(list(a), unseeded),
+    };
+    // 문법이 부르는 함수 (Library/Ranges.cs의 RangeLibrary): xs[a..b], xs[^k], [a, ...xs]
+    function sliceRange(n, start, startFromEnd, end, endFromEnd) {
+        const s = startFromEnd ? n - start : start, e = endFromEnd ? n - end : end;
+        if (s < 0 || e > n || s > e) throw index();
+        return [s, e];
+    }
+    function fromEndIndex(n, k) { const i = n - k; if (i < 0 || i >= n) throw index(); return i; }
+    function spread(t, parts) {
+        let n = 0;
+        for (const p of parts) { if (p === null || p === undefined) throw nullRef(); n += p.length; }
+        limitCount(n);
+        const r = [];
+        for (const p of parts) for (let i = 0; i < p.length; i++) r.push(p[i]);
+        return newList(t, r);
+    }
+    const RangeLibrary = {
+        // Slice<T>(T[] 또는 List<T>, ...)는 타입을 먼저 받음, Slice(string, ...)는 받지 않음
+        Slice_5: (...a) => {
+            if (a.length === 6) {
+                const [t, xs, s, sf, e, ef] = a;
+                const [b, end] = sliceRange(list(xs).length, s, sf, e, ef);
+                return newList(t, xs.slice(b, end));
+            }
+            const [str, s, sf, e, ef] = a;
+            const [b, end] = sliceRange(nn(str).length, s, sf, e, ef);
+            return str.substring(b, end);
+        },
+        FromEnd_2: (...a) => {
+            const xs = a.length === 3 ? a[1] : a[0], k = a[a.length - 1];
+            if (xs === null || xs === undefined) throw nullRef();
+            return xs[fromEndIndex(xs.length, k)];
+        },
+        Spread_1: (t, parts) => spread(t, parts),
+        SpreadList_1: (t, parts) => spread(t, parts),
+    };
+    const TupleLibrary = {
+        Create_2: (ta, tb, a, b) => tup([ta, tb], a, b),
+        Create_3: (ta, tb, tc, a, b, c) => tup([ta, tb, tc], a, b, c),
+        Item1_1: (...a) => a[a.length - 1].i[0],
+        Item2_1: (...a) => a[a.length - 1].i[1],
+        Item3_1: (...a) => a[a.length - 1].i[2],
+    };
+
     // ---------- 표준 라이브러리 (이름_매개변수 수, 제네릭은 타입을 먼저 받음) ----------
     const out = (text) => c.io.write(text);
     const L = {
@@ -2603,7 +3019,12 @@ const $ = (() => {
             Copy_1: (t, a) => newList(t, list(a).slice()),
             Slice_3: (t, a, start, n) => { if (start < 0 || n < 0 || start > list(a).length - n) throw index(); return newList(t, a.slice(start, start + n)); },
             BinarySearch_2: (t, a, x) => search(t, list(a), x),
+            ...ArrayModule,
         },
+        ArrayRefLibrary: ArrayOptions,
+        ArrayRandomLibrary,
+        RangeLibrary,
+        TupleLibrary,
     };
 
     function lastIndexOf(t, l, x) {

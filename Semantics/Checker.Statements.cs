@@ -8,6 +8,8 @@ sealed partial class Checker
     {
         foreach (var stmt in statements)
         {
+            if (lambdaDefinitions.Remove(stmt , out var defined))
+                lambdaPending.Remove(defined);
             var b = bindStatement(stmt , c , topLevel);
             if (b is not null)
             {
@@ -105,6 +107,7 @@ sealed partial class Checker
                 if (l.Target is not null)
                 {
                     target = bindExpr(l.Target , c);
+                    settle(target.Type);
                     var tt = target.Type.Find();
                     if (tt is TypeVar || Unifier.IsValueType(Unifier.Underlying(tt)) || Unifier.StructOf(tt) is not null)
                         error(c , l.Target.Pos , $"lock의 대상은 참조 타입(리스트, 배열, 문자열, object 등)이어야 합니다. ('{tt.Show()}')");
@@ -297,7 +300,11 @@ sealed partial class Checker
         null => false,
         LambdaExpr l => !l.Params.Any(p => p.Name == name) && assigns(l.Body , name),
         MemberExpr m => lambdaAssigns(m.Target , name),
-        IndexExpr ix => lambdaAssigns(ix.Target , name) || lambdaAssigns(ix.Index , name),
+        IndexExpr ix => lambdaAssigns(ix.Target , name) || ix.Items.Any(x => lambdaAssigns(x , name)),
+        ArrayCreationExpr ac => ac.Items.Any(x => lambdaAssigns(x , name)),
+        SpreadExpr sp => lambdaAssigns(sp.Operand , name),
+        RangeExpr r => lambdaAssigns(r.Start , name) || lambdaAssigns(r.End , name),
+        FromEndExpr fe => lambdaAssigns(fe.Operand , name),
         CallExpr call => lambdaAssigns(call.Callee , name) || call.Args.Any(a => lambdaAssigns(a , name)),
         FuncRefExpr fr => lambdaAssigns(fr.Target , name),
         UnaryExpr u => lambdaAssigns(u.Operand , name),
@@ -314,6 +321,7 @@ sealed partial class Checker
     BStmt bindFor(ForStmt f , Ctx c)
     {
         var source = bindExpr(f.Source , c);
+        settle(source.Type);
         var t = source.Type.Find();
         JType element;
         ForKind kind;
@@ -552,6 +560,7 @@ sealed partial class Checker
     BStmt? bindAssign(AssignStmt a , Ctx c)
     {
         BExpr target;
+        BBlock? prefix = null;
         if (a.Target is NameExpr n)
         {
             var sym = lookup(n.Name , c , n.Global , n.Pos , quiet: true);
@@ -659,9 +668,40 @@ sealed partial class Checker
         else if (a.Target is IndexExpr ix)
         {
             var obj = bindExpr(ix.Target , c);
+            if (!singleIndex(ix , c) || obj is BError)
+                return null;
+            settle(obj.Type);
             if (obj.Type.Find() is ClrType && indexer(obj , set: true) is LibraryFunctionSymbol setter)
+            {
+                if (ix.Index is RangeExpr or FromEndExpr)
+                {
+                    error(c , ix.Index.Pos , $"'{obj.Type.Find().Show()}'에는 범위나 끝에서 센 인덱스(^)를 쓸수 없습니다.");
+                    return null;
+                }
                 return assignIndexer(a , ix , obj , setter , c);
-            var idx = bindIndexValue(ix.Index , c);
+            }
+            if (ix.Index is RangeExpr)
+            {
+                error(c , ix.Index.Pos , "범위(a..b)에는 대입할수 없습니다. 범위는 새 배열을 만듭니다.");
+                return null;
+            }
+            BExpr idx;
+            if (ix.Index is FromEndExpr fe)
+            {
+                // xs[^k] = v: xs[xs.Length - k] (xs가 변수가 아니면 임시 변수에 한번만 계산)
+                var k = bindIndexValue(fe.Operand , c);
+                if (!rereadable(obj))
+                {
+                    var v = new VariableSymbol { Name = "tmp" , Type = obj.Type , Scope = VarScope.Local , Owner = c.Body , Pos = obj.Pos , Unit = c.Unit };
+                    c.Body.Locals.Add(v);
+                    prefix = new BBlock { Line = a.Pos.Line };
+                    prefix.Statements.Add(new BAssign { Target = new BVar { Symbol = v , Type = v.Type , Pos = obj.Pos } , Value = obj , Line = a.Pos.Line });
+                    obj = new BVar { Symbol = v , Type = v.Type , Pos = obj.Pos };
+                }
+                idx = fromEnd(obj , k , fe.Pos);
+            }
+            else
+                idx = bindIndexValue(ix.Index , c);
             var t = obj.Type.Find();
             JType element;
             if (t is ListType l)
@@ -711,7 +751,12 @@ sealed partial class Checker
             return null;
         }
         value = coerce(value , target.Type , c , a.Value.Pos , "대입할 값");
-        return new BAssign { Target = target , Value = value , Compound = a.Op is not null };
+        var assign = new BAssign { Target = target , Value = value , Compound = a.Op is not null };
+        if (prefix is null)
+            return assign;
+        assign.Line = a.Pos.Line;
+        prefix.Statements.Add(assign);
+        return prefix;
     }
 
     // d[k] = v: 라이브러리 타입의 인덱서 (쓰는 함수 호출). 복합 대입은 대상과 인덱스를 임시 변수에 한번만 계산

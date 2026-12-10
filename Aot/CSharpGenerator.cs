@@ -670,6 +670,20 @@ sealed class CSharpGenerator
             case BList list:
             {
                 var items = list.Items.Select(i => expr(i , body)).ToList();
+                if (list.Clr.IsArray)
+                {
+                    string et = type(list.Clr.GetElementType()!);
+                    if (items.Count > 0)
+                        return $"new {et}[] {{ {string.Join(", " , items)} }}";
+                    // 배열의 배열: new int[0][]
+                    string suffix = "";
+                    while (et.EndsWith("[]" , StringComparison.Ordinal))
+                    {
+                        et = et.Substring(0 , et.Length - 2);
+                        suffix += "[]";
+                    }
+                    return $"new {et}[0]{suffix}";
+                }
                 string t = type(list.Clr);
                 return items.Count == 0 ? $"new {t}(0)" : $"new {t}({items.Count}) {{ {string.Join(", " , items)} }}";
             }

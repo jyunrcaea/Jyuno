@@ -18,7 +18,8 @@ Jyuno 스크립트는 프로그램이 넣어준 함수만 쓸수 있으므로, �
 ## 2.0에서 바뀐 것
 - 중괄호 블록, 네임스페이스, `using`, `import`, .NET 이름의 라이브러리 (`Console.WriteLine`, `List.Add`)
 - .NET 기본 자료형 (`int`, `long`, `double`, `string`, `T?` 등)과 타입 추론: 타입을 적지 않아도 되지만, 타입 오류는 실행하기 전에 나옵니다.
-- 함수 선언 `long Mul, int x, long y { ... }`, `auto` 함수, 함수 값 `:F`, 람다 `{ x => x * 2 }`, `constexpr`
+- 함수 선언 `long Mul { int x, long y => ... }`(호이스팅됨), `auto` 함수, 함수 값 `:F`, 람다 `{ x => x * 2 }`, `constexpr`, 연산자 오버로드 `Vec2 operator+ { Vec2 a, Vec2 b => ... }` (preview.5)
+- 배열 `int[]`, `int[10]`, `int[] n`, 컬렉션 식 `[1, 2, 3]`(받는 자리의 타입을 따름, 없으면 배열), 슬라이스 `xs[1..^2]`, 스프레드 `[1, ...xs]`, F#의 `Array` 모듈 전체(`Array.Map`, `Array.Fold` 등), 튜플 (preview.5)
 - 실행 방식 두 가지 (Interpret, JIT). 결과는 같고, JIT가 더 빠릅니다.
 - 멤버 호출 `s.Trim`, `xs.Add 4`와 스레드 `Jyuno.Thread { }`, `yield { }`, `lock { }` (프리뷰)
 - AOT(Native C#)와 Native JS: 스크립트를 C# 코드나 JavaScript 파일 하나로 바꿈 (프리뷰)
@@ -30,7 +31,7 @@ Jyuno 스크립트는 프로그램이 넣어준 함수만 쓸수 있으므로, �
 ```
 using Jyuno
 
-auto Add2, x, y {
+auto Add2 { x, y =>
     return x + y
 }
 

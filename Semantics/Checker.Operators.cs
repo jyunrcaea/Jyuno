@@ -11,12 +11,26 @@ sealed partial class Checker
         BinaryOp.Xor => "^", BinaryOp.AndAlso => "&&", BinaryOp.OrElse => "||", BinaryOp.Coalesce => "??", _ => "?"
     };
 
+    static string unaryKey(UnaryOp op) => op switch { UnaryOp.Negate => "-x" , UnaryOp.Complement => "~x" , UnaryOp.Not => "!x" , _ => "+x" };
+
     BExpr bindUnary(UnaryExpr u , Ctx c)
     {
         if (u.Op == UnaryOp.Not)
+        {
+            // !x: 스크립트의 operator!가 있고 x가 클래스나 구조체일 때만
+            if (program.Operators.ContainsKey("!x"))
+            {
+                var operand = bindExpr(u.Operand , c);
+                if (operand.Type.Find() is UserType && scriptOperator("!x" , new[] { operand } , c , u.Pos) is BExpr notOp)
+                    return notOp;
+                return new BUnary { Op = u.Op , Operand = coerce(operand , PrimType.Bool , c , u.Operand.Pos , "'!'의 피연산자") , Type = PrimType.Bool };
+            }
             return new BUnary { Op = u.Op , Operand = condition(u.Operand , c) , Type = PrimType.Bool };
+        }
         var x = bindExpr(u.Operand , c);
         var t = x.Type.Find();
+        if (t is UserType && scriptOperator(unaryKey(u.Op) , new[] { x } , c , u.Pos) is BExpr scriptOp)
+            return scriptOp;
         if (t is ClrType && libraryOperator(u.Op switch { UnaryOp.Negate => "-x" , UnaryOp.Complement => "~x" , _ => "+x" } , new[] { x } , c , u.Pos) is BExpr userOp)
             return userOp;
         var inner = Unifier.Underlying(t);
@@ -84,6 +98,14 @@ sealed partial class Checker
         }
         var lt = l.Type.Find();
         var rt = r.Type.Find();
+        // 스크립트가 선언한 연산자 (Vec2 operator+). != 만 없으면 ==의 반대
+        if ((lt is UserType || rt is UserType) && program.Operators.Count > 0 && !isNullLiteral(l) && !isNullLiteral(r))
+        {
+            if (scriptOperator(opText(op) , new[] { l , r } , c , pos) is BExpr scriptOp)
+                return scriptOp;
+            if (op == BinaryOp.Ne && scriptOperator("==" , new[] { l , r } , c , pos) is BExpr eqOp)
+                return new BUnary { Op = UnaryOp.Not , Operand = coerce(eqOp , PrimType.Bool , c , pos , "'=='의 결과") , Type = PrimType.Bool , Pos = pos };
+        }
         // 라이브러리 타입의 연산자 (TimeSpan + TimeSpan 등). 문자열 잇기가 먼저
         if ((lt is ClrType || rt is ClrType) && !(op == BinaryOp.Add && (Unifier.IsString(lt) || Unifier.IsString(rt)))
             && libraryOperator(opText(op) , new[] { l , r } , c , pos) is BExpr userOp)
@@ -153,6 +175,47 @@ sealed partial class Checker
         error(c , pos , "알수 없는 연산자입니다.");
         node.Type = new TypeVar();
         return node;
+    }
+
+    /// <summary>
+    /// 스크립트의 연산자 오버로드 중 피연산자의 타입에 맞는 것 (같은 타입이 암시적 변환보다 먼저). 없으면 null
+    /// </summary>
+    BExpr? scriptOperator(string key , BExpr[] operands , Ctx c , SourcePos pos)
+    {
+        if (!program.Operators.TryGetValue(key , out var list))
+            return null;
+        FunctionSymbol? best = null;
+        int bestScore = -1;
+        bool ambiguous = false;
+        foreach (var f in list.ToList())
+        {
+            if (f.Decl.Params.Count != operands.Length || !validOperator(f , list))
+                continue;
+            int score = 0;
+            for (int i = 0 ; i < operands.Length && score >= 0 ; i++)
+            {
+                var a = operands[i].Type.Find();
+                var p = f.DeclaredParams[i]!;
+                score = Unifier.SameType(a , p) ? score + 2
+                    : a is TypeVar tv ? (Unifier.KindAccepts(tv , p) ? score + 1 : -1)
+                    : Unifier.Implicit(a , p) ? score + 1 : -1;
+            }
+            if (score < 0)
+                continue;
+            if (score > bestScore)
+            {
+                best = f;
+                bestScore = score;
+                ambiguous = false;
+            }
+            else if (score == bestScore)
+                ambiguous = true;
+        }
+        if (best is null)
+            return null;
+        if (ambiguous)
+            error(c , pos , $"'{best.Name}' 중 ({string.Join(", " , operands.Select(o => o.Type.Find().Show()))})에 맞는 것이 여럿입니다.");
+        return callScript(best , operands.Select(o => (Expr)new PreboundExpr { Bound = o , Pos = o.Pos }).ToList() , c , pos , null);
     }
 
     /// <summary>

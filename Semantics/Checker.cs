@@ -79,12 +79,16 @@ sealed partial class Checker
         collectGlobals(unit , unit.Syntax.Statements , c);
         bindNamespaceConsts(unit , unit.Syntax.Statements , program.Root);
         resolveUsings(unit);
+        collectLambdaDefinitions(unit , c);
         unit.Block = new BBlock { Line = 1 };
         bindStatements(unit.Syntax.Statements , unit.Block , c , topLevel: true);
         // 타입을 모두 적은 함수는 부르지 않아도 검사 (auto 함수는 부르는 곳의 타입으로 검사)
         foreach (var t in program.Types.Where(t => t.Unit == unit).ToList())
             ensureResolved(t);
-        foreach (var f in program.Functions.Where(f => f.Unit == unit && !f.Generic && f.Instances.Count == 0).ToList())
+        foreach (var list in program.Operators.Values)
+            foreach (var f in list.Where(f => f.Unit == unit).ToList())
+                validOperator(f , list);
+        foreach (var f in program.Functions.Where(f => f.Unit == unit && !f.Generic && f.Instances.Count == 0 && (f.Decl.Operator is null || operatorChecked.GetValueOrDefault(f))).ToList())
             getInstance(f , Array.Empty<JType>() , c , f.Decl.Pos);
         finishTypes(unit);
         resolveUsings(unit);
@@ -112,11 +116,18 @@ sealed partial class Checker
                     }
                     unit.PendingUsings.Add((u.Name, u.Pos));
                     continue;
+                case FuncDecl { Operator: not null } op:
+                    declareOperator(unit , op , ns);
+                    break;
                 case FuncDecl f:
                     declareFunction(unit , f , ns , topLevel);
                     break;
-                case TypeDecl:
-                    break; // declareTypes에서 등록함
+                case TypeDecl td:
+                    // 타입은 declareTypes에서 등록함. 타입 안의 연산자 오버로드는 여기서 (메서드가 아님)
+                    foreach (var inner in td.Body.Statements)
+                        if (inner is FuncDecl { Operator: not null } op)
+                            declareOperator(unit , op , ns);
+                    break;
                 case NamespaceDecl n:
                 {
                     var inner = ns;
@@ -268,6 +279,106 @@ sealed partial class Checker
         program.Functions.Add(sym);
     }
 
+    // 람다를 대입한 전역 변수 (auto f = { ... }): 함수 선언(auto f { ... })과 달리 호이스팅하지 않음.
+    // 최상위 코드가 그 대입보다 먼저 쓰면 컴파일 오류 (함수 안에서 쓰는 것은 부를 때 대입했는지 모르므로 실행 때 null)
+    readonly HashSet<VariableSymbol> lambdaPending = new();
+    readonly Dictionary<Stmt , VariableSymbol> lambdaDefinitions = new();
+
+    void collectLambdaDefinitions(UnitInfo unit , Ctx c)
+    {
+        foreach (var stmt in unit.Syntax.Statements)
+        {
+            string? name = stmt switch {
+                VarDeclStmt { Init: LambdaExpr } d => d.Name,
+                AssignStmt { Target: NameExpr { Global: false } n , Op: null , Value: LambdaExpr } => n.Name,
+                _ => null
+            };
+            if (name is null || lookup(name , c , false , stmt.Pos , quiet: true) is not VariableSymbol { Scope: VarScope.Global } v || lambdaPending.Contains(v))
+                continue;
+            lambdaPending.Add(v);
+            lambdaDefinitions[stmt] = v;
+        }
+    }
+
+    void checkLambdaHoist(VariableSymbol v , Ctx c , SourcePos pos)
+    {
+        if (lambdaPending.Count > 0 && c.Body.IsTopLevel && lambdaPending.Remove(v))
+            error(c , pos , $"'{v.Name}'은(는) 람다를 대입한 변수라서 대입하기 전에는 쓸수 없습니다. 먼저 쓰려면 함수로 선언하세요: 'auto {v.Name} {{ ... }}' (함수 선언은 호이스팅됨)");
+    }
+
+    /// <summary>
+    /// <c>Vec2 operator+{ Vec2 a, Vec2 b => ... }</c>: 이름으로는 부를수 없고, 피연산자의 타입이 맞는 연산에 쓰임.
+    /// 매개변수 하나는 단항 연산자 (-, +, ~, !)
+    /// </summary>
+    void declareOperator(UnitInfo unit , FuncDecl f , NamespaceSymbol ns)
+    {
+        string op = f.Operator!;
+        int n = f.Params.Count;
+        bool unary = op is "-" or "+" or "~" or "!";
+        bool binary = op is not ("~" or "!");
+        if (!(n == 1 && unary || n == 2 && binary))
+        {
+            error(unit , f.Pos , $"operator{op}의 매개변수는 {(unary && binary ? "1개(단항)나 2개" : unary ? "1개" : "2개")}여야 합니다.");
+            return;
+        }
+        foreach (var p in f.Params)
+            if (p.Type is null)
+            {
+                error(unit , p.Pos , $"연산자 오버로드의 매개변수에는 타입을 적어야 합니다. (예: 'Vec2 {p.Name}')");
+                return;
+            }
+        if (f.Params.Count == 2 && f.Params[0].Name == f.Params[1].Name)
+        {
+            error(unit , f.Params[1].Pos , $"매개변수 '{f.Params[1].Name}'이(가) 두번 있습니다.");
+            return;
+        }
+        var sym = new FunctionSymbol { Name = "operator" + op , Decl = f , Namespace = ns , Unit = unit };
+        bool known = f.Params.All(p => tryResolveType(p.Type! , unit , ns) is not null)
+            && (f.ReturnType is null || tryResolveType(f.ReturnType , unit , ns) is not null);
+        if (known)
+            resolveSignature(sym);
+        else
+        {
+            sym.SignaturePending = true;
+            sym.DeclaredParams = new JType?[n];
+        }
+        sym.Generic = f.ReturnType is null;
+        string key = n == 1 ? op + "x" : op;
+        if (!program.Operators.TryGetValue(key , out var list))
+            program.Operators[key] = list = new();
+        list.Add(sym);
+        program.Functions.Add(sym);
+    }
+
+    readonly Dictionary<FunctionSymbol , bool> operatorChecked = new();
+
+    /// <summary>연산자 오버로드의 매개변수 확인 (처음 쓸 때): 하나 이상이 스크립트의 클래스나 구조체, 같은 모양이 둘이면 오류</summary>
+    bool validOperator(FunctionSymbol f , List<FunctionSymbol> all)
+    {
+        if (operatorChecked.TryGetValue(f , out bool ok))
+            return ok;
+        operatorChecked[f] = false;
+        ensureSignature(f);
+        var ps = f.DeclaredParams.Select(p => p!.Find()).ToArray();
+        if (!ps.Any(p => p is UserType))
+        {
+            error(f.Unit , f.Decl.Pos , $"'{f.Name}'의 매개변수 중 하나 이상은 스크립트의 클래스, 구조체, 인터페이스여야 합니다. ({string.Join(", " , ps.Select(p => p.Show()))})");
+            return false;
+        }
+        foreach (var other in all)
+        {
+            if (other == f || other.Decl.Params.Count != f.Decl.Params.Count || !operatorChecked.TryGetValue(other , out bool otherOk) || !otherOk)
+                continue;
+            if (other.DeclaredParams.Zip(ps , (a , b) => Unifier.SameType(a! , b)).All(x => x))
+            {
+                error(f.Unit , f.Decl.Pos , $"'{f.Name}' ({string.Join(", " , ps.Select(p => p.Show()))})이(가) 이미 있습니다.");
+                return false;
+            }
+        }
+        operatorChecked[f] = true;
+        return true;
+    }
+
     void resolveSignature(FunctionSymbol f)
     {
         f.SignaturePending = false;
@@ -416,6 +527,9 @@ sealed partial class Checker
                     }
                     if (program.Runtime.Registry.Names.TryGetValue(t.Name , out var lib))
                     {
+                        // Tuple<A, B, C>: 이름 하나로 두 크기
+                        if (lib == typeof(ValueTuple<,>) && t.Args.Count == 3)
+                            lib = typeof(ValueTuple<,,>);
                         int arity = lib.IsGenericTypeDefinition ? lib.GetGenericArguments().Length : 0;
                         if (t.Args.Count != arity)
                         {

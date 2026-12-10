@@ -15,9 +15,9 @@ public class MemberAccessTests
             struct Circle { r => R = r }
             class Maker {
                 Count = 0
-                void Circle, long r { Count += r }
-                void Random, long n { Count += n * 10 }
-                void Stopwatch, long n, Func<long, long> f { Count += f n }
+                void Circle { long r => Count += r }
+                void Random { long n => Count += n * 10 }
+                void Stopwatch { long n, Func<long, long> f => Count += f n }
             }
             m = Maker
             r = 3
@@ -36,16 +36,16 @@ public class MemberAccessTests
             struct Circle { r => R = r }
             class Maker {
                 Count = 0
-                void Circle, long r { Count += r }
+                void Circle { long r => Count += r }
             }
             class Owner {
                 M = Maker
-                void Run, long r {
+                void Run { long r =>
                     M.Circle r
                     M.Circle r
                 }
             }
-            void Twice, Maker m, long r {
+            void Twice { Maker m, long r =>
                 m.Circle r
                 m.Circle r
             }
@@ -112,7 +112,7 @@ public class MemberAccessTests
             namespace Shapes {
                 struct Circle { R = 1 }
             }
-            void Point, long x { Console.WriteLine "called " + x }
+            void Point { long x => Console.WriteLine "called " + x }
             n = 5
             Point n
             Circle c

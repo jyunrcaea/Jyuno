@@ -91,6 +91,14 @@ public static class Values
                     var def = type.GetGenericTypeDefinition();
                     if (def == typeof(KeyValuePair<,>))
                         return Show(type.GetProperty("Key")!.GetValue(value)) + ": " + Show(type.GetProperty("Value")!.GetValue(value));
+                    // Tuple (ValueTuple): (1, a)
+                    if (value is System.Runtime.CompilerServices.ITuple tuple)
+                    {
+                        var sb = new StringBuilder("(");
+                        for (int i = 0 ; i < tuple.Length ; i++)
+                            sb.Append(i > 0 ? ", " : "").Append(Show(tuple[i]));
+                        return sb.Append(')').ToString();
+                    }
                     if (def == typeof(HashSet<>) || def == typeof(Queue<>) || def == typeof(Stack<>))
                     {
                         if (!enter(value))

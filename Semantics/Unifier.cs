@@ -67,6 +67,7 @@ static class Unifier
         VarKind.IntLit => t is PrimType p && p.IsNumeric,
         VarKind.RealLit => t is PrimType p && p.IsFloating,
         VarKind.Integral => t is PrimType p && p.IsIntegral,
+        VarKind.Collection => t is ListType or ArrayType,
         _ => false
     };
 
@@ -74,7 +75,7 @@ static class Unifier
     {
         t = t.Find();
         return t switch {
-            TypeVar tv => tv == v,
+            TypeVar tv => tv == v || tv.Kind == VarKind.Collection && tv.Element is not null && occurs(v , tv.Element),
             NullableType n => occurs(v , n.Inner),
             ListType l => occurs(v , l.Element),
             ArrayType a => occurs(v , a.Element),
@@ -136,6 +137,20 @@ static class Unifier
         var kind = merge(a.Kind , b.Kind);
         if (kind is null)
             return false;
+        if (a.Kind == VarKind.Collection || b.Kind == VarKind.Collection)
+        {
+            if (a.Kind == VarKind.Collection && b.Kind == VarKind.Collection)
+            {
+                if (!Unify(a.Element! , b.Element!))
+                    return false;
+            }
+            else if (a.Kind == VarKind.Collection)
+            {
+                if (occurs(b , a.Element!))
+                    return false;
+                b.Element = a.Element;
+            }
+        }
         b.Kind = kind.Value;
         b.Nullable |= a.Nullable;
         if (a.Min is BigInteger amin)
@@ -156,6 +171,13 @@ static class Unifier
             return false;
         if (v.OnFunc is not null && t is not FuncType)
             return false;
+        // 컬렉션 식: 리스트나 배열로 정해지면 원소도 합침
+        if (v.Kind == VarKind.Collection)
+        {
+            var element = t is ListType l ? l.Element : ((ArrayType)t).Element;
+            if (!Unify(v.Element! , element))
+                return false;
+        }
         v.Bound = t;
         if (v.OnFunc is not null && t is FuncType ft)
         {
@@ -174,6 +196,7 @@ static class Unifier
             VarKind.IntLit or VarKind.Integral or VarKind.Numeric =>
                 v.Max is BigInteger max && max > long.MaxValue ? PrimType.ULong : PrimType.Long,
             VarKind.RealLit => PrimType.Double,
+            VarKind.Collection => new ArrayType(v.Element!),
             _ => PrimType.Object
         };
         if (v.Nullable && t is PrimType p && p.IsValueType)
@@ -191,6 +214,8 @@ static class Unifier
                 var d = Default(v);
                 if (!Unify(v , d))
                     v.Bound = d;
+                if (d is ArrayType da)
+                    Resolve(da.Element);
                 return d;
             case NullableType n:
                 Resolve(n.Inner);

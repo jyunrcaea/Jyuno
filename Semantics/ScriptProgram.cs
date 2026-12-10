@@ -32,6 +32,8 @@ sealed class ScriptProgram
     public readonly List<FunctionInstance> PendingInstances = new();
     public readonly List<FunctionInstance> Instances = new();
     public readonly List<FunctionSymbol> Functions = new();
+    /// <summary>스크립트가 선언한 연산자 오버로드: 연산자("+", 단항은 "-x") → 함수</summary>
+    public readonly Dictionary<string , List<FunctionSymbol>> Operators = new();
     /// <summary>스크립트가 선언한 클래스, 구조체, 인터페이스</summary>
     public readonly List<TypeSymbol> Types = new();
     public readonly List<VariableSymbol> Globals = new();
@@ -82,8 +84,8 @@ sealed class ScriptProgram
         preludeDeclared = true;
         const string prelude = """
             namespace Jyuno {
-                constexpr auto Add, x, y { return x + y }
-                constexpr auto Sub, x, y { return x - y }
+                constexpr auto Add { x, y => return x + y }
+                constexpr auto Sub { x, y => return x - y }
             }
             """;
         DeclaringPrelude = true;

@@ -37,7 +37,7 @@ public sealed class JyunoLibrary
     /// <summary>Jyuno.Math (Abs, Max, Pow, Sqrt, PI 등)</summary>
     public static JyunoLibrary Math { get; } = new("Math" , typeof(MathLibrary));
     /// <summary>Jyuno.Random (Next, NextDouble, Secure), Guid.New, xs.Shuffle() (시드 없는 것)</summary>
-    public static JyunoLibrary Random { get; } = new("Random" , typeof(RandomLibrary) , typeof(ShuffleLibrary) , typeof(GuidLibrary));
+    public static JyunoLibrary Random { get; } = new("Random" , typeof(RandomLibrary) , typeof(ShuffleLibrary) , typeof(ArrayRandomLibrary) , typeof(GuidLibrary));
     /// <summary>Jyuno.Wait (밀리초 동안 기다림. 취소와 ttl의 시간이 되면 바로 깨어남), DateTime.Now/UtcNow/Today, Stopwatch</summary>
     public static JyunoLibrary Time { get; } = new("Time" , typeof(TimeLibrary) , typeof(ClockLibrary) , typeof(StopwatchLibrary));
     /// <summary>
@@ -46,10 +46,10 @@ public sealed class JyunoLibrary
     /// </summary>
     public static JyunoLibrary Thread { get; } = new("Thread" , typeof(ThreadLibrary) , typeof(ThreadingLibrary));
     /// <summary>Console, Math, Random, Time</summary>
-    public static JyunoLibrary Default { get; } = new("Default" , typeof(ConsoleLibrary) , typeof(MathLibrary) , typeof(RandomLibrary) , typeof(ShuffleLibrary) , typeof(GuidLibrary) , typeof(TimeLibrary) , typeof(ClockLibrary) , typeof(StopwatchLibrary));
+    public static JyunoLibrary Default { get; } = new("Default" , typeof(ConsoleLibrary) , typeof(MathLibrary) , typeof(RandomLibrary) , typeof(ShuffleLibrary) , typeof(ArrayRandomLibrary) , typeof(GuidLibrary) , typeof(TimeLibrary) , typeof(ClockLibrary) , typeof(StopwatchLibrary));
 
     internal static readonly Type[] Essentials = {
-        typeof(StringLibrary), typeof(CharLibrary), typeof(ConvertLibrary), typeof(ListLibrary), typeof(ArrayLibrary),
+        typeof(StringLibrary), typeof(CharLibrary), typeof(ConvertLibrary), typeof(ListLibrary), typeof(ArrayLibrary), typeof(ArrayRefLibrary), typeof(TupleLibrary),
         typeof(DictionaryLibrary), typeof(KeyValuePairLibrary), typeof(HashSetLibrary), typeof(QueueLibrary), typeof(StackLibrary),
         typeof(PriorityQueueLibrary), typeof(BigIntLibrary), typeof(JsonLibrary), typeof(JsonValueLibrary), typeof(DateTimeLibrary), typeof(TimeSpanLibrary),
         typeof(StringBuilderLibrary), typeof(Base64Library), typeof(HashLibrary), typeof(SeededRandomLibrary),

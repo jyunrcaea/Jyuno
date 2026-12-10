@@ -60,7 +60,7 @@ public class ClassTests
             using Jyuno
             class Counter { start =>
                 int Count = start
-                Counter Add, int n {
+                Counter Add { int n =>
                     Count += n
                     this.Count += n
                     return this
@@ -107,12 +107,12 @@ public class ClassTests
             interface INamed { string Title }
             interface IPlayable {
                 this IShow
-                void Play, int times
+                void Play { int times }
             }
             class Piano { name =>
                 this IPlayable INamed
                 string Name = name
-                void Play, int times {
+                void Play { int times =>
                     repeat times { Console.WriteLine Name + " plays" }
                 }
                 string Show { return "Piano " + Name }
@@ -144,7 +144,7 @@ public class ClassTests
             struct Point { x, y =>
                 X = x
                 Y = y
-                void Move, int dx, int dy {
+                void Move { int dx, int dy =>
                     X += dx
                     Y += dy
                 }
@@ -160,7 +160,7 @@ public class ClassTests
             v = xs[0]
             v.X = 7
             Console.WriteLine xs[0].X
-            void Change, Point a { a.X = 99 }
+            void Change { Point a => a.X = 99 }
             Change p
             Console.WriteLine p.X
             Point Get { return p }
@@ -288,7 +288,7 @@ public class ClassTests
             c.OnClick 5
             c.Twice
             Console.WriteLine c.Count
-            auto Apply, x, f { return f x }
+            auto Apply { x, f => return f x }
             Console.WriteLine (Apply c { Clicker k => k.Count * 2 })
             """ , "7" , "14");
     }
@@ -302,7 +302,7 @@ public class ClassTests
                 struct Vec { x, y =>
                     double X = x
                     double Y = y
-                    Vec Add, Vec o { return Vec (X + o.X) (Y + o.Y) }
+                    Vec Add { Vec o => return Vec (X + o.X) (Y + o.Y) }
                 }
             }
             v = Geo.Vec 1.0 2.0
@@ -344,8 +344,8 @@ public class ClassTests
     [Theory]
     [InlineData("struct A { void M { } }\nstruct B { base = A ; void M { } }" , "다시 정의할수 없습니다")]
     [InlineData("class A { void M { } }\nclass B { base = A ; int M { return 1 } }" , "반환 타입")]
-    [InlineData("class A { void M, int x { } }\nclass B { base = A ; void M, string x { } }" , "매개변수가 부모")]
-    [InlineData("interface I { void Go, int x }\nclass C { this I }" , "메서드 'void Go, int x'이(가) 없습니다")]
+    [InlineData("class A { void M { int x => } }\nclass B { base = A ; void M { string x => } }" , "매개변수가 부모")]
+    [InlineData("interface I { void Go { int x } }\nclass C { this I }" , "메서드 'void Go { int x }'이(가) 없습니다")]
     [InlineData("interface I { void Go }\nx = I" , "인터페이스라서 만들수 없습니다")]
     [InlineData("struct A { X = 1 }\nstruct B { base = A }\nA a = B\nc = a -> B" , "구조체는 자식 타입으로 바꿀수 없습니다")]
     [InlineData("class A { X = 1 }\nclass B { X = 2 }\nz = A -> B" , "바꿀수 없습니다")]

@@ -1,5 +1,5 @@
 using Jyuno
-xs = [5, 3, 8, 1]
+List<double> xs = [5, 3, 8, 1]
 xs.Sort
 Console.WriteLine xs
 ws = ["b", "B", "a", "가", "A"]
@@ -43,7 +43,7 @@ Console.WriteLine (List.FindIndex xs { x => x == 8 })
 Console.WriteLine xs.First
 Console.WriteLine xs.Last
 Console.WriteLine (List.Min xs)
-nested = [[1, 2], [3]]
+List<List<long>> nested = [[1, 2], [3]]
 Console.WriteLine nested
 nested[1].Add 4
 Console.WriteLine nested
