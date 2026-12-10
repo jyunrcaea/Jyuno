@@ -25,7 +25,7 @@ sealed partial class Checker
             case FunctionSymbol { Owner: not null } method:
             {
                 var self = thisRead(c , call.Pos);
-                if (self is null)
+                if (self is null || !checkAccess(method , c , call.Callee.Pos))
                 {
                     foreach (var a in call.Args)
                         bindExpr(a , c);
@@ -38,13 +38,26 @@ sealed partial class Checker
             case FieldSymbol fs:
             {
                 var self = thisRead(c , call.Pos);
-                if (self is null)
+                if (self is null || !checkAccess(fs , c , call.Callee.Pos))
                 {
                     foreach (var a in call.Args)
                         bindExpr(a , c);
                     return bad(call);
                 }
                 return invokeDelegate(field(self , fs , false , call.Callee.Pos) , call.Args , c , call.Pos);
+            }
+            case ScriptPropertySymbol prop:
+            {
+                // 프로퍼티에 담긴 함수 값을 부름
+                var self = thisRead(c , call.Pos);
+                var read = self is null ? bad(call) : readProperty(self , prop , Array.Empty<Expr>() , c , call.Callee.Pos);
+                if (read is BError)
+                {
+                    foreach (var a in call.Args)
+                        bindExpr(a , c);
+                    return read;
+                }
+                return invokeDelegate(read , call.Args , c , call.Pos);
             }
             case FunctionSymbol f:
                 return callScript(f , call.Args , c , call.Pos , expected);
@@ -96,10 +109,24 @@ sealed partial class Checker
             return bad(m);
         }
         if (t.Methods.TryGetValue(m.Name , out var method))
-            return callMethod(target , method , args , c , pos);
-        if (t.FieldMap.TryGetValue(m.Name , out var fs))
-            return invokeDelegate(field(target , fs , false , m.Pos) , args , c , pos);
-        error(c , m.Pos , $"'{t.FullName}'에는 '{m.Name}'이(가) 없습니다.");
+        {
+            if (checkAccess(method , c , m.Pos))
+                return callMethod(target , method , args , c , pos);
+        }
+        else if (t.FieldMap.TryGetValue(m.Name , out var fs))
+        {
+            if (checkAccess(fs , c , m.Pos))
+                return invokeDelegate(field(target , fs , false , m.Pos) , args , c , pos);
+        }
+        else if (t.Properties.TryGetValue(m.Name , out var prop))
+        {
+            // 프로퍼티에 담긴 함수 값을 부름
+            var read = readProperty(target , prop , Array.Empty<Expr>() , c , m.Pos);
+            if (read is not BError)
+                return invokeDelegate(read , args , c , pos);
+        }
+        else
+            error(c , m.Pos , $"'{t.FullName}'에는 '{m.Name}'이(가) 없습니다.");
         foreach (var a in args)
             bindExpr(a , c);
         return bad(m);
@@ -540,7 +567,12 @@ sealed partial class Checker
             case FieldSymbol fs:
             {
                 var self = thisRead(c , fr.Pos);
-                return self is null ? bad(fr) : field(self , fs , false , fr.Pos);
+                return self is null || !checkAccess(fs , c , fr.Pos) ? bad(fr) : field(self , fs , false , fr.Pos);
+            }
+            case ScriptPropertySymbol prop:
+            {
+                var self = thisRead(c , fr.Pos);
+                return self is null ? bad(fr) : readProperty(self , prop , Array.Empty<Expr>() , c , fr.Pos);
             }
             case FunctionSymbol f:
             {
@@ -675,22 +707,8 @@ sealed partial class Checker
         }
         var block = new BBlock { Line = l.Pos.Line };
         // 식 하나면 그 값이 반환값
-        if (l.Body.Statements.Count == 1 && l.Body.Statements[0] is ExprStmt es)
-        {
-            var known = ret.Find();
-            var x = bindExpr(es.Expr , lc , expected: known is TypeVar || Unifier.IsVoid(known) ? null : known);
-            BStmt stmt;
-            if (Unifier.IsVoid(x.Type) || Unifier.IsVoid(known))
-            {
-                if (!Unifier.IsVoid(known) && !Unifier.Unify(ret , PrimType.Void))
-                    error(c , es.Pos , $"람다가 값을 반환해야 합니다. (반환 타입 {known.Show()})");
-                stmt = new BExprStmt { Expr = x };
-            }
-            else
-                stmt = new BReturn { Value = coerce(x , ret , lc , es.Pos , "람다의 반환값") };
-            stmt.Line = es.Pos.Line;
-            block.Statements.Add(stmt);
-        }
+        if (expressionBody(l.Body) is ExprStmt es)
+            bindExpressionBody(es , block , lc , "람다");
         else
         {
             bindStatements(l.Body.Statements , block , lc , topLevel: false);

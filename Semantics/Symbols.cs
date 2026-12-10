@@ -97,6 +97,37 @@ public sealed class FunctionSymbol : Symbol
     public FunctionSymbol? Overrides;
     /// <summary>매개변수 타입을 아직 정하지 않음 (import한 타입을 쓸수 있도록 처음 쓸 때 정함)</summary>
     public bool SignaturePending;
+    /// <summary>private 메서드 (선언한 타입 안에서만 부름, 가상 함수가 아님)</summary>
+    public bool Private;
+    /// <summary>프로퍼티나 인덱서의 get/set이면 그 프로퍼티</summary>
+    public ScriptPropertySymbol? Property;
+    public bool IsSetter;
+    /// <summary>타입 본문에 선언한 연산자 오버로드: 그 타입의 private 멤버를 쓸수 있음</summary>
+    public TypeSymbol? AccessType;
+
+    /// <summary>오류 메시지에 쓰는 이름 (<c>'Date.Day'의 get</c>, <c>'BitSet'의 인덱서</c>, <c>'Cat.Play'</c>)</summary>
+    public string Title => Property is ScriptPropertySymbol p
+        ? (p.Indexer ? $"'{p.Owner.Name}'의 인덱서({(IsSetter ? "set" : "get")})" : $"'{p.Owner.Name}.{p.Name}'의 {(IsSetter ? "set" : "get")}")
+        : Owner is not null ? $"'{Owner.Name}.{Name}'" : $"'{Name}'";
+}
+
+/// <summary>
+/// 클래스와 구조체의 프로퍼티 <c>int Day, get { ... }, set { x =&gt; ... }</c>와 인덱서 <c>bool this[], get { i =&gt; ... }</c>.
+/// get과 set은 메서드로 만들어서 부름 (Interpret, JIT, AOT, Native JS가 메서드 호출로 실행)
+/// </summary>
+public sealed class ScriptPropertySymbol : Symbol
+{
+    public PropertyDecl Decl = null!;
+    /// <summary>선언한 타입</summary>
+    public TypeSymbol Owner = null!;
+    public JType Type = null!;
+    public bool Private;
+    public bool Indexer;
+    /// <summary>읽는 메서드 (없으면 쓰기 전용). 부모의 것을 물려받았을수 있음</summary>
+    public FunctionSymbol? Getter;
+    /// <summary>쓰는 메서드 (없으면 읽기 전용). 부모의 것을 물려받았을수 있음</summary>
+    public FunctionSymbol? Setter;
+    public string Title => Indexer ? $"'{Owner.Name}'의 인덱서" : $"프로퍼티 '{Owner.Name}.{Name}'";
 }
 
 /// <summary>스크립트가 선언한 클래스, 구조체, 인터페이스</summary>
@@ -120,6 +151,10 @@ public sealed class TypeSymbol : Symbol
     /// <summary>이름으로 찾는 메서드 (부모 것 포함, 다시 정의했으면 자식 것)</summary>
     public readonly Dictionary<string , FunctionSymbol> Methods = new();
     public readonly List<FunctionSymbol> OwnMethods = new();
+    /// <summary>이름으로 찾는 프로퍼티 (부모 것 포함, 다시 정의했으면 자식 것)</summary>
+    public readonly Dictionary<string , ScriptPropertySymbol> Properties = new();
+    /// <summary>인덱서 <c>this[]</c> (부모 것 포함)</summary>
+    public ScriptPropertySymbol? Indexer;
     /// <summary>클래스: 가상 함수 자리마다 이 클래스가 쓰는 메서드. 인터페이스: 부모 것을 포함한 모든 메서드</summary>
     public readonly List<FunctionSymbol> Slots = new();
     /// <summary>클래스: 구현하는 인터페이스의 메서드 순서 → 이 클래스의 가상 함수 자리</summary>
@@ -164,6 +199,8 @@ public sealed class FieldSymbol : Symbol
     public SourcePos Pos;
     /// <summary>필드를 만든 문장 (타입을 적은 선언이면 그 위치)</summary>
     public Stmt? Decl;
+    /// <summary>private 필드 (선언한 타입 안에서만 씀)</summary>
+    public bool Private;
 }
 
 /// <summary>함수를 인자 타입마다 따로 만든 것 (타입을 모두 적은 함수는 하나)</summary>

@@ -191,6 +191,8 @@ public sealed class ExprStmt : Stmt
 public sealed class AssignStmt : Stmt
 {
     public required Expr Target { get; init; }
+    /// <summary><c>private data = 값</c>: 클래스와 구조체 본문에서 private 필드를 만드는 대입</summary>
+    public bool Private { get; set; }
     /// <summary>null이면 <c>=</c>, 아니면 복합 대입(<c>+=</c> 등)의 연산자</summary>
     public BinaryOp? Op { get; init; }
     public required Expr Value { get; init; }
@@ -204,6 +206,8 @@ public sealed class VarDeclStmt : Stmt
     public bool Const { get; init; }
     public required string Name { get; init; }
     public Expr? Init { get; init; }
+    /// <summary><c>private int x = 1</c> (클래스와 구조체 본문의 필드)</summary>
+    public bool Private { get; set; }
 }
 
 public sealed class FuncDecl : Stmt
@@ -214,6 +218,31 @@ public sealed class FuncDecl : Stmt
     public string? Operator { get; init; }
     public bool Constexpr { get; init; }
     public required string Name { get; init; }
+    public required IReadOnlyList<Param> Params { get; init; }
+    public required BlockStmt Body { get; init; }
+    /// <summary><c>private void Helper { }</c> (클래스와 구조체의 메서드)</summary>
+    public bool Private { get; set; }
+}
+
+/// <summary>
+/// 프로퍼티 <c>int Day, get { return day }, private set { x =&gt; day = x }</c>와
+/// 인덱서 <c>bool this[], get { i =&gt; ... }, set { i, v =&gt; ... }</c> (클래스와 구조체 본문)
+/// </summary>
+public sealed class PropertyDecl : Stmt
+{
+    public required TypeSyntax Type { get; init; }
+    /// <summary>프로퍼티 이름 (인덱서는 <c>this[]</c>)</summary>
+    public required string Name { get; init; }
+    public bool Indexer { get; init; }
+    public bool Private { get; set; }
+    public AccessorDecl? Getter { get; init; }
+    public AccessorDecl? Setter { get; init; }
+}
+
+/// <summary>프로퍼티의 <c>get { ... }</c>, <c>set { 값 =&gt; ... }</c>. 인덱서는 인덱스가 앞의 매개변수</summary>
+public sealed class AccessorDecl : Node
+{
+    public bool Private { get; init; }
     public required IReadOnlyList<Param> Params { get; init; }
     public required BlockStmt Body { get; init; }
 }

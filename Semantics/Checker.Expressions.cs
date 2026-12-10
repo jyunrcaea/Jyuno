@@ -271,7 +271,7 @@ sealed partial class Checker
             case FieldSymbol fs:
             {
                 var self = thisRead(c , e.Pos);
-                if (self is null)
+                if (self is null || !checkAccess(fs , c , e.Pos))
                     return bad(e);
                 var read = field(self , fs , false , e.Pos);
                 return read.Type.Find() is FuncType ? invokeDelegate(read , new List<Expr>() , c , e.Pos) : read;
@@ -279,7 +279,15 @@ sealed partial class Checker
             case FunctionSymbol { Owner: not null } method:
             {
                 var self = thisRead(c , e.Pos);
-                return self is null ? bad(e) : callMethod(self , method , Array.Empty<Expr>() , c , e.Pos);
+                return self is null || !checkAccess(method , c , e.Pos) ? bad(e) : callMethod(self , method , Array.Empty<Expr>() , c , e.Pos);
+            }
+            case ScriptPropertySymbol prop:
+            {
+                var self = thisRead(c , e.Pos);
+                if (self is null)
+                    return bad(e);
+                var read = readProperty(self , prop , Array.Empty<Expr>() , c , e.Pos);
+                return read.Type.Find() is FuncType ? invokeDelegate(read , new List<Expr>() , c , e.Pos) : read;
             }
             case TypeSymbol t:
                 return bindNew(t , Array.Empty<Expr>() , c , e.Pos);

@@ -150,6 +150,7 @@ Hello                                    // 인자 없는 호출은 이름만
 ```
 
 - 함수 선언은 `반환타입 이름 { 매개변수 => 본문 }`입니다. 매개변수는 람다처럼 중괄호 안에 적고, 매개변수가 없으면 `=>`도 뺍니다.
+- 본문이 식 하나면 `return` 없이 그 값을 반환합니다: `auto Twice { x => x * 2 }`, `int Five { => 5 }`(매개변수 없이 `=>`만 써도 됨). 함수, 람다, 메서드, 연산자 오버로드, 프로퍼티의 get/set에 모두 씁니다. 반환 타입이 `void`이거나 값이 없는 호출(`{ msg => Console.WriteLine msg }`)이면 그냥 문장입니다.
 - 예전 문법 `auto Add, x, y { ... }`는 컴파일 오류이고, 오류 메시지가 새 문법을 알려 줍니다.
 - 함수는 파일 최상위나 네임스페이스에 선언하고, 선언 위치와 관계없이 부를 수 있습니다 (호이스팅).
 - `auto` 함수는 인자 타입마다 따로 검사합니다 (C#의 제네릭 메서드처럼). 본문이 그 타입으로 성립하지 않으면 그 호출이 컴파일 오류입니다. 재귀 함수는 타입을 적는 것이 좋습니다.
@@ -220,7 +221,7 @@ greet = { Console.WriteLine "hi" }
 greet
 ```
 
-- 람다 본문이 식 하나면 그 값을 반환하고, 여러 문장이면 `return`을 씁니다.
+- 람다 본문이 식 하나면 그 값을 반환하고(함수와 같음), 여러 문장이면 `return`을 씁니다.
 - 매개변수 타입은 넘기는 자리가 정해 줍니다. `{ int a, int b => a + b }`처럼 적을 수도 있습니다.
 - 제어문 머리의 `{`는 항상 본문입니다. 조건 안의 람다는 괄호로 감쌉니다: `if (List.Any xs { x => x > 3 }) { ... }`.
 - 함수 값은 .NET의 `Func<...>`/`Action<...>`이라서 호스트(C#)에 그대로 넘길 수 있습니다.
@@ -251,9 +252,9 @@ struct Vec2 { double x, double y =>
     Y = y
     Vec2 operator* { Vec2 a, double k => return Vec2 (a.X * k) (a.Y * k) }   // 타입 본문 안에도 됨
 }
-Vec2 operator+ { Vec2 a, Vec2 b => return Vec2 (a.X + b.X) (a.Y + b.Y) }
-Vec2 operator- { Vec2 a => return Vec2 (-a.X) (-a.Y) }                       // 단항
-bool operator== { Vec2 a, Vec2 b => return a.X == b.X && a.Y == b.Y }
+Vec2 operator+ { Vec2 a, Vec2 b => Vec2 (a.X + b.X) (a.Y + b.Y) }              // 식 하나면 return 생략
+Vec2 operator- { Vec2 a => Vec2 (-a.X) (-a.Y) }                              // 단항
+bool operator== { Vec2 a, Vec2 b => a.X == b.X && a.Y == b.Y }
 
 p = (Vec2 1 2) + (Vec2 3 4)              // Vec2 { X = 4, Y = 6 }
 q = p * 2                                // Vec2 { X = 8, Y = 12 }
@@ -261,7 +262,7 @@ p += Vec2 1 1                            // 복합 대입도 됨
 same = p != q                            // !=가 없으면 !(==)
 ```
 
-- `반환타입 operator기호 { 매개변수 => 본문 }`으로 선언합니다. 파일 최상위, 네임스페이스, 클래스와 구조체의 본문 어디에 써도 전역 연산자입니다.
+- `반환타입 operator기호 { 매개변수 => 본문 }`으로 선언합니다. 파일 최상위, 네임스페이스, 클래스와 구조체의 본문 어디에 써도 전역 연산자입니다. 타입 본문에 쓴 연산자는 그 타입의 `private` 멤버를 쓸 수 있습니다.
 - 이항 연산자 `+ - * / % & | ^ << >> == != < > <= >=`는 매개변수 2개, 단항 연산자 `- + ~ !`는 1개입니다 (`-`와 `+`는 매개변수 수로 구분).
 - 매개변수에는 타입을 적어야 하고, 적어도 하나는 스크립트의 클래스, 구조체, 인터페이스여야 합니다 (`long + long`은 다시 정의할 수 없음). 같은 연산자와 매개변수 타입은 한 번만 선언합니다.
 - 고르는 규칙은 함수의 오버로드와 같습니다. 자식 클래스는 부모의 연산자를 씁니다. 맞는 것이 둘 이상이면 컴파일 오류입니다.
@@ -652,13 +653,83 @@ Console.WriteLine s.Show
 - 구조체의 메서드 안의 람다는 `this`(필드와 메서드 포함)를 쓸 수 없습니다. 지역 변수에 넣어서 씁니다.
 - 구조체가 null 가능이 아닌 자기 자신을 필드로 가질 수 없습니다 (`T?`로 선언하거나 클래스를 씁니다).
 
+**private**
+```
+class Date {
+    private day = 11                          // private 필드 ('private int day = 11'도 됨)
+    int Day, get { day }, private set { x => day = x }
+    private bool Valid { int d => d >= 1 && d <= 31 }   // private 메서드
+    void Set { int d => if Valid d { Day = d } }
+}
+d = Date
+d.Set 20
+Console.WriteLine d.Day                       // 20
+d.day = 3                                     // 컴파일 오류: 'day'은(는) 'Date'의 private 필드
+```
+- 멤버(필드, 메서드, 프로퍼티, 인덱서)는 모두 public이고, 앞에 `private`을 붙이면 private입니다. `private`은 클래스와 구조체 본문의 맨 바깥에만 씁니다 (본문 안의 if 블록 안이나 파일 최상위는 오류).
+- private 멤버는 그 타입의 생성자, 메서드, 프로퍼티의 get/set, 타입 본문에 쓴 연산자 오버로드 안(그 안의 람다 포함)에서만 씁니다. 같은 타입의 다른 객체의 private 멤버도 씁니다 (C#과 같음). 자식 타입에서는 쓸 수 없습니다.
+- private 메서드는 가상 함수가 아닙니다. 자식이 같은 이름의 메서드를 선언하면 다시 정의가 아니라 다른 메서드이고, 부모의 코드는 계속 자기 것을 부릅니다. public 메서드를 private으로 다시 정의할 수는 없습니다. private 메서드는 인터페이스의 메서드가 될 수 없습니다.
+- 자식은 부모의 private 필드와 같은 이름의 필드를 만들 수 없습니다 (필드 이름은 타입 안에서 하나).
+- private은 스크립트가 이름으로 쓰는 것만 막습니다. 출력(`Date { day = 20 }`), 구조체의 `==`, `Json.Stringify`/`Deserialize`, 호스트의 `ScriptObject`에는 private 필드도 그대로 보입니다.
+- 인터페이스의 메서드에는 private을 쓸 수 없습니다.
+
+**프로퍼티**
+```
+class Temperature {
+    private celsius = 0.0
+    double Celsius, get { celsius }, set { v =>
+        if v < -273.15 { throw "too cold" }
+        celsius = v
+    }
+    double Fahrenheit, get { celsius * 9 / 5 + 32 }, set { f => Celsius = (f - 32) * 5 / 9 }
+    string Label, get { return Celsius + "C" }     // get만 있으면 읽기 전용
+}
+t = Temperature
+t.Fahrenheit = 212
+t.Celsius += 5                                     // get으로 읽고 set으로 씀
+Console.WriteLine t.Label                          // 105C
+```
+- `타입 이름, get { 본문 }, set { 값 => 본문 }`으로 선언합니다. get과 set은 쉼표로 이어서 쓰고, 하나만 있어도 됩니다. 줄이 `,`로 끝나면 다음 줄에 이어 쓸 수 있습니다.
+- 타입은 적어야 합니다 (`auto`는 안 됨). get은 매개변수 없이 그 타입의 값을 돌려주고, set은 넣을 값 하나를 매개변수로 받습니다 (타입을 적지 않으면 프로퍼티의 타입).
+- `private`을 프로퍼티 앞에 붙이면 get과 set이 모두 private, `private set`처럼 하나 앞에 붙이면 그것만 private입니다.
+- 객체 밖에서는 `t.Celsius`, 타입 안에서는 이름만(`Celsius`)이나 `this.Celsius`로 씁니다. 생성자의 `Celsius = 1`은 필드를 만들지 않고 set을 부릅니다. 프로퍼티에는 값을 담는 자리가 없으므로, 값은 필드에 둡니다.
+- 대입과 복합 대입(`+=`, `??=` 등)을 씁니다. 복합 대입은 받는 객체와 인덱스를 한번만 계산합니다. get이 없으면 읽을 수 없고, set이 없으면 읽기 전용입니다.
+- 구조체의 프로퍼티에 대입하려면 그 구조체가 변수나 필드여야 합니다 (리스트의 원소나 함수의 결과는 복사본이라 오류).
+- 클래스의 프로퍼티는 메서드처럼 가상입니다. 자식이 같은 이름과 같은 타입의 프로퍼티를 선언하면 다시 정의하고, 적지 않은 get이나 set은 부모 것을 씁니다. `base.Name`과 `base.Name = v`는 부모의 get/set을 부릅니다. 구조체는 부모의 프로퍼티를 다시 정의할 수 없습니다.
+- `x?.Celsius`는 x가 null이면 null입니다 (x는 변수여야 함). 인터페이스에는 프로퍼티를 선언할 수 없습니다.
+- 출력과 Json에는 필드만 보이고 프로퍼티는 보이지 않습니다.
+
+**인덱서**
+```
+class BitSet { size =>
+    private data = int[] size
+    bool this[], get { i => (data[i / 32] & (1 << (i % 32))) != 0 }, set { i, on =>
+        if on { data[i / 32] |= 1 << (i % 32) } else { data[i / 32] &= ~(1 << (i % 32)) }
+    }
+}
+b = BitSet 4
+b[40] = true
+Console.WriteLine b[40]                            // true
+class Grid { int w, int h =>
+    private cells = long[w * h]
+    private width = w                              // 생성자의 매개변수는 필드가 아니므로 필드에 둠
+    long this[], get { int x, int y => cells[y * width + x] }, set { int x, int y, v => cells[y * width + x] = v }
+}
+g = Grid 3 2
+g[2, 1] += 5                                       // 인덱스가 둘
+```
+- 이름이 `this[]`인 프로퍼티입니다. get은 인덱스를 매개변수로 받고(`get { i => ... }`), set은 인덱스 뒤에 넣을 값을 받습니다(`set { i, value => ... }`). 인덱스는 여러개여도 되고 `g[x, y]`로 씁니다.
+- 인덱스의 타입을 적지 않으면 `auto` 함수처럼 쓰는 곳의 타입마다 따로 검사합니다. 자식이 다시 정의하려면 인덱스의 타입을 적습니다.
+- 타입 안에서는 `this[i]`로 씁니다. 인덱서에는 범위(`a..b`)와 `^`를 쓸 수 없습니다. 타입 하나에 인덱서는 하나입니다.
+- 조건(`bool`)은 자동으로 바뀌지 않으므로 정수를 돌려주는 식에는 `!= 0`을 붙입니다.
+
 **그 밖**
 - null은 `T?`에만 넣습니다. `x?.Field`는 쓸 수 있고, `?.`로 메서드를 부를 수는 없습니다. null인 객체의 필드와 메서드를 쓰면 실행 오류 `null을 처리할수 없습니다.`입니다.
 - 클래스 객체로 `lock`할 수 있습니다 (구조체는 오류).
-- 모든 멤버는 public입니다. 연산자는 [연산자 오버로드](#연산자-오버로드)로 선언합니다.
+- 연산자는 [연산자 오버로드](#연산자-오버로드)로 선언합니다.
 - 메서드는 함수 값(`:M`)으로 쓸 수 없습니다. 람다 `{ x => obj.M x }`를 씁니다.
 - 호스트(.NET)에는 `Jyuno.Execution.ScriptObject`로 넘어갑니다 (`TypeName`, `FieldNames`, `o["Sound"]`). AOT(Native C#)도 같은 모양이고, C#의 클래스나 구조체로 바꾸지는 않습니다.
 
 ## 12. 아직 없는 것
 
-private 멤버, 파일 라이브러리, 정규식, 메모리 한도, 1.x 변환기(`jyuno migrate`)는 다음 단계에서 정합니다.
+파일 라이브러리, 정규식, 메모리 한도, 1.x 변환기(`jyuno migrate`)는 다음 단계에서 정합니다.
