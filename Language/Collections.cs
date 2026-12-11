@@ -1,4 +1,4 @@
-using System.Collections;
+﻿using System.Collections;
 using System.Globalization;
 
 namespace Jyuno.Language;
@@ -47,12 +47,36 @@ internal static class Collections
         return items.ToList();
     }
 
+    //list와 같은 타입의 빈 리스트 (Jyuno가 만드는 리스트는 직접 생성해서 NativeAOT의 트리밍에도 생성자가 남음, 1.10.2부터)
+    //쓰기 가능한 리스트가 아니거나 기본 생성자가 없다면 null
+    public static IList? NewListLike(IList list , int capacity)
+    {
+        switch (list)
+        {
+            case List<object?>: return new List<object?>(capacity);
+            case List<long>: return new List<long>(capacity);
+            case List<double>: return new List<double>(capacity);
+            case List<string>: return new List<string>(capacity);
+            case List<bool>: return new List<bool>(capacity);
+        }
+        //프로그램이 제공한 다른 리스트 (트리밍되지 않은 생성자가 있을 때만)
+        if (list.IsReadOnly || list.IsFixedSize || list is Array)
+            return null;
+        Type type = list.GetType();
+        if (type.IsGenericType && type.GetGenericTypeDefinition() == typeof(List<>) && type.GetConstructor(new[] { typeof(int) }) is not null)
+            return (IList)Activator.CreateInstance(type , capacity)!;
+        return type.GetConstructor(Type.EmptyTypes) is not null ? Activator.CreateInstance(type) as IList : null;
+    }
+
     //컬렉션의 원소 타입 (알수 없다면 object)
     public static Type ElementType(IList list)
     {
         Type type = list.GetType();
         if (type.IsArray)
             return type.GetElementType()!;
+        //List<T>는 인터페이스를 찾지 않고 바로 (NativeAOT에서 인터페이스 정보가 트리밍되어도 됨)
+        if (type.IsGenericType && type.GetGenericTypeDefinition() == typeof(List<>))
+            return type.GetGenericArguments()[0];
         foreach (Type i in type.GetInterfaces())
         {
             if (i.IsGenericType && i.GetGenericTypeDefinition() == typeof(IList<>))
@@ -100,14 +124,18 @@ internal static class Collections
         {
             if (origin is Array)
             {
+#if NET9_0_OR_GREATER
+                //원본과 같은 배열 타입이므로 NativeAOT에서도 그 타입의 코드가 있음
+                Array array = Array.CreateInstanceFromArrayType(origin.GetType() , fitted.Length);
+#else
                 Array array = Array.CreateInstance(element , fitted.Length);
+#endif
                 for (int i = 0 ; i < fitted.Length ; i++)
                     array.SetValue(fitted[i] , i);
                 return array;
             }
             //같은 타입의 리스트를 만들수 있다면 (기본 생성자가 있는 쓰기 가능한 리스트)
-            if (!origin.IsReadOnly && !origin.IsFixedSize && origin.GetType().GetConstructor(Type.EmptyTypes) is not null
-                && Activator.CreateInstance(origin.GetType()) is IList list)
+            if (NewListLike(origin , fitted.Length) is IList list)
             {
                 foreach (object? item in fitted)
                     list.Add(item);
