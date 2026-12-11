@@ -1,4 +1,4 @@
-# Jyuno
+﻿# Jyuno
 
 Jyuno is a small, lightweight language for adding safe plugin (scripting) support to C# programs.  
 [Website & Playground](https://jyunrcaea.github.io/JyunoWeb) · [GitHub](https://github.com/jyunrcaea/Jyuno)
@@ -84,8 +84,10 @@ object? result = Game.MainScript.Run(runtime , token);    // in the program: hos
 string js = runtime.GenerateJavaScriptFile("main.uno");   // `node main.js`, or JyunoProgram.run({ write, readLine, host })
 ```
 
-- AOT supports everything (threads, ttl, cancellation; imports whose path is computed at run time are interpreted).
+- AOT supports threads, ttl and cancellation. Imports work like C/C++ includes: the path must be constant and the import must be at the top level of a file
+  (imports with run-time paths or inside functions/blocks are rejected when generating, so nothing is compiled at run time).
   The generated code references the same Jyuno package version; error file names are relative to the main file.
+- Use AOT for NativeAOT apps (the interpreter and JIT generate code at run time and do not work there). Pass host classes as `AddType(typeof(Api))` so trimming keeps their members.
 - Native JS: `long`/`ulong` are numbers below 2^53 and BigInt above; boxed numbers remember their type.
   Threads, `decimal`, imports with run-time paths and host properties are rejected when generating.
   Host functions are passed in `run({ host: { 'Game.Score': (x) => x * 2 } })`.

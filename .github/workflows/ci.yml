@@ -32,3 +32,48 @@ jobs:
         run: dotnet test Jyuno.Tests -c Release
         env:
           JYUNO_NODE: node
+
+  # NativeAOT 스모크 테스트: 스크립트를 C#으로 바꾸고(AOT, Native C#) NativeAOT로 게시해서, 각 RID의 러너에서 실행까지 확인
+  # NativeAOT는 다른 OS로 교차 컴파일할수 없으므로 RID마다 그 OS와 CPU의 러너에서 게시하고 실행함
+  aot-smoke:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { rid: linux-x64, os: ubuntu-latest }
+          - { rid: linux-arm64, os: ubuntu-24.04-arm }
+          - { rid: win-x64, os: windows-latest }
+          - { rid: win-arm64, os: windows-11-arm }
+          - { rid: osx-arm64, os: macos-latest }
+          - { rid: osx-x64, os: macos-15-intel }
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 11.0.x
+
+      - name: 스크립트를 C#으로 (Generator)
+        run: dotnet run -c Release --project Jyuno.AotSmoke/Generator
+
+      - name: NativeAOT 게시 (${{ matrix.rid }})
+        run: dotnet publish Jyuno.AotSmoke -c Release -r ${{ matrix.rid }} -o smoke-out 2>&1 | tee publish.log; exit ${PIPESTATUS[0]}
+
+      - name: 실행
+        run: ./smoke-out/Jyuno.AotSmoke
+
+      # 트리밍/AOT 경고 수와 실행 파일 크기 (경고 0개가 목표, 아직은 기록만)
+      - name: 경고와 크기 기록
+        if: always()
+        run: |
+          {
+            echo "### ${{ matrix.rid }}"
+            echo '```'
+            grep -E "analysis warning IL[0-9]+" publish.log | sort -u | grep -oE "IL[0-9]+:" | sort | uniq -c || true
+            ls -l smoke-out/Jyuno.AotSmoke* 2>/dev/null | grep -v '\.dbg\|\.pdb\|\.dSYM' || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

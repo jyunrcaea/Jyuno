@@ -1,0 +1,29 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    NativeAOT 스모크 테스트 (CI의 aot-smoke 작업)
+    1. dotnet run -c Release -project Jyuno.AotSmoke/Generator : 스크립트를 C#으로 바꿔 Generated/에 씀
+    2. dotnet publish Jyuno.AotSmoke -c Release -r <RID> : NativeAOT 실행 파일
+    3. 실행: 모든 스크립트의 출력이 .out과 같으면 종료 코드 0
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <IsPackable>false</IsPackable>
+    <PublishAot>true</PublishAot>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <!-- 트리밍/AOT 경고를 어셈블리마다 하나로 묶지 않고 모두 보여줌 -->
+    <TrimmerSingleWarn>false</TrimmerSingleWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Jyuno.csproj" />
+    <Compile Remove="Generator/**" />
+    <None Remove="Generator/**" />
+    <!-- 기대 출력: 테스트의 예제 12개와 스모크 전용 스크립트 -->
+    <EmbeddedResource Include="..\Jyuno.Tests\Scripts\*.out;Scripts\*.out" LogicalName="%(Filename).out" />
+  </ItemGroup>
+
+</Project>

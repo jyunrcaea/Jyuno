@@ -1,4 +1,4 @@
-# Jyuno
+﻿# Jyuno
 
 작고 가벼운 언어 Jyuno 입니다.  
 [소개 사이트 & 플레이그라운드](https://jyunrcaea.github.io/JyunoWeb) · [위키](https://github.com/jyunrcaea/Jyuno/wiki)
@@ -148,8 +148,10 @@ object? result = Game.MainScript.Run(runtime , token);
 ```
 - 만든 코드는 같은 버전의 Jyuno 패키지를 참조합니다. 호스트 함수는 실행할 때 넘긴 `Runtime`에서 이름과 매개변수 타입으로 찾고, 없거나 타입이 다르면 오류입니다. public이 아닌 호스트 클래스의 함수도 됩니다.
 - 결과(출력, 값, 오류 메시지, 줄 번호)는 Interpret, JIT와 같습니다. 오류의 `File`은 메인 파일 기준의 상대 경로라서 만든 컴퓨터의 경로가 코드에 남지 않습니다.
-- `Run`마다 전역 변수가 처음 상태입니다. 스레드, ttl, 취소, 호출 깊이 제한이 그대로 되고, 실행 중에 경로를 정하는 `import`는 그 파일만 Interpret로 실행합니다.
-- 테스트는 모든 예제를 AOT로도 만들고 Roslyn으로 컴파일해서 실행해 비교합니다. [JyunoSdk](https://github.com/jyunrcaea/JyunoSdk)의 `jyuno build main.uno --aot`는 이 코드로 NativeAOT 실행 파일을 만듭니다.
+- `Run`마다 전역 변수가 처음 상태입니다. 스레드, ttl, 취소, 호출 깊이 제한이 그대로 됩니다.
+- `import`는 C/C++의 include처럼 만들 때 그 파일을 함께 넣습니다. 그래서 경로가 상수(또는 constexpr 호출)이고 파일 최상위에 있어야 하며, 경로를 실행 중에 정하거나 함수·블록 안에 쓴 `import`는 만들 때 오류입니다. (실행 파일 안에서 컴파일하지 않음)
+- NativeAOT로 게시하는 프로그램에서 씁니다. 호스트 클래스는 `AddType(typeof(Api))`처럼 타입을 바로 넘기면 트리밍이 그 멤버를 지우지 않습니다. Interpret, JIT 방식은 실행 중에 코드를 만들어서 NativeAOT 실행 파일에서는 동작하지 않으므로 AOT 방식을 쓰세요.
+- 테스트는 모든 예제를 AOT로도 만들고 Roslyn으로 컴파일해서 실행해 비교합니다. CI는 `Jyuno.AotSmoke`를 6개 RID(win-x64, win-arm64, linux-x64, linux-arm64, osx-x64, osx-arm64)에서 NativeAOT로 게시하고 실행해서 확인합니다. [JyunoSdk](https://github.com/jyunrcaea/JyunoSdk)의 `jyuno build main.uno --aot`는 이 코드로 NativeAOT 실행 파일을 만듭니다.
 
 ### Native JS
 스크립트를 JavaScript 파일 하나로 바꿉니다. 런타임이 파일 안에 들어 있어서 Node.js나 브라우저에서 따로 설치할 것 없이 돕니다.
@@ -223,6 +225,13 @@ dotnet test Jyuno.Tests
 ```
 언어 테스트와 `Jyuno.Tests/Scripts`의 `.uno` 파일은 Interpret, JIT, AOT(만든 C#을 Roslyn으로 컴파일), Native JS(Node.js가 있으면)로 실행해서 결과를 비교하고, `Scripts`는 같은 이름의 `.out`과도 비교합니다.
 Node.js는 `PATH`의 `node`를 쓰고, `JYUNO_NODE` 환경 변수로 정할 수 있습니다 (정하면 없을 때 테스트가 실패).
+
+NativeAOT 스모크 테스트(`Jyuno.AotSmoke`)는 같은 예제와 스모크 전용 스크립트(호스트 클래스, Json)를 AOT로 만들고 NativeAOT로 게시해서 실행합니다. 출력이 `.out`과 모두 같으면 종료 코드 0입니다. (.NET SDK와 네이티브 도구(clang 또는 MSVC)가 필요)
+```
+dotnet run -c Release --project Jyuno.AotSmoke/Generator
+dotnet publish Jyuno.AotSmoke -c Release -r linux-x64 -o smoke-out
+./smoke-out/Jyuno.AotSmoke
+```
 
 ## 릴리즈
 ``v1.2.3`` 형식의 태그를 푸시하면 GitHub Actions가 테스트 후 NuGet에 배포하고 GitHub 릴리즈를 만듭니다. (``v2.0.0-preview.2`` 처럼 ``-``가 붙으면 프리릴리즈)

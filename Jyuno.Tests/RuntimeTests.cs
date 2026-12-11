@@ -1,4 +1,4 @@
-using Jyuno.Library;
+﻿using Jyuno.Library;
 
 namespace Jyuno.Tests;
 
@@ -250,11 +250,16 @@ public class ImportTests
             rt.ImportBase = "/virtual";
             rt.Import = ImportPolicy.Loader(req => files.TryGetValue(Path.GetFileName(req.FullPath) , out var s) ? s : null);
         }
-        Assert.Equal("plugin 1\n" , J.Output("""
+        const string code = """
             name = "plugin" + ".uno"
             import name
             import name
-            """ , setup));
+            """;
+        foreach (var mode in J.Modes)
+            Assert.Equal("plugin 1\n" , J.Run(code , mode , setup).output);
+        // AOT의 import는 만들 때 함께 넣는 include: 경로를 실행 중에 정하면 만들 때 오류
+        var e = Assert.Throws<JyunoException>(() => J.RunAot(code , setup));
+        Assert.Contains("경로를 실행 중에 정하는 import" , e.Message);
         foreach (var mode in J.Modes)
             Assert.Throws<JyunoException>(() => J.Run("""
                 name = "missing.uno"
