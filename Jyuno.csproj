@@ -8,13 +8,19 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <!-- 테스트/벤치마크 프로젝트가 하위 폴더에 있으므로 라이브러리 빌드에서 제외 -->
-    <DefaultItemExcludes>$(DefaultItemExcludes);Jyuno.Tests/**;Jyuno.Benchmarks/**</DefaultItemExcludes>
+    <DefaultItemExcludes>$(DefaultItemExcludes);Jyuno.Tests/**;Jyuno.Benchmarks/**;Jyuno.AotSmoke/**</DefaultItemExcludes>
+  </PropertyGroup>
+
+  <!-- 트리밍·AOT 분석기 (net8.0 이상만: netstandard2.1에는 해당 특성이 없어서 NETSDK1210)
+       NativeAOT로 게시하는 호스트가 Jyuno를 쓸때 생기는 경고를 라이브러리 빌드에서도 보여줌 (경고 0개가 목표, 아직은 경고로만) -->
+  <PropertyGroup Condition="$([MSBuild]::IsTargetFrameworkCompatible('$(TargetFramework)', 'net8.0'))">
+    <IsAotCompatible>true</IsAotCompatible>
   </PropertyGroup>
 
   <!-- NuGet 패키지 정보 (버전은 릴리즈 워크플로우에서 태그로 지정) -->
   <PropertyGroup>
     <PackageId>Jyuno</PackageId>
-    <Version>2.0.0-preview.5</Version>
+    <Version>2.0.0-preview.6</Version>
     <Authors>jyunrcaea</Authors>
     <Description>Jyuno, a small statically-inferred scripting language for adding safe plugin support to C# programs (interpreter and JIT, plus AOT to C# and Native JS).</Description>
     <PackageTags>jyuno;script;scripting;interpreter;plugin;language;aot;javascript</PackageTags>

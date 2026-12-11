@@ -1,4 +1,5 @@
-using System.ComponentModel;
+﻿using System.ComponentModel;
+using System.Reflection;
 using Jyuno.Execution;
 using Jyuno.Semantics;
 
@@ -63,42 +64,6 @@ public sealed class NativeProgram
         finally
         {
             ctx.ExitLock(gate);
-        }
-    }
-
-    Interpret.Interpreter? interpreter;
-
-    /// <summary>
-    /// 경로를 실행 중에 정하는 import: 그 파일은 실행할 때 컴파일해서 Interpret 방식으로 실행 (플러그인).
-    /// 상대 경로는 런타임의 <see cref="Runtime.ImportBase"/>(없으면 현재 디렉토리)를 기준으로 찾습니다.
-    /// </summary>
-    public void ImportPath(string path , int importer)
-    {
-        var ctx = ExecContext.Of(program);
-        Interpret.Interpreter run;
-        lock (program.CompileLock)
-        {
-            if (interpreter is null)
-            {
-                program.EnsurePrelude();
-                interpreter = new Interpret.Interpreter(program , program.Context);
-                program.Backend = interpreter;
-            }
-            run = interpreter;
-        }
-        var unit = program.ImportAtRunTime(path , runtimeImporter(importer));
-        run.RunImport(ctx , unit);
-    }
-
-    // 실행 중 import의 기준: AOT로 만든 코드에는 원래 파일의 위치가 없으므로 런타임의 ImportBase
-    readonly Dictionary<int , UnitInfo> importers = new();
-    UnitInfo runtimeImporter(int unit)
-    {
-        lock (importers)
-        {
-            if (!importers.TryGetValue(unit , out var u))
-                importers[unit] = u = new UnitInfo { File = null };
-            return u;
         }
     }
 
@@ -167,12 +132,21 @@ public sealed class NativeProgram
     }
 
     /// <summary>호스트가 <see cref="Runtime.AddProperty{T}"/>로 넣은 값을 읽는 함수</summary>
-    public Func<T> Getter<T>(string fullName) =>
-        find(fullName) is PropertySymbol { Getter: Func<T> getter } ? getter : throw missing(fullName , "값");
+    /// <remarks>라이브러리 클래스의 정적 필드/프로퍼티는 T를 아는 여기서 바로 만듦 (실행 중 제네릭 생성이 없어서 NativeAOT에서도 됨)</remarks>
+    public Func<T> Getter<T>(string fullName) => find(fullName) switch {
+        PropertySymbol { Member: FieldInfo f } when f.FieldType == typeof(T) => () => (T)f.GetValue(null)!,
+        PropertySymbol { Member: PropertyInfo { GetMethod: { } get } p } when p.PropertyType == typeof(T) => (Func<T>)get.CreateDelegate(typeof(Func<T>)),
+        PropertySymbol { Member: null , Getter: Func<T> getter } => getter,
+        _ => throw missing(fullName , "값"),
+    };
 
     /// <summary>호스트가 <see cref="Runtime.AddProperty{T}"/>로 넣은 값을 쓰는 함수</summary>
-    public Action<T> Setter<T>(string fullName) =>
-        find(fullName) is PropertySymbol { Setter: Action<T> setter } ? setter : throw missing(fullName , "값");
+    public Action<T> Setter<T>(string fullName) => find(fullName) switch {
+        PropertySymbol { Member: FieldInfo { IsLiteral: false , IsInitOnly: false } f } when f.FieldType == typeof(T) => v => f.SetValue(null , v),
+        PropertySymbol { Member: PropertyInfo { SetMethod: { IsPublic: true } set } p } when p.PropertyType == typeof(T) => (Action<T>)set.CreateDelegate(typeof(Action<T>)),
+        PropertySymbol { Member: null , Setter: Action<T> setter } => setter,
+        _ => throw missing(fullName , "값"),
+    };
 
     /// <summary>호스트가 <see cref="Runtime.AddConstant{T}"/>로 넣은 상수 (코드에 값을 쓸수 없는 타입)</summary>
     public T Constant<T>(string fullName) =>

@@ -1,4 +1,4 @@
-using Jyuno.Library;
+﻿using Jyuno.Library;
 
 namespace Jyuno.Tests;
 
@@ -7,6 +7,17 @@ namespace Jyuno.Tests;
 static class HiddenApi
 {
     public static long Add3(long x) => x + 3;
+}
+
+// 값 타입 상수, readonly 필드, 바꿀수 있는 정적 필드와 프로퍼티 (AOT는 NativeProgram이 타입을 알고 읽기/쓰기 함수를 만듦)
+[JyunoNamespace("Shop")]
+static class ShopApi
+{
+    public const double Rate = 1.5;
+    public static readonly long Limit = 9;
+    public static readonly char Mark = 'x';
+    public static long Sold;
+    public static string Owner { get; set; } = "jyuno";
 }
 
 public class AotTests
@@ -51,6 +62,7 @@ public class AotTests
             string cs = rt.GenerateCSharpFile(main , new CSharpOptions { Namespace = "Gen" , ClassName = "Script" });
             // 만든 코드에는 빌드한 곳의 경로가 들어가지 않음
             Assert.DoesNotContain(dir.FullName , cs);
+            Assert.DoesNotContain("../" , cs);
             var run = AotCompiler.Compile(cs);
             var e = Assert.Throws<System.Reflection.TargetInvocationException>(() => run.Invoke(null , new object?[] { rt , CancellationToken.None }));
             var error = Assert.IsType<JyunoException>(e.InnerException);
@@ -91,5 +103,62 @@ public class AotTests
         var run = AotCompiler.Compile(cs);
         Assert.Equal(1L , run.Invoke(null , new object?[] { rt , CancellationToken.None }));
         Assert.Equal(1L , run.Invoke(null , new object?[] { rt , CancellationToken.None }));
+    }
+
+    [Fact]
+    public void HostTypeWithValueTypeConstantsAndFields()
+    {
+        void setup(Runtime rt)
+        {
+            ShopApi.Sold = 0;
+            ShopApi.Owner = "jyuno";
+            rt.AddType(typeof(ShopApi));
+        }
+        Assert.Equal("1.5\n9\nx\n3\njyuno!\n" , J.Output("""
+            using Shop
+            Jyuno.Console.WriteLine Rate
+            Jyuno.Console.WriteLine Limit
+            Jyuno.Console.WriteLine Mark
+            Sold = Sold + 3
+            Jyuno.Console.WriteLine Sold
+            Owner = Owner + "!"
+            Jyuno.Console.WriteLine Owner
+            """ , setup));
+    }
+
+    [Fact]
+    public void ImportMustBeConstantAndTopLevel()
+    {
+        var files = new Dictionary<string , string> { ["lib.uno"] = "long Twice { long x => return x * 2 }" };
+        void setup(Runtime rt)
+        {
+            rt.ImportBase = "/virtual";
+            rt.Import = ImportPolicy.Loader(req => files.TryGetValue(Path.GetFileName(req.FullPath) , out var s) ? s : null);
+        }
+        // 파일 최상위의 상수 경로: 만들 때 함께 넣음 (C/C++의 include처럼)
+        Assert.Equal("6\n" , J.Output("import \"lib.uno\"\nJyuno.Console.WriteLine (Twice 3)" , setup));
+        // 블록 안의 import: Interpret, JIT는 되지만 AOT는 만들 때 오류
+        const string inBlock = "if true {\n    import \"lib.uno\"\n}\nJyuno.Console.WriteLine 1";
+        foreach (var mode in J.Modes)
+            Assert.Equal("1\n" , J.Run(inBlock , mode , setup).output);
+        var e = Assert.Throws<JyunoException>(() => J.RunAot(inBlock , setup));
+        Assert.Contains("함수나 블록 안의 import" , e.Message);
+    }
+
+    [Fact]
+    public void JsonCollectionsUseGeneratedFactories()
+    {
+        // 컬렉션은 만든 코드가 타입을 알고 만들어서 NativeAOT에서 생성자가 트리밍되지 않음
+        string cs = AotCompiler.Generate(J.NewRuntime() , """
+            List<long> a = Jyuno.Json.Deserialize "[1]"
+            HashSet<string> b = Jyuno.Json.Deserialize "[]"
+            int[] c = Jyuno.Json.Deserialize "[2]"
+            Dictionary<string, long> d = Jyuno.Json.Deserialize "{}"
+            """);
+        Assert.Contains("NewList<long>" , cs);
+        Assert.Contains("NewSet<string>" , cs);
+        Assert.Contains("AddToSet<string>" , cs);
+        Assert.Contains("NewArray<int>" , cs);
+        Assert.Contains("NewDictionary<string, long>" , cs);
     }
 }
