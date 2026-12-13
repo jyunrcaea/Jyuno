@@ -943,16 +943,39 @@ sealed class CSharpGenerator
             return name;
         name = fresh("__get");
         getters[p] = name;
-        string field = name + "_d";
-        fields.Add($"readonly global::System.Func<{type(t)}> {field};");
-        init.Add($"{field} = __p.Getter<{type(t)}>({literal(p.FullName.TrimStart('.') , typeof(string))});");
+        string read;
+        if (directMember(p) is string member)
+            read = $"({type(t)}){member}";
+        else
+        {
+            string field = name + "_d";
+            fields.Add($"readonly global::System.Func<{type(t)}> {field};");
+            init.Add($"{field} = __p.Getter<{type(t)}>({literal(p.FullName.TrimStart('.') , typeof(string))});");
+            read = field + "()";
+        }
         helpers.Line();
         helpers.Line($"{type(t)} {name}()");
         helpers.Open();
-        helpers.Line($"try {{ return {field}(); }}");
+        helpers.Line($"try {{ return {read}; }}");
         helpers.Line("catch (global::System.Exception e) { throw global::Jyuno.Execution.Errors.WrapHost(e); }");
         helpers.Close();
         return name;
+    }
+
+    /// <summary>
+    /// public 클래스의 정적 필드나 프로퍼티면 코드에서 바로 읽고 쓰는 식 (이름으로 찾지 않음: 트리밍이 쓰는 멤버를 알고,
+    /// 실행 파일이 라이브러리를 리플렉션으로 등록하지 않아도 됨). 아니면 null (호스트가 AddProperty로 준 함수)
+    /// </summary>
+    string? directMember(PropertySymbol p)
+    {
+        var (declaring , visible) = p.Member switch {
+            System.Reflection.FieldInfo f => (f.DeclaringType , f.IsPublic && f.IsStatic),
+            System.Reflection.PropertyInfo pi => (pi.DeclaringType , pi.GetMethod is { IsPublic: true , IsStatic: true }),
+            _ => (null , false),
+        };
+        if (!visible || declaring is null || !declaring.IsVisible || declaring.ContainsGenericParameters)
+            return null;
+        return $"{type(declaring)}.@{p.Member!.Name}";
     }
 
     string setter(PropertySymbol p , Type t)
@@ -961,13 +984,20 @@ sealed class CSharpGenerator
             return name;
         name = fresh("__set");
         setters[p] = name;
-        string field = name + "_d";
-        fields.Add($"readonly global::System.Action<{type(t)}> {field};");
-        init.Add($"{field} = __p.Setter<{type(t)}>({literal(p.FullName.TrimStart('.') , typeof(string))});");
+        string write;
+        if (directMember(p) is string member)
+            write = $"{member} = value;";
+        else
+        {
+            string field = name + "_d";
+            fields.Add($"readonly global::System.Action<{type(t)}> {field};");
+            init.Add($"{field} = __p.Setter<{type(t)}>({literal(p.FullName.TrimStart('.') , typeof(string))});");
+            write = $"{field}(value);";
+        }
         helpers.Line();
         helpers.Line($"void {name}({type(t)} value)");
         helpers.Open();
-        helpers.Line($"try {{ {field}(value); }}");
+        helpers.Line($"try {{ {write} }}");
         helpers.Line("catch (global::System.Exception e) { throw global::Jyuno.Execution.Errors.WrapHost(e); }");
         helpers.Close();
         return name;
