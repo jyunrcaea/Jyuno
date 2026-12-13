@@ -90,7 +90,10 @@ public static class Values
                 {
                     var def = type.GetGenericTypeDefinition();
                     if (def == typeof(KeyValuePair<,>))
-                        return Show(type.GetProperty("Key")!.GetValue(value)) + ": " + Show(type.GetProperty("Value")!.GetValue(value));
+                    {
+                        var (key , item) = KeyValue(value);
+                        return Show(key) + ": " + Show(item);
+                    }
                     // Tuple (ValueTuple): (1, a)
                     if (value is System.Runtime.CompilerServices.ITuple tuple)
                     {
@@ -137,6 +140,15 @@ public static class Values
             sb.Append(Show(x));
         }
         return sb.Append(']').ToString();
+    }
+
+    /// <summary>박싱된 KeyValuePair&lt;K, V&gt;의 키와 값</summary>
+    [System.Diagnostics.CodeAnalysis.DynamicDependency(System.Diagnostics.CodeAnalysis.DynamicallyAccessedMemberTypes.PublicProperties , typeof(KeyValuePair<,>))]
+    [System.Diagnostics.CodeAnalysis.UnconditionalSuppressMessage("Trimming" , "IL2075" , Justification = "KeyValuePair<,>의 Key, Value는 [DynamicDependency]로 보존됨")]
+    internal static (object? Key, object? Value) KeyValue(object pair)
+    {
+        var type = pair.GetType();
+        return (type.GetProperty("Key")!.GetValue(pair) , type.GetProperty("Value")!.GetValue(pair));
     }
 
     public static string Concat(object? left , object? right) => string.Concat(Show(left) , Show(right));

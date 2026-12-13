@@ -1,4 +1,5 @@
-﻿using System.Reflection;
+﻿using System.Diagnostics.CodeAnalysis;
+using System.Reflection;
 using Jyuno.Execution;
 using Jyuno.Semantics;
 
@@ -7,6 +8,10 @@ namespace Jyuno.Library;
 /// <summary>.NET의 정적 클래스와 델리게이트를 스크립트의 네임스페이스에 넣음</summary>
 static class LibraryLoader
 {
+    /// <summary>라이브러리 클래스에서 리플렉션으로 읽는 멤버 (트리밍이 지우지 않도록)</summary>
+    public const DynamicallyAccessedMemberTypes Members =
+        DynamicallyAccessedMemberTypes.PublicMethods | DynamicallyAccessedMemberTypes.PublicFields | DynamicallyAccessedMemberTypes.PublicProperties;
+
     /// <summary>점으로 나눈 이름의 네임스페이스 (없으면 만듦)</summary>
     public static NamespaceSymbol GetNamespace(NamespaceSymbol root , IEnumerable<string> parts)
     {
@@ -122,7 +127,7 @@ static class LibraryLoader
 
     /// <summary>정적 클래스의 public static 메서드, 상수, 프로퍼티를 넣음</summary>
     /// <param name="registry">값의 타입에 묶인 것 (멤버 호출, 타입 이름, 연산자, 인덱서, for)</param>
-    public static void AddType(NamespaceSymbol root , Type type , bool host , TypeRegistry registry)
+    public static void AddType(NamespaceSymbol root , [DynamicallyAccessedMembers(Members)] Type type , bool host , TypeRegistry registry)
     {
         var attr = type.GetCustomAttribute<JyunoNamespaceAttribute>();
         string nsName = attr?.Name ?? type.Name;
@@ -300,6 +305,9 @@ static class LibraryLoader
         var types = ps.Select(p => p.ParameterType).ToList();
         if (!isStandardDelegate(function.GetType() , types , m.ReturnType))
         {
+            // 델리게이트 타입을 실행 중에 만들어야 함 (NativeAOT에서는 상수 false라서 이 코드가 빠짐)
+            if (!System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported)
+                throw new ArgumentException($"NativeAOT에서는 Func, Action 델리게이트만 넣을수 있습니다. ('{fullName}': {function.GetType().Name})");
             Type delegateType = m.ReturnType == typeof(void)
                 ? (types.Count == 0 ? typeof(Action) : DelegateTypes.Action(types.Count).MakeGenericType(types.ToArray()))
                 : DelegateTypes.Func(types.Count).MakeGenericType(types.Append(m.ReturnType).ToArray());

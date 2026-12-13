@@ -1,4 +1,4 @@
-using System.Collections.Concurrent;
+﻿using System.Collections.Concurrent;
 using System.Reflection;
 using Jyuno.Semantics;
 
@@ -34,7 +34,7 @@ sealed class TypeRegistry
     /// <summary>.NET 연산자 메서드의 연산자 (아니면 null)</summary>
     public static string? ClrOperator(MethodInfo m) => m.IsSpecialName && clrOperators.TryGetValue(m.Name , out var op) ? op : null;
 
-    public void AddName(string name , Type type , bool host)
+    public void AddName(string name , [System.Diagnostics.CodeAnalysis.DynamicallyAccessedMembers(System.Diagnostics.CodeAnalysis.DynamicallyAccessedMemberTypes.PublicMethods)] Type type , bool host)
     {
         if (!validName(name))
             throw new ArgumentException($"'{name}'은(는) 타입 이름으로 쓸수 없습니다.");
@@ -46,10 +46,15 @@ sealed class TypeRegistry
         DisplayNames[key] = name;
         // 호스트 타입의 .NET 연산자 메서드
         if (host)
-            foreach (var m in key.GetMethods(BindingFlags.Public | BindingFlags.Static))
+            foreach (var m in staticMethods(type))
                 if (ClrOperator(m) is string op && m.GetParameters().Length == (op.EndsWith("x") ? 1 : 2))
                     AddOperator(op , m.GetParameters()[0].ParameterType , new LibraryOverload { Method = m , Host = true , Pure = false } , key.Name);
     }
+
+    // 제네릭 타입은 정의의 메서드 (매개변수의 표시가 정의에도 같은 멤버를 남김)
+    [System.Diagnostics.CodeAnalysis.UnconditionalSuppressMessage("Trimming" , "IL2075" , Justification = "닫힌 제네릭 타입에 붙인 DynamicallyAccessedMembers는 그 정의의 멤버도 보존함")]
+    static MethodInfo[] staticMethods([System.Diagnostics.CodeAnalysis.DynamicallyAccessedMembers(System.Diagnostics.CodeAnalysis.DynamicallyAccessedMemberTypes.PublicMethods)] Type type) =>
+        (type.IsGenericType ? type.GetGenericTypeDefinition() : type).GetMethods(BindingFlags.Public | BindingFlags.Static);
 
     public void AddOperator(string op , Type operand , LibraryOverload overload , string owner)
     {

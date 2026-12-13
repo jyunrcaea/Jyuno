@@ -1,4 +1,4 @@
-namespace Jyuno.Library;
+﻿namespace Jyuno.Library;
 
 /// <summary>이 정적 클래스의 public static 메서드와 프로퍼티를 스크립트의 네임스페이스에 넣음</summary>
 [AttributeUsage(AttributeTargets.Class)]
@@ -43,11 +43,12 @@ public sealed class JyunoExtendsAttribute : Attribute
 [AttributeUsage(AttributeTargets.Class , AllowMultiple = true)]
 public sealed class JyunoTypeAttribute : Attribute
 {
-    public JyunoTypeAttribute(Type type , string? name = null)
+    public JyunoTypeAttribute([System.Diagnostics.CodeAnalysis.DynamicallyAccessedMembers(System.Diagnostics.CodeAnalysis.DynamicallyAccessedMemberTypes.PublicMethods)] Type type , string? name = null)
     {
         Type = type;
         Name = name;
     }
+    [System.Diagnostics.CodeAnalysis.DynamicallyAccessedMembers(System.Diagnostics.CodeAnalysis.DynamicallyAccessedMemberTypes.PublicMethods)]
     public Type Type { get; }
     /// <summary>스크립트에서 쓰는 이름 (null이면 .NET 이름)</summary>
     public string? Name { get; }

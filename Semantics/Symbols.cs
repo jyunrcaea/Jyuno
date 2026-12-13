@@ -1,4 +1,4 @@
-using System.Reflection;
+﻿using System.Reflection;
 using Jyuno.Syntax;
 
 namespace Jyuno.Semantics;
@@ -273,6 +273,9 @@ public sealed class PropertySymbol : Symbol
         get => setter ??= Member is null ? null : Library.LibraryLoader.MakeSetter(this);
         set => setter = value;
     }
+    /// <summary>호스트가 직접 준 읽기/쓰기 함수 (<see cref="Member"/>로 만들지 않음: AOT 실행 파일이 쓰므로 실행 중 제네릭 생성 코드에 닿지 않음)</summary>
+    internal Delegate? GivenGetter => getter;
+    internal Delegate? GivenSetter => setter;
 }
 
 /// <summary>함수, 람다, 파일 최상위의 본문</summary>

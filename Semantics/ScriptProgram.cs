@@ -1,4 +1,4 @@
-using Jyuno.Execution;
+﻿using Jyuno.Execution;
 using Jyuno.Syntax;
 
 namespace Jyuno.Semantics;
@@ -9,23 +9,34 @@ namespace Jyuno.Semantics;
 /// </summary>
 sealed class ScriptProgram
 {
-    public ScriptProgram(Runtime runtime , ExecutionMode mode , bool native = false)
+    /// <summary>컴파일하는 프로그램 (기본 함수를 선언함)</summary>
+    public ScriptProgram(Runtime runtime , ExecutionMode mode) : this(runtime , mode , runtimeOnly: true)
+    {
+        declarePrelude();
+    }
+
+    /// <summary>
+    /// AOT로 만든 코드를 실행하는 프로그램: 컴파일하지 않으므로 기본 함수도 검사기도 만들지 않음.
+    /// 이 생성자는 컴파일러(파서, 검사기, Finalizer, constexpr 계산의 Interpret)를 부르는 코드가 없어서
+    /// NativeAOT 실행 파일에서 컴파일러가 트리밍됨
+    /// </summary>
+    public static ScriptProgram ForNativeCode(Runtime runtime) => new(runtime , ExecutionMode.Interpret , runtimeOnly: true);
+
+    ScriptProgram(Runtime runtime , ExecutionMode mode , bool runtimeOnly)
     {
         Runtime = runtime;
         Mode = mode;
         Root = runtime.Root.Clone(null);
-        checker = new Checker(this);
         Context = new ExecContext(runtime) { Program = this , Mode = mode };
-        // AOT로 만든 코드를 실행할 때는 컴파일하지 않으므로 기본 함수도 필요 없음
-        if (!native)
-            declarePrelude();
     }
 
     public readonly Runtime Runtime;
     public readonly ExecutionMode Mode;
     public readonly NamespaceSymbol Root;
     public readonly ExecContext Context;
-    readonly Checker checker;
+    // 검사기는 처음 컴파일할 때 만듦 (AOT로 만든 코드를 실행할 때는 만들지 않음)
+    Checker? checkerInstance;
+    Checker checker => checkerInstance ??= new Checker(this);
 
     public readonly List<Diagnostic> Errors = new();
     public readonly List<UnitInfo> PendingUnits = new();

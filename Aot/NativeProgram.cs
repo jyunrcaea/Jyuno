@@ -21,7 +21,7 @@ public sealed class NativeProgram
     {
         if (runtime is null)
             throw new ArgumentNullException(nameof(runtime));
-        program = new ScriptProgram(runtime , ExecutionMode.Interpret , native: true);
+        program = ScriptProgram.ForNativeCode(runtime);
         units = files.Select(f => new UnitInfo { File = f }).ToArray();
     }
 
@@ -136,7 +136,7 @@ public sealed class NativeProgram
     public Func<T> Getter<T>(string fullName) => find(fullName) switch {
         PropertySymbol { Member: FieldInfo f } when f.FieldType == typeof(T) => () => (T)f.GetValue(null)!,
         PropertySymbol { Member: PropertyInfo { GetMethod: { } get } p } when p.PropertyType == typeof(T) => (Func<T>)get.CreateDelegate(typeof(Func<T>)),
-        PropertySymbol { Member: null , Getter: Func<T> getter } => getter,
+        PropertySymbol { Member: null , GivenGetter: Func<T> getter } => getter,
         _ => throw missing(fullName , "값"),
     };
 
@@ -144,7 +144,7 @@ public sealed class NativeProgram
     public Action<T> Setter<T>(string fullName) => find(fullName) switch {
         PropertySymbol { Member: FieldInfo { IsLiteral: false , IsInitOnly: false } f } when f.FieldType == typeof(T) => v => f.SetValue(null , v),
         PropertySymbol { Member: PropertyInfo { SetMethod: { IsPublic: true } set } p } when p.PropertyType == typeof(T) => (Action<T>)set.CreateDelegate(typeof(Action<T>)),
-        PropertySymbol { Member: null , Setter: Action<T> setter } => setter,
+        PropertySymbol { Member: null , GivenSetter: Action<T> setter } => setter,
         _ => throw missing(fullName , "값"),
     };
 

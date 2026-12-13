@@ -570,8 +570,9 @@ sealed class JsonWriter
             if (def == typeof(KeyValuePair<,>))
             {
                 open('{' , depth);
-                member(0 , "Key" , type.GetProperty("Key")!.GetValue(v) , depth + 1);
-                member(1 , "Value" , type.GetProperty("Value")!.GetValue(v) , depth + 1);
+                var (key , value) = Values.KeyValue(v);
+                member(0 , "Key" , key , depth + 1);
+                member(1 , "Value" , value , depth + 1);
                 close('}' , 2 , depth);
                 return;
             }
@@ -696,6 +697,29 @@ interface IItemList
 /// <summary><see cref="JsonValue"/> → 스크립트 값 (모양을 따라)</summary>
 sealed class JsonReader
 {
+    // 빈 컬렉션: AOT로 만든 코드는 TypeShape.Create를 채우므로 리플렉션을 쓰지 않음.
+    // NativeAOT에서는 RuntimeFeature.IsDynamicCodeSupported가 상수 false라서 아래의 리플렉션 코드가 실행 파일에서 빠짐
+    object create(TypeShape s , int count)
+    {
+        if (s.Create is { } make)
+            return make(count);
+        if (!System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported)
+            throw fail($"'{s.Name}'을(를) 만들수 없습니다. (NativeAOT에서는 AOT로 만든 코드의 Json.Deserialize만 됨)");
+        return s.Kind switch {
+            ShapeKind.List => Activator.CreateInstance(s.Clr , count)!,
+            ShapeKind.Array => System.Array.CreateInstance(s.Element!.Clr , count),
+            _ => Activator.CreateInstance(s.Clr)!,
+        };
+    }
+
+    Action<object , object?> reflectionAdder(TypeShape s)
+    {
+        if (!System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported)
+            throw fail($"'{s.Name}'에 원소를 넣을수 없습니다. (NativeAOT에서는 AOT로 만든 코드의 Json.Deserialize만 됨)");
+        var add = s.Adder;
+        return (set , item) => add.Invoke(set , new[] { item });
+    }
+
     // 지금 읽는 자리 ($.Items[2]처럼 오류 메시지에 넣음)
     readonly List<string> path = new();
 
@@ -754,7 +778,7 @@ sealed class JsonReader
             {
                 if (j.Kind != JsonValue.Kinds.Array)
                     throw mismatch(j , s);
-                var list = (IList)(s.Create?.Invoke(j.Items!.Count) ?? Activator.CreateInstance(s.Clr , j.Items!.Count)!);
+                var list = (IList)create(s , j.Items!.Count);
                 for (int k = 0 ; k < j.Items.Count ; k++)
                     list.Add(at(index(k) , j.Items[k] , s.Element!));
                 return list;
@@ -763,7 +787,7 @@ sealed class JsonReader
             {
                 if (j.Kind != JsonValue.Kinds.Array)
                     throw mismatch(j , s);
-                var array = (System.Array)(s.Create?.Invoke(j.Items!.Count) ?? System.Array.CreateInstance(s.Element!.Clr , j.Items!.Count));
+                var array = (System.Array)create(s , j.Items!.Count);
                 for (int k = 0 ; k < j.Items.Count ; k++)
                     array.SetValue(at(index(k) , j.Items[k] , s.Element!) , k);
                 return array;
@@ -772,27 +796,17 @@ sealed class JsonReader
             {
                 if (j.Kind != JsonValue.Kinds.Array)
                     throw mismatch(j , s);
-                var set = s.Create?.Invoke(j.Items!.Count) ?? Activator.CreateInstance(s.Clr)!;
-                if (s.AddItem is { } addItem)
-                {
-                    for (int k = 0 ; k < j.Items!.Count ; k++)
-                        addItem(set , at(index(k) , j.Items[k] , s.Element!));
-                    return set;
-                }
-                var add = s.Adder;
-                var args = new object?[1];
+                var set = create(s , j.Items!.Count);
+                var addItem = s.AddItem ?? reflectionAdder(s);
                 for (int k = 0 ; k < j.Items!.Count ; k++)
-                {
-                    args[0] = at(index(k) , j.Items[k] , s.Element!);
-                    add.Invoke(set , args);
-                }
+                    addItem(set , at(index(k) , j.Items[k] , s.Element!));
                 return set;
             }
             case ShapeKind.Dictionary:
             {
                 if (j.Kind != JsonValue.Kinds.Object)
                     throw mismatch(j , s);
-                var dict = (IDictionary)(s.Create?.Invoke(j.Keys!.Count) ?? Activator.CreateInstance(s.Clr)!);
+                var dict = (IDictionary)create(s , j.Keys!.Count);
                 for (int k = 0 ; k < j.Keys!.Count ; k++)
                 {
                     path.Add("." + j.Keys[k]);

@@ -20,6 +20,18 @@ static class ShopApi
     public static string Owner { get; set; } = "jyuno";
 }
 
+// public 호스트 클래스: AOT 코드가 이름으로 찾지 않고 바로 읽고 씀
+[JyunoNamespace("Board")]
+public static class BoardApi
+{
+    public static long Score;
+    public static string Title { get; set; } = "board";
+    public static readonly long Size = 8;
+}
+
+// Func/Action이 아닌 델리게이트 (실행 중에 같은 모양의 Func로 바꿈)
+public delegate long LongOp(long x);
+
 public class AotTests
 {
     [Fact]
@@ -160,5 +172,38 @@ public class AotTests
         Assert.Contains("AddToSet<string>" , cs);
         Assert.Contains("NewArray<int>" , cs);
         Assert.Contains("NewDictionary<string, long>" , cs);
+    }
+
+    [Fact]
+    public void PublicHostMembersAreAccessedDirectly()
+    {
+        void setup(Runtime rt)
+        {
+            BoardApi.Score = 1;
+            BoardApi.Title = "board";
+            rt.AddType(typeof(BoardApi));
+        }
+        const string code = """
+            using Board
+            Score = Score + Size
+            Title = Title + "!"
+            Jyuno.Console.WriteLine Score
+            Jyuno.Console.WriteLine Title
+            """;
+        Assert.Equal("9\nboard!\n" , J.Output(code , setup));
+        // 이름으로 찾는 Getter/Setter 대신 코드에서 바로 (트리밍이 쓰는 멤버를 알고, 실행 파일이 라이브러리를 리플렉션으로 등록하지 않아도 됨)
+        var rt = J.NewRuntime();
+        setup(rt);
+        string cs = AotCompiler.Generate(rt , code);
+        Assert.Contains("global::Jyuno.Tests.BoardApi.@Score" , cs);
+        Assert.Contains("global::Jyuno.Tests.BoardApi.@Title" , cs);
+        Assert.DoesNotContain("__p.Getter" , cs);
+        Assert.DoesNotContain("__p.Setter" , cs);
+    }
+
+    [Fact]
+    public void CustomDelegateHostFunction()
+    {
+        Assert.Equal("10\n" , J.Output("Jyuno.Console.WriteLine (Double 5)" , rt => rt.AddFunction("Double" , new LongOp(x => x * 2))));
     }
 }

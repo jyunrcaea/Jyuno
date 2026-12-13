@@ -1,4 +1,4 @@
-using System.Runtime.ExceptionServices;
+﻿using System.Runtime.ExceptionServices;
 
 namespace Jyuno.Execution;
 
@@ -14,10 +14,15 @@ public static class Errors
         InvalidCastException => "값의 타입을 바꿀수 없습니다.",
         OverflowException => "값이 타입의 범위를 벗어났습니다.",
         FormatException => "문자열의 형식이 올바르지 않습니다.",
-        InvalidOperationException when e.TargetSite?.DeclaringType is { IsGenericType: true } t && t.GetGenericTypeDefinition() == typeof(Nullable<>)
-            => "null인 값을 썼습니다.",
+        InvalidOperationException when fromNullable(e) => "null인 값을 썼습니다.",
         _ => e.Message
     };
+
+    // Nullable<T>.Value에서 난 예외인지 (Interpret, JIT. AOT로 만든 코드는 Values.Unwrap이 바로 Jyuno 오류를 냄)
+    // NativeAOT에서 메서드 정보가 트리밍되면 TargetSite가 null이라 원래 메시지를 씀
+    [System.Diagnostics.CodeAnalysis.UnconditionalSuppressMessage("Trimming" , "IL2026" , Justification = "TargetSite가 없으면 원래 메시지를 쓰고, AOT로 만든 코드는 이 경로를 쓰지 않음")]
+    static bool fromNullable(Exception e) =>
+        e.TargetSite?.DeclaringType is { IsGenericType: true } t && t.GetGenericTypeDefinition() == typeof(Nullable<>);
 
     /// <summary>스크립트의 catch로 잡을수 있는 예외인지</summary>
     public static bool Catchable(Exception e) => e switch {

@@ -66,6 +66,14 @@ jobs:
       - name: 실행
         run: ./smoke-out/Jyuno.AotSmoke
 
+      # AOT로 만든 실행 파일에는 트리밍/AOT 경고가 없어야 함 (2.0.0-preview.6부터 0개)
+      - name: 트리밍/AOT 경고 없음
+        run: |
+          if grep -E "analysis warning IL[0-9]+" publish.log; then
+            echo "::error::NativeAOT 게시에서 트리밍/AOT 경고가 나왔습니다."
+            exit 1
+          fi
+
       # 트리밍/AOT 경고 수와 실행 파일 크기 (경고 0개가 목표, 아직은 기록만)
       - name: 경고와 크기 기록
         if: always()

@@ -1,4 +1,5 @@
-﻿using Jyuno.Execution;
+﻿using System.Diagnostics.CodeAnalysis;
+using Jyuno.Execution;
 using Jyuno.Library;
 using Jyuno.Semantics;
 
@@ -66,6 +67,31 @@ public sealed class Runtime
     internal readonly TypeRegistry Registry = new();
     internal Dictionary<Type , List<string>> Extensions => Registry.Extensions;
 
+    // 기본 라이브러리 클래스의 멤버는 리플렉션으로 읽으므로 트리밍되지 않게 보존 (NativeAOT)
+    [DynamicDependency(LibraryLoader.Members , typeof(StringLibrary))]
+    [DynamicDependency(LibraryLoader.Members , typeof(CharLibrary))]
+    [DynamicDependency(LibraryLoader.Members , typeof(ConvertLibrary))]
+    [DynamicDependency(LibraryLoader.Members , typeof(ListLibrary))]
+    [DynamicDependency(LibraryLoader.Members , typeof(ArrayLibrary))]
+    [DynamicDependency(LibraryLoader.Members , typeof(ArrayRefLibrary))]
+    [DynamicDependency(LibraryLoader.Members , typeof(TupleLibrary))]
+    [DynamicDependency(LibraryLoader.Members , typeof(DictionaryLibrary))]
+    [DynamicDependency(LibraryLoader.Members , typeof(KeyValuePairLibrary))]
+    [DynamicDependency(LibraryLoader.Members , typeof(HashSetLibrary))]
+    [DynamicDependency(LibraryLoader.Members , typeof(QueueLibrary))]
+    [DynamicDependency(LibraryLoader.Members , typeof(StackLibrary))]
+    [DynamicDependency(LibraryLoader.Members , typeof(PriorityQueueLibrary))]
+    [DynamicDependency(LibraryLoader.Members , typeof(BigIntLibrary))]
+    [DynamicDependency(LibraryLoader.Members , typeof(JsonLibrary))]
+    [DynamicDependency(LibraryLoader.Members , typeof(JsonValueLibrary))]
+    [DynamicDependency(LibraryLoader.Members , typeof(DateTimeLibrary))]
+    [DynamicDependency(LibraryLoader.Members , typeof(TimeSpanLibrary))]
+    [DynamicDependency(LibraryLoader.Members , typeof(StringBuilderLibrary))]
+    [DynamicDependency(LibraryLoader.Members , typeof(Base64Library))]
+    [DynamicDependency(LibraryLoader.Members , typeof(HashLibrary))]
+    [DynamicDependency(LibraryLoader.Members , typeof(SeededRandomLibrary))]
+    [UnconditionalSuppressMessage("Trimming" , "IL2062" , Justification = "라이브러리 클래스의 멤버는 [DynamicDependency]로 보존됨")]
+    [UnconditionalSuppressMessage("Trimming" , "IL2072" , Justification = "라이브러리 클래스의 멤버는 [DynamicDependency]로 보존됨")]
     public Runtime()
     {
         foreach (var t in JyunoLibrary.Essentials)
@@ -98,6 +124,19 @@ public sealed class Runtime
     // ---------- 이름 넣기 ----------
 
     /// <summary>Jyuno의 라이브러리 묶음을 넣음</summary>
+    [DynamicDependency(LibraryLoader.Members , typeof(ConsoleLibrary))]
+    [DynamicDependency(LibraryLoader.Members , typeof(MathLibrary))]
+    [DynamicDependency(LibraryLoader.Members , typeof(RandomLibrary))]
+    [DynamicDependency(LibraryLoader.Members , typeof(ShuffleLibrary))]
+    [DynamicDependency(LibraryLoader.Members , typeof(ArrayRandomLibrary))]
+    [DynamicDependency(LibraryLoader.Members , typeof(GuidLibrary))]
+    [DynamicDependency(LibraryLoader.Members , typeof(TimeLibrary))]
+    [DynamicDependency(LibraryLoader.Members , typeof(ClockLibrary))]
+    [DynamicDependency(LibraryLoader.Members , typeof(StopwatchLibrary))]
+    [DynamicDependency(LibraryLoader.Members , typeof(ThreadLibrary))]
+    [DynamicDependency(LibraryLoader.Members , typeof(ThreadingLibrary))]
+    [UnconditionalSuppressMessage("Trimming" , "IL2062" , Justification = "라이브러리 클래스의 멤버는 [DynamicDependency]로 보존됨")]
+    [UnconditionalSuppressMessage("Trimming" , "IL2072" , Justification = "라이브러리 클래스의 멤버는 [DynamicDependency]로 보존됨")]
     public Runtime AddLibrary(params JyunoLibrary[] libraries)
     {
         foreach (var lib in libraries)
@@ -113,10 +152,7 @@ public sealed class Runtime
     /// NativeAOT로 게시할 때 트리밍이 이 클래스의 public 메서드, 필드, 프로퍼티를 지우지 않도록 표시되어 있습니다
     /// (<c>AddType(typeof(Api))</c>처럼 타입을 바로 넘기면 됨).
     /// </remarks>
-    public Runtime AddType([System.Diagnostics.CodeAnalysis.DynamicallyAccessedMembers(
-        System.Diagnostics.CodeAnalysis.DynamicallyAccessedMemberTypes.PublicMethods
-        | System.Diagnostics.CodeAnalysis.DynamicallyAccessedMemberTypes.PublicFields
-        | System.Diagnostics.CodeAnalysis.DynamicallyAccessedMemberTypes.PublicProperties)] Type staticClass)
+    public Runtime AddType([DynamicallyAccessedMembers(LibraryLoader.Members)] Type staticClass)
     {
         LibraryLoader.AddType(Root , staticClass , host: true , Registry);
         return this;

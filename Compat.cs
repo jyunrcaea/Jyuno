@@ -32,6 +32,31 @@ namespace System.Diagnostics.CodeAnalysis
         public DynamicallyAccessedMemberTypes MemberTypes { get; }
     }
 
+    [AttributeUsage(AttributeTargets.Constructor | AttributeTargets.Field | AttributeTargets.Method , AllowMultiple = true , Inherited = false)]
+    internal sealed class DynamicDependencyAttribute : Attribute
+    {
+        public DynamicDependencyAttribute(DynamicallyAccessedMemberTypes memberTypes , Type type)
+        {
+            MemberTypes = memberTypes;
+            Type = type;
+        }
+        public DynamicallyAccessedMemberTypes MemberTypes { get; }
+        public Type? Type { get; }
+    }
+
+    [AttributeUsage(AttributeTargets.All , Inherited = false , AllowMultiple = true)]
+    internal sealed class UnconditionalSuppressMessageAttribute : Attribute
+    {
+        public UnconditionalSuppressMessageAttribute(string category , string checkId)
+        {
+            Category = category;
+            CheckId = checkId;
+        }
+        public string Category { get; }
+        public string CheckId { get; }
+        public string? Justification { get; set; }
+    }
+
     [Flags]
     internal enum DynamicallyAccessedMemberTypes
     {
