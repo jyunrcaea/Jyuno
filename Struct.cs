@@ -682,7 +682,8 @@ public partial class Interpreter
                 if (copied.TryGetValue(list , out object? done))
                     return done;
                 Interpreter.Reserve(list.Count * 8L);
-                IList clone = (IList)Activator.CreateInstance(list.GetType() , list.Count)!;
+                //is_cloned인 리스트는 Jyuno가 만든 List<T>이므로 리플렉션 없이 만듦 (NativeAOT에서 용량 생성자가 트리밍됨, 1.10.2부터)
+                IList clone = Collections.NewListLike(list , list.Count) ?? throw new JyunoException($"'{list.GetType().Name}'을/를 복사할수 없습니다.");
                 copied[list] = clone;
                 bool deep = needs_copy(element_type(list));
                 foreach (object? item in list)

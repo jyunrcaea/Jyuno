@@ -124,6 +124,51 @@ public class StructTests
         Assert.Equal(new object?[] { 2L, 3L }, output);
     }
 
+    //복사본의 리스트는 같은 타입의 다른 리스트 (NativeAOT에서도 리플렉션 없이 만듦, 1.10.2)
+    [Theory]
+    [InlineData("list 1 2", typeof(List<long>))]
+    [InlineData("list 1.5 2.5", typeof(List<double>))]
+    [InlineData("list 'a' 'b'", typeof(List<string>))]
+    [InlineData("list true false", typeof(List<bool>))]
+    [InlineData("list 1 'a'", typeof(List<object?>))]
+    public void Copy_KeepsListType(string items, Type expected)
+    {
+        Interpreter interpreter = Script.NewRuntime().Create(new[] {
+            "struct bag",
+            "  items = " + items,
+            "endstruct",
+            "a = bag",
+            "b = a",
+        });
+        interpreter.Run();
+        object? original = interpreter.ExecuteLine("a.items");
+        object? copy = interpreter.ExecuteLine("b.items");
+        Assert.IsType(expected, original);
+        Assert.IsType(expected, copy);
+        Assert.NotSame(original, copy);
+        Assert.Equal((IEnumerable<object?>)((System.Collections.IList)original!).Cast<object?>(), ((System.Collections.IList)copy!).Cast<object?>());
+    }
+
+    //프로그램이 준 List<T>도 같은 타입으로 복사
+    [Fact]
+    public void Copy_KeepsHostListType()
+    {
+        Runtime runtime = Script.NewRuntime();
+        runtime.AddFunction("host.ints", _ => new List<int> { 1, 2 });
+        Interpreter interpreter = runtime.Create(new[] {
+            "struct bag",
+            "  items = (host.ints)",
+            "endstruct",
+            "a = bag",
+            "b = a",
+        });
+        interpreter.Run();
+        var original = Assert.IsType<List<int>>(interpreter.ExecuteLine("a.items"));
+        var copy = Assert.IsType<List<int>>(interpreter.ExecuteLine("b.items"));
+        Assert.NotSame(original, copy);
+        Assert.Equal(original, copy);
+    }
+
     [Fact]
     public void Assigning_ExistingStruct_ReplacesMembers()
     {
