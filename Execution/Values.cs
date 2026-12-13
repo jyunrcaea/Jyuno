@@ -1,4 +1,4 @@
-using System.Collections;
+﻿using System.Collections;
 using System.Globalization;
 using System.Text;
 
@@ -150,8 +150,20 @@ public static class Values
     /// <summary>값 없이 선언한 변수의 처음 값: string은 "", 리스트는 빈 리스트, 배열은 빈 배열, 그 외는 default</summary>
     public static T Default<T>() => DefaultOf<T>.Make();
 
-    public static object? DefaultBoxed(Type t) =>
-        typeof(Values).GetMethod(nameof(Default))!.MakeGenericMethod(t).Invoke(null , null);
+    /// <summary><see cref="Default{T}"/>와 같은 값 (타입을 실행 중에 알 때, 실행 중 제네릭 생성 없음)</summary>
+    public static object? DefaultBoxed(Type t) => DefaultFactory.For(t)();
+
+    static readonly System.Collections.Concurrent.ConcurrentDictionary<Type , System.Array> emptyArrays = new();
+
+    /// <summary>1차원 배열 타입의 빈 배열 (타입마다 하나: Default&lt;T&gt;와 DefaultFactory가 같은 배열을 씀)</summary>
+    internal static System.Array EmptyArray(Type arrayType) =>
+        emptyArrays.GetOrAdd(arrayType , t =>
+#if NET9_0_OR_GREATER
+            // 배열 타입을 그대로 쓰므로 NativeAOT에서도 됨
+            System.Array.CreateInstanceFromArrayType(t , 0));
+#else
+            System.Array.CreateInstance(t.GetElementType()! , 0));
+#endif
 
     static class DefaultOf<T>
     {
@@ -163,7 +175,7 @@ public static class Values
                 return () => (T)(object)"";
             if (t.IsArray && t.GetArrayRank() == 1)
             {
-                var empty = (T)(object)System.Array.CreateInstance(t.GetElementType()! , 0);
+                var empty = (T)(object)EmptyArray(t);
                 return () => empty;
             }
             if (CreatesDefault(t))
@@ -197,14 +209,26 @@ public static class Values
     public static int Index(uint value) => value > int.MaxValue ? throw new IndexOutOfRangeException() : (int)value;
 }
 
-/// <summary>필드의 처음 값을 만드는 함수 (타입마다)</summary>
+/// <summary>필드의 처음 값을 만드는 함수 (타입마다, <see cref="Values.Default{T}"/>와 같은 값)</summary>
+/// <remarks>실행 중에 제네릭 메서드를 만들지 않고 타입으로 바로 만듦 (NativeAOT에서는 값 타입의 제네릭 코드가 미리 없을수 있음)</remarks>
 static class DefaultFactory
 {
-    public static Func<object?> For(Type t) =>
-        (Func<object?>)typeof(DefaultFactory).GetMethod(nameof(make) , System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!
-            .MakeGenericMethod(t).Invoke(null , null)!;
-
-    static Func<object?> make<T>() => () => Values.Default<T>();
+    public static Func<object?> For(Type t)
+    {
+        if (t == typeof(string))
+            return () => "";
+        if (t.IsArray && t.GetArrayRank() == 1)
+        {
+            var empty = Values.EmptyArray(t);
+            return () => empty;
+        }
+        if (Values.CreatesDefault(t))
+            return () => Activator.CreateInstance(t);
+        // 참조 타입과 null 가능 타입은 null, 그 외의 값 타입은 박싱한 default
+        if (!t.IsValueType || Nullable.GetUnderlyingType(t) is not null)
+            return () => null;
+        return () => Activator.CreateInstance(t);
+    }
 }
 
 /// <summary>스크립트 함수로 만든 델리게이트의 대상</summary>
@@ -222,7 +246,17 @@ public abstract class Cell
     /// <summary>전역 변수의 저장소. 처음 값은 타입의 기본값 (string은 "", 리스트는 빈 리스트): 실행 중에 처음 만든 셀도 Run이 Reset한 셀과 같음</summary>
     public static Cell Create(Type type)
     {
-        var cell = (Cell)Activator.CreateInstance(typeof(Cell<>).MakeGenericType(type))!;
+        // 자주 쓰는 타입은 직접 만듦 (NativeAOT에서는 값 타입의 Cell<T>가 미리 컴파일되어 있어야 함)
+        Cell cell = Type.GetTypeCode(type) switch {
+            TypeCode.Int64 when type == typeof(long) => new Cell<long>(),
+            TypeCode.Int32 when type == typeof(int) => new Cell<int>(),
+            TypeCode.Double when type == typeof(double) => new Cell<double>(),
+            TypeCode.Boolean when type == typeof(bool) => new Cell<bool>(),
+            TypeCode.Char when type == typeof(char) => new Cell<char>(),
+            TypeCode.String => new Cell<string>(),
+            _ when type == typeof(object) => new Cell<object>(),
+            _ => (Cell)Activator.CreateInstance(typeof(Cell<>).MakeGenericType(type))!,
+        };
         cell.Reset();
         return cell;
     }

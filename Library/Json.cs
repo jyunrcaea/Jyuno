@@ -1,4 +1,4 @@
-using System.Collections;
+﻿using System.Collections;
 using System.Globalization;
 using System.Numerics;
 using System.Reflection;
@@ -45,6 +45,26 @@ public sealed class TypeShape
 
     MethodInfo? adder;
     internal MethodInfo Adder => adder ??= Clr.GetMethod("Add" , new[] { Element!.Clr })!;
+
+    /// <summary>
+    /// 빈 리스트/배열/HashSet/Dictionary를 만드는 함수 (인자: 원소 수). AOT로 만든 코드가 타입을 알고 채우므로
+    /// NativeAOT에서도 생성자가 트리밍되지 않음. 없으면 리플렉션으로 만듦 (Interpret, JIT)
+    /// </summary>
+    public Func<int , object>? Create { get; set; }
+    /// <summary>HashSet에 원소를 넣는 함수 (AOT로 만든 코드가 채움, 없으면 리플렉션)</summary>
+    public Action<object , object?>? AddItem { get; set; }
+
+    // AOT로 만든 코드가 Create, AddItem에 넣는 함수 (제네릭 인자를 코드에 쓰므로 미리 컴파일됨)
+    [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
+    public static object NewList<T>(int count) => new List<T>(count);
+    [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
+    public static object NewArray<T>(int count) => new T[count];
+    [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
+    public static object NewSet<T>(int count) => new HashSet<T>();
+    [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
+    public static void AddToSet<T>(object set , object? item) => ((HashSet<T>)set).Add((T)item!);
+    [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
+    public static object NewDictionary<TKey , TValue>(int count) where TKey : notnull => new Dictionary<TKey , TValue>(count);
 
     internal static readonly TypeShape IntShape = new(ShapeKind.Int , typeof(int) , "int");
     internal static readonly TypeShape LongShape = new(ShapeKind.Long , typeof(long) , "long");
@@ -734,7 +754,7 @@ sealed class JsonReader
             {
                 if (j.Kind != JsonValue.Kinds.Array)
                     throw mismatch(j , s);
-                var list = (IList)Activator.CreateInstance(s.Clr , j.Items!.Count)!;
+                var list = (IList)(s.Create?.Invoke(j.Items!.Count) ?? Activator.CreateInstance(s.Clr , j.Items!.Count)!);
                 for (int k = 0 ; k < j.Items.Count ; k++)
                     list.Add(at(index(k) , j.Items[k] , s.Element!));
                 return list;
@@ -743,16 +763,22 @@ sealed class JsonReader
             {
                 if (j.Kind != JsonValue.Kinds.Array)
                     throw mismatch(j , s);
-                var array = System.Array.CreateInstance(s.Element!.Clr , j.Items!.Count);
+                var array = (System.Array)(s.Create?.Invoke(j.Items!.Count) ?? System.Array.CreateInstance(s.Element!.Clr , j.Items!.Count));
                 for (int k = 0 ; k < j.Items.Count ; k++)
-                    array.SetValue(at(index(k) , j.Items[k] , s.Element) , k);
+                    array.SetValue(at(index(k) , j.Items[k] , s.Element!) , k);
                 return array;
             }
             case ShapeKind.HashSet:
             {
                 if (j.Kind != JsonValue.Kinds.Array)
                     throw mismatch(j , s);
-                var set = Activator.CreateInstance(s.Clr)!;
+                var set = s.Create?.Invoke(j.Items!.Count) ?? Activator.CreateInstance(s.Clr)!;
+                if (s.AddItem is { } addItem)
+                {
+                    for (int k = 0 ; k < j.Items!.Count ; k++)
+                        addItem(set , at(index(k) , j.Items[k] , s.Element!));
+                    return set;
+                }
                 var add = s.Adder;
                 var args = new object?[1];
                 for (int k = 0 ; k < j.Items!.Count ; k++)
@@ -766,7 +792,7 @@ sealed class JsonReader
             {
                 if (j.Kind != JsonValue.Kinds.Object)
                     throw mismatch(j , s);
-                var dict = (IDictionary)Activator.CreateInstance(s.Clr)!;
+                var dict = (IDictionary)(s.Create?.Invoke(j.Keys!.Count) ?? Activator.CreateInstance(s.Clr)!);
                 for (int k = 0 ; k < j.Keys!.Count ; k++)
                 {
                     path.Add("." + j.Keys[k]);

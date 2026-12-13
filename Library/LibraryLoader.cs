@@ -1,4 +1,4 @@
-using System.Reflection;
+﻿using System.Reflection;
 using Jyuno.Execution;
 using Jyuno.Semantics;
 
@@ -165,17 +165,12 @@ static class LibraryLoader
         {
             if (Unifier.FromClr(f.FieldType) is null)
                 continue;
-            var prop = new PropertySymbol { Name = f.Name , FullName = ns.FullName + "." + f.Name , Type = Unifier.FromClr(f.FieldType , null) };
+            // 읽기/쓰기 함수는 처음 쓸 때 만듦 (MakeGetter): 시작할 때 실행 중 제네릭 생성을 하지 않음 (NativeAOT)
+            var prop = new PropertySymbol { Name = f.Name , FullName = ns.FullName + "." + f.Name , Type = Unifier.FromClr(f.FieldType , null) , Member = f };
             if (f.IsLiteral || f.IsInitOnly)
             {
                 prop.IsConstant = f.IsLiteral || pureClass;
                 prop.Constant = f.GetValue(null);
-                prop.Getter = makeConstantGetter(f.FieldType , prop.Constant);
-            }
-            else
-            {
-                prop.Getter = fieldGetter(f);
-                prop.Setter = fieldSetter(f);
             }
             put(ns , f.Name , prop);
         }
@@ -183,11 +178,7 @@ static class LibraryLoader
         {
             if (p.GetIndexParameters().Length > 0 || p.GetMethod is null || !p.GetMethod.IsPublic)
                 continue;
-            var prop = new PropertySymbol { Name = p.Name , FullName = ns.FullName + "." + p.Name , Type = Unifier.FromClr(p.PropertyType , null) };
-            prop.Getter = p.GetMethod.CreateDelegate(typeof(Func<>).MakeGenericType(p.PropertyType));
-            if (p.SetMethod is { IsPublic: true } set)
-                prop.Setter = set.CreateDelegate(typeof(Action<>).MakeGenericType(p.PropertyType));
-            put(ns , p.Name , prop);
+            put(ns , p.Name , new PropertySymbol { Name = p.Name , FullName = ns.FullName + "." + p.Name , Type = Unifier.FromClr(p.PropertyType , null) , Member = p });
         }
     }
 
@@ -305,17 +296,33 @@ static class LibraryLoader
         if (!supported(m) || m.ContainsGenericParameters)
             throw new ArgumentException("ref/out 매개변수나 열린 제네릭 메서드는 넣을수 없습니다.");
         // Func/Action이 아닌 델리게이트는 같은 모양의 Func/Action으로
+        // (이미 Func/Action이면 타입을 만들지 않고 모양만 비교: NativeAOT에서 실행 중 제네릭 생성을 하지 않음)
         var types = ps.Select(p => p.ParameterType).ToList();
-        Type delegateType = m.ReturnType == typeof(void)
-            ? (types.Count == 0 ? typeof(Action) : DelegateTypes.Action(types.Count).MakeGenericType(types.ToArray()))
-            : DelegateTypes.Func(types.Count).MakeGenericType(types.Append(m.ReturnType).ToArray());
-        if (function.GetType() != delegateType)
+        if (!isStandardDelegate(function.GetType() , types , m.ReturnType))
+        {
+            Type delegateType = m.ReturnType == typeof(void)
+                ? (types.Count == 0 ? typeof(Action) : DelegateTypes.Action(types.Count).MakeGenericType(types.ToArray()))
+                : DelegateTypes.Func(types.Count).MakeGenericType(types.Append(m.ReturnType).ToArray());
             function = Delegate.CreateDelegate(delegateType , function.Target , m);
+        }
         var overload = new LibraryOverload {
             Method = m , Target = function , Host = true , Pure = pure ,
             NeedsContext = ps.Length > 0 && ps[0].ParameterType == typeof(ExecContext)
         };
         addOverload(ns , name , overload);
+    }
+
+    // 델리게이트 타입이 매개변수와 반환 타입이 같은 Func/Action인지
+    static bool isStandardDelegate(Type t , List<Type> parameters , Type ret)
+    {
+        if (ret == typeof(void) && parameters.Count == 0)
+            return t == typeof(Action);
+        if (!t.IsGenericType)
+            return false;
+        var def = t.GetGenericTypeDefinition();
+        if (ret == typeof(void))
+            return def == DelegateTypes.Action(parameters.Count) && t.GetGenericArguments().SequenceEqual(parameters);
+        return def == DelegateTypes.Func(parameters.Count) && t.GetGenericArguments().SequenceEqual(parameters.Append(ret));
     }
 
     /// <summary>인자를 object?[]로 받는 호스트 함수 (인자 개수와 타입을 검사하지 않음)</summary>
@@ -341,6 +348,22 @@ static class LibraryLoader
             FullName = fullName , Type = t , IsConstant = immutable , Constant = value , Getter = (Func<T>)(() => value)
         });
     }
+
+    /// <summary>라이브러리의 정적 필드/프로퍼티를 읽는 Func&lt;T&gt; (Interpret, JIT가 처음 쓸 때)</summary>
+    internal static Delegate? MakeGetter(PropertySymbol p) => p.Member switch {
+        FieldInfo f when f.IsLiteral || f.IsInitOnly => makeConstantGetter(f.FieldType , p.Constant),
+        FieldInfo f => fieldGetter(f),
+        PropertyInfo pi => pi.GetMethod!.CreateDelegate(typeof(Func<>).MakeGenericType(pi.PropertyType)),
+        _ => null,
+    };
+
+    /// <summary>라이브러리의 정적 필드/프로퍼티에 쓰는 Action&lt;T&gt; (읽기 전용이면 null)</summary>
+    internal static Delegate? MakeSetter(PropertySymbol p) => p.Member switch {
+        FieldInfo f when f.IsLiteral || f.IsInitOnly => null,
+        FieldInfo f => fieldSetter(f),
+        PropertyInfo { SetMethod: { IsPublic: true } set } pi => set.CreateDelegate(typeof(Action<>).MakeGenericType(pi.PropertyType)),
+        _ => null,
+    };
 
     static Delegate makeConstantGetter(Type type , object? value) =>
         (Delegate)typeof(LibraryLoader).GetMethod(nameof(constantGetter) , BindingFlags.NonPublic | BindingFlags.Static)!

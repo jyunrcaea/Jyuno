@@ -364,3 +364,5 @@ FodyWeavers.xsd
 
 # VS
 Jyuno.sln
+# AOT 스모크 테스트가 만드는 코드 (Generator)
+Jyuno.AotSmoke/Generated/

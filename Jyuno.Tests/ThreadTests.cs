@@ -1,4 +1,4 @@
-using System.Diagnostics;
+﻿using System.Diagnostics;
 
 namespace Jyuno.Tests;
 
@@ -447,7 +447,7 @@ public class ThreadTests
             rt.ImportBase = "/virtual";
             rt.Import = ImportPolicy.Loader(req => files.TryGetValue(Path.GetFileName(req.FullPath) , out var s) ? s : null);
         }
-        J.Prints("L ok ok" , """
+        const string code = """
             using Jyuno
             name = "lib" + ".uno"
             void Load {
@@ -460,7 +460,10 @@ public class ThreadTests
             b.Run
             a.Join
             b.Join
-            """ , setup);
+            """;
+        // 실행 중 import는 Interpret, JIT만 (AOT는 만들 때 함께 넣는 import만)
+        foreach (var mode in J.Modes)
+            Assert.Equal("L ok ok" , J.Run(code , mode , setup).output);
     }
 
     [Fact]

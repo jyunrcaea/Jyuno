@@ -255,10 +255,24 @@ public sealed class PropertySymbol : Symbol
     /// <summary>상수 (Math.PI 등)</summary>
     public bool IsConstant;
     public object? Constant;
+    /// <summary>
+    /// 라이브러리 클래스의 정적 필드나 프로퍼티. 읽기/쓰기 함수는 Interpret, JIT가 처음 쓸 때 만듦
+    /// (AOT로 만든 코드는 <see cref="Aot.NativeProgram.Getter{T}"/>가 타입을 알고 바로 만들어서 실행 중 제네릭 생성이 없음)
+    /// </summary>
+    public System.Reflection.MemberInfo? Member;
+    Delegate? getter, setter;
     /// <summary>호스트가 준 읽기 함수 Func&lt;T&gt;</summary>
-    public Delegate? Getter;
+    public Delegate? Getter
+    {
+        get => getter ??= Member is null ? null : Library.LibraryLoader.MakeGetter(this);
+        set => getter = value;
+    }
     /// <summary>호스트가 준 쓰기 함수 Action&lt;T&gt; (없으면 읽기 전용)</summary>
-    public Delegate? Setter;
+    public Delegate? Setter
+    {
+        get => setter ??= Member is null ? null : Library.LibraryLoader.MakeSetter(this);
+        set => setter = value;
+    }
 }
 
 /// <summary>함수, 람다, 파일 최상위의 본문</summary>

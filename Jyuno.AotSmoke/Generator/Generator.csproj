@@ -1,0 +1,17 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- 스모크 테스트의 스크립트를 AOT(Native C#) 코드로 바꿈 (일반 .NET에서 실행) -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\Jyuno.csproj" />
+    <Compile Include="..\Host.cs" />
+  </ItemGroup>
+
+</Project>

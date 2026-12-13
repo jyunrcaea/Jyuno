@@ -1,4 +1,4 @@
-using System.Globalization;
+﻿using System.Globalization;
 using System.Reflection;
 using System.Text;
 using Jyuno.Execution;
@@ -143,6 +143,9 @@ sealed class CSharpGenerator
     {
         if (unit.File is not string f)
             return null;
+        // 기본 함수 "(Jyuno)"처럼 파일이 아닌 이름은 그대로 (경로로 바꾸면 만든 컴퓨터의 폴더가 들어감)
+        if (f.StartsWith("(" , StringComparison.Ordinal) && f.EndsWith(")" , StringComparison.Ordinal))
+            return f;
         if (main.File is not string m || f == m)
             return Path.GetFileName(f);
         string baseDir = Path.GetDirectoryName(Path.GetFullPath(m)) ?? "";
@@ -181,6 +184,10 @@ sealed class CSharpGenerator
         public readonly string ReturnLabel;
         public int Yield;
         public readonly Dictionary<BExpr , string> Subst = new(RefEq.Instance);
+        /// <summary>파일의 최상위 본문 (import는 여기의 블록 밖에서만 씀)</summary>
+        public bool TopLevel;
+        /// <summary>블록 깊이</summary>
+        public int Depth;
     }
 
     /// <summary>블록마다 새로 만드는 변수 (for, catch): 바깥에 같은 변수가 선언되어 있어도 새 이름</summary>
@@ -195,7 +202,7 @@ sealed class CSharpGenerator
 
     void unitMethod(Code c , UnitInfo unit , int index)
     {
-        var body = new Body(fresh("ctx") , $"__u[{index}]" , fresh("result") , fresh("ret"));
+        var body = new Body(fresh("ctx") , $"__u[{index}]" , fresh("result") , fresh("ret")) { TopLevel = true };
         c.Line();
         c.Line($"// {fileName(unit) ?? "(코드)"}");
         c.Line($"object u{index}()");
@@ -270,7 +277,9 @@ sealed class CSharpGenerator
     void nested(Code c , BBlock b , Body body)
     {
         c.Open();
+        body.Depth++;
         block(c , b , body);
+        body.Depth--;
         c.Close();
     }
 
@@ -340,7 +349,9 @@ sealed class CSharpGenerator
                 c.Open();
                 string item = f.CopyElement ? $"global::Jyuno.Execution.ScriptObject.CopyOf({source}[{i}])" : $"{source}[{i}]";
                 c.Line($"{type(f.Variable.Type.Find().Clr)} {newLocal(f.Variable)} = {item};");
+                body.Depth++;
                 block(c , f.Body , body);
+                body.Depth--;
                 c.Close();
                 c.Close();
                 c.Close();
@@ -406,10 +417,13 @@ sealed class CSharpGenerator
                 break;
             }
             case BImport imp:
+                // AOT의 import는 C/C++의 include처럼 만들 때 함께 넣음: 경로가 상수이고 파일 최상위에 있어야 함
+                // (실행 중에 Interpret로 불러오지 않으므로 실행 파일에 컴파일러가 들어가지 않음)
                 if (imp.Unit is null)
-                    c.Line($"__p.ImportPath({expr(imp.Path! , body)}, {unitIndex[imp.Importer]});");
-                else
-                    c.Line($"__p.Import({addUnit(imp.Unit)}, u{addUnit(imp.Unit)});");
+                    throw unsupported("경로를 실행 중에 정하는 import");
+                if (!body.TopLevel || body.Depth > 0)
+                    throw unsupported("함수나 블록 안의 import");
+                c.Line($"__p.Import({addUnit(imp.Unit)}, u{addUnit(imp.Unit)});");
                 break;
             default:
                 throw new InvalidOperationException("알수 없는 문장: " + s.GetType().Name);
@@ -564,6 +578,23 @@ sealed class CSharpGenerator
         shapes[key] = name;
         fields.Add($"readonly {shapeType} {name};");
         init.Add($"{name} = new {shapeType}(global::Jyuno.Library.ShapeKind.{kind}, typeof({type(clr)}), {literal(key , typeof(string))}, {element}, {keyShape}, {cls});");
+        // 컬렉션은 타입을 아는 여기서 만드는 함수를 넣음 (NativeAOT에서 리플렉션으로 생성자를 찾지 않음)
+        switch (kind)
+        {
+            case "List":
+                init.Add($"{name}.Create = {shapeType}.NewList<{type(clr.GetGenericArguments()[0])}>;");
+                break;
+            case "Array":
+                init.Add($"{name}.Create = {shapeType}.NewArray<{type(clr.GetElementType()!)}>;");
+                break;
+            case "HashSet":
+                init.Add($"{name}.Create = {shapeType}.NewSet<{type(clr.GetGenericArguments()[0])}>;");
+                init.Add($"{name}.AddItem = {shapeType}.AddToSet<{type(clr.GetGenericArguments()[0])}>;");
+                break;
+            case "Dictionary":
+                init.Add($"{name}.Create = {shapeType}.NewDictionary<{type(clr.GetGenericArguments()[0])}, {type(clr.GetGenericArguments()[1])}>;");
+                break;
+        }
         // 필드의 모양은 처음 쓸 때 만듦 (자기 자신을 가리키는 클래스)
         if (t is UserType ut && classShapes.Add(ut.Symbol))
         {

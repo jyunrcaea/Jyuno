@@ -1,4 +1,4 @@
-using Jyuno.Execution;
+﻿using Jyuno.Execution;
 using Jyuno.Library;
 using Jyuno.Semantics;
 
@@ -109,8 +109,14 @@ public sealed class Runtime
     /// <summary>
     /// 정적 클래스의 public static 메서드, 상수, 프로퍼티를 넣음. 네임스페이스는 <see cref="JyunoNamespaceAttribute"/>(없으면 클래스 이름).
     /// 첫 매개변수가 <see cref="ExecContext"/>인 메서드는 실행 문맥을 받습니다. <see cref="PureAttribute"/>가 붙은 메서드는 미리 계산할수 있습니다.
-    /// </summary>
-    public Runtime AddType(Type staticClass)
+    /// <remarks>
+    /// NativeAOT로 게시할 때 트리밍이 이 클래스의 public 메서드, 필드, 프로퍼티를 지우지 않도록 표시되어 있습니다
+    /// (<c>AddType(typeof(Api))</c>처럼 타입을 바로 넘기면 됨).
+    /// </remarks>
+    public Runtime AddType([System.Diagnostics.CodeAnalysis.DynamicallyAccessedMembers(
+        System.Diagnostics.CodeAnalysis.DynamicallyAccessedMemberTypes.PublicMethods
+        | System.Diagnostics.CodeAnalysis.DynamicallyAccessedMemberTypes.PublicFields
+        | System.Diagnostics.CodeAnalysis.DynamicallyAccessedMemberTypes.PublicProperties)] Type staticClass)
     {
         LibraryLoader.AddType(Root , staticClass , host: true , Registry);
         return this;
