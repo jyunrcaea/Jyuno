@@ -65,8 +65,11 @@ object? result = script.Run(cancellationToken);
 - Execution modes: `ExecutionMode.Interpret` (default; no IL generation, works where JIT is unavailable) and
   `ExecutionMode.Jit` (compiles to .NET through expression trees). Both give the same output, values, errors and line numbers.
 - Errors: `JyunoCompileException`, `JyunoException` (catchable by the script), `JyunoThrownException`,
-  `JyunoLimitException` (call depth; not catchable). Exceptions thrown by host functions are not catchable by the script
+  `JyunoLimitException` (call depth, memory; not catchable). Exceptions thrown by host functions are not catchable by the script
   and come out unchanged. Cancellation is checked in loops and calls, including inside `finally`.
+- Memory limit: `runtime.MemoryLimit = bytes` (default 0 = off) estimates the size of strings, arrays, collections and objects
+  that one `Run` creates (64-bit .NET layout, cumulative) and stops with `JyunoLimitException` past the limit; `Script.MemoryUsed`
+  reports the total. Set it before compiling. Interpret, JIT, AOT and Native JS count the same way.
 - Imports: `runtime.Import = ImportPolicy.Disabled` (default), `AllowAll`, `Directories(...)`, `Custom(...)` or `Loader(...)`.
 - `Script.GetFunction<TDelegate>`, `GetGlobal`, `SetGlobal`, and `Runtime.CreateRepl()` for line-by-line execution.
 - Threads: `runtime.AddLibrary(JyunoLibrary.Thread)` and `runtime.MaxThreads` (default 16). When the main code ends, the remaining

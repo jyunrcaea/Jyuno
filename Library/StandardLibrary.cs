@@ -411,6 +411,7 @@ public static class ListLibrary
         // (PriorityQueue와 같은 방식. 호스트가 넘긴 리스트처럼 처음부터 자리가 상한보다 큰 리스트는 그 자리까지)
         if (list.Count == list.Capacity)
             grow(list);
+        Memory.Grow<T>(1);
         list.Add(item);
     }
 
@@ -424,11 +425,13 @@ public static class ListLibrary
     public static void AddRange<T>(List<T> list , List<T> items)
     {
         Limits.Count((long)list.Count + items.Count);
+        Memory.Grow<T>(items.Count);
         list.AddRange(items);
     }
     public static void Insert<T>(List<T> list , int index , T item)
     {
         Limits.Count(list.Count + 1L);
+        Memory.Grow<T>(1);
         list.Insert(index , item);
     }
     public static void RemoveAt<T>(List<T> list , int index) => list.RemoveAt(index);
@@ -795,7 +798,7 @@ public static class ThreadingLibrary
     /// <summary>밀리초까지 기다림 (끝났으면 true)</summary>
     public static bool Join(ExecContext ctx , JyunoThread t , long milliseconds) => t.Join(ctx , milliseconds);
     /// <summary>Created, Running, Paused, Stopped, Finished, Failed</summary>
-    public static string State(JyunoThread t) => t.State;
+    [NoTrack] public static string State(JyunoThread t) => t.State;
     /// <summary>시작했고 아직 끝나지 않음 (Running, Paused)</summary>
     public static bool IsAlive(JyunoThread t) => t.IsAlive;
 }

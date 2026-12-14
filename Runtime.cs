@@ -136,6 +136,12 @@ public sealed class Runtime
     public int MaxBigIntegerBits { get; set; } = Limits.DefaultMaxBigIntegerBits;
     /// <summary>Json으로 읽고 쓰는 값의 최대 깊이 (넘으면 잡을수 있는 오류)</summary>
     public int MaxJsonDepth { get; set; } = Limits.DefaultMaxJsonDepth;
+    /// <summary>
+    /// 실행 한 번(<c>Run</c>)이 만들수 있는 문자열, 배열, 컬렉션, 객체의 크기 합계 상한 (바이트, 0 이하면 끔: 기본값).
+    /// 넘으면 잡을수 없는 <see cref="JyunoLimitException"/>. 크기는 64비트 .NET의 배치로 어림하고, 돌려받은 메모리는 빼지 않습니다.
+    /// 컴파일할 때 켜져 있어야 값을 만드는 식마다 세는 코드가 들어갑니다 (AOT, Native JS 생성도 같음)
+    /// </summary>
+    public long MemoryLimit { get; set; }
     /// <summary>import를 어디까지 허용할지 (기본값 <see cref="ImportPolicy.Disabled"/>)</summary>
     public ImportPolicy Import { get; set; } = ImportPolicy.Disabled;
     /// <summary>문자열로 넘긴 코드의 import가 상대 경로를 찾는 기준 디렉토리 (null이면 현재 디렉토리)</summary>
@@ -293,6 +299,9 @@ public sealed class Script
 
     public ExecutionMode Mode => program.Mode;
 
+    /// <summary>마지막 실행이 만든 문자열, 배열, 컬렉션, 객체의 어림 크기 합계 (바이트, <see cref="Runtime.MemoryLimit"/>이 꺼져 있으면 0)</summary>
+    public long MemoryUsed => program.Context.MemoryUsed;
+
     internal static Backend CreateBackend(ScriptProgram program) => program.Mode == ExecutionMode.Jit
         ? new Jit.JitCompiler(program , program.Context)
         : new Interpret.Interpreter(program , program.Context);
@@ -408,6 +417,9 @@ public sealed class ReplSession
     UnitInfo? last;
 
     public ExecutionMode Mode => program.Mode;
+
+    /// <summary>마지막 실행이 만든 문자열, 배열, 컬렉션, 객체의 어림 크기 합계 (바이트, <see cref="Runtime.MemoryLimit"/>이 꺼져 있으면 0)</summary>
+    public long MemoryUsed => program.Context.MemoryUsed;
 
     /// <summary>조각을 실행. 마지막 문장이 값이면 그 값을 돌려줌 (컴파일 오류면 이 조각은 없던 것이 됨)</summary>
     public object? Execute(string code , CancellationToken token = default)

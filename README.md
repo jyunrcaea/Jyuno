@@ -81,6 +81,7 @@ object? result = script.Run();                       // 최상위의 return 값
 | `MaxThreads` | 스크립트가 한번에 실행할수 있는 스레드 수 (기본 16) |
 | `MaxStringLength`, `MaxCollectionCount` | 라이브러리가 만드는 문자열 길이와 컬렉션 원소 수의 상한 (기본 2^26). 넘으면 `JyunoLimitException` |
 | `MaxBigIntegerBits`, `MaxJsonDepth` | `bigint`의 비트 수 (기본 262144)와 Json 깊이 (기본 64)의 상한 |
+| `MemoryLimit` | 실행 한 번이 만드는 값의 어림 크기 합계 상한 (바이트, 기본 0 = 끔). 넘으면 `JyunoLimitException` (아래) |
 | `Import`, `ImportBase` | import 허용 설정 (아래) |
 | `DefaultMode` | 실행 방식의 기본값 (Interpret) |
 | `Conversion` | 숫자, `char`, `bool` 사이의 암묵적 형변환 규칙 (아래) |
@@ -189,11 +190,29 @@ const r = JyunoProgram.run({
 - 시드 없는 `Random`은 `Math.random`(`Secure`는 `crypto`)을 씁니다. `Random.New 시드`는 .NET과 같은 수열입니다. 삼각함수, 로그, 거듭제곱은 JavaScript 엔진의 결과라서 마지막 자리가 다를 수 있습니다. .NET 버전마다 다른 동작(실수를 `byte`로 바꾸기, `Math.Round`의 자릿수 반올림)은 .NET 11을 따릅니다.
 - `ttl`과 호출 깊이 제한(만들 때 `Runtime.CallDepthLimit`, `run`의 `callDepthLimit`)이 됩니다. `Wait`는 Node.js와 웹 워커에서는 `Atomics.wait`로, 브라우저의 메인 스레드에서는 바쁜 대기로 기다립니다.
 
+### 메모리 한도 (MemoryLimit)
+
+`runtime.MemoryLimit`(바이트)을 켜면 `Run` 한 번이 만든 문자열, 배열, 리스트, 컬렉션, 객체의 크기를 더하고, 한도를 넘는 순간 `JyunoLimitException`(`메모리 한도를 넘었습니다. (한도 N바이트)`)으로 멈춥니다. 기본값은 0(끔)이고, 꺼져 있으면 세는 코드가 들어가지 않아 비용이 없습니다.
+
+```cs
+runtime.MemoryLimit = 64 * 1024 * 1024;   // 실행 한 번에 64MB
+var script = runtime.Compile(code);       // 컴파일할 때 켜져 있어야 함
+script.Run();
+Console.WriteLine(script.MemoryUsed);     // 마지막 실행이 만든 값의 어림 크기
+```
+
+- 세는 것: 문자열 이어붙이기, 문자열·배열·리스트·컬렉션·`StringBuilder`를 돌려주는 Jyuno 라이브러리 함수, 리스트 식(`[1, 2, 3]`), 객체와 구조체 값(생성, 복사), `List.Add`·`Insert`·`AddRange`, `Dictionary`·`HashSet`·`Queue`·`Stack`·`PriorityQueue`에 넣기, `StringBuilder.Append`, `Json.Parse`·`Deserialize`(글자 하나에 8바이트로 어림).
+- 크기는 64비트 .NET의 배치로 어림합니다: 문자열 `22 + 2×길이`, 배열 `24 + 원소 수×원소 크기`(`int` 4, `long`·`double`·참조 8, `bigint`·`decimal` 16 …), 리스트는 32바이트를 더함, 객체는 머리와 필드 배열과 값 필드의 상자. 모두 8바이트 단위로 올림.
+- 합계는 만든 크기의 누적입니다. 쓰레기 수집으로 돌려받은 메모리는 빼지 않습니다 (실행 한 번의 할당량 제한).
+- 실행할 때마다 0부터 다시 셉니다 (REPL은 조각마다). 스크립트의 스레드는 메인과 같은 한도를 함께 씁니다.
+- 세지 않는 것: 소스의 문자열 상수, 호스트 함수가 돌려준 값, 람다와 클로저, 숫자 값.
+- Interpret, JIT, AOT(Native C#), Native JS가 같은 계산을 씁니다. 한도는 컴파일(AOT, Native JS는 생성)할 때 켜져 있어야 세는 코드가 들어갑니다. AOT 코드는 실행하는 런타임의 `MemoryLimit`를, Native JS는 만들 때의 값을 쓰고 `run({ memoryLimit })`으로 바꿀수 있으며 결과의 `memory`가 쓴 양입니다.
+
 ### 실행 중단과 오류
 - 컴파일 오류: `JyunoCompileException` (`Errors`에 오류마다 파일, 줄, 칸)
 - 스크립트의 실행 오류: `JyunoException` (`Line`, `File`). 스크립트의 `catch`로 잡을수 있음
 - 잡지 않은 `throw`: `JyunoThrownException` (`Value`)
-- 한도(호출 깊이, 스택, 스레드 수, 문자열 길이, 원소 수, bigint 비트 수, Json 깊이): `JyunoLimitException`. 스크립트가 잡을수 없음
+- 한도(호출 깊이, 스택, 스레드 수, 문자열 길이, 원소 수, bigint 비트 수, Json 깊이, 메모리): `JyunoLimitException`. 스크립트가 잡을수 없음
 - 취소: `Run(token)`의 토큰이 취소되면 `OperationCanceledException`. 반복과 함수 호출마다 확인하며 `finally` 안에서도 확인함
 - 호스트 함수가 던진 예외는 스크립트가 잡을수 없고, 실행 밖으로 원래 예외 그대로 나옵니다.
 

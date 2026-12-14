@@ -91,6 +91,16 @@ sealed class CopyNode : Node<ScriptObject>
     public override ScriptObject Eval(Frame f) => ScriptObject.CopyOf(x.Eval(f));
 }
 
+/// <summary>메모리 한도: 만든 값의 크기를 셈</summary>
+sealed class TrackNode<T> : Node<T>
+{
+    readonly Node<T> x;
+    readonly int shape;
+    readonly long unit;
+    public TrackNode(Node x , int shape , long unit) => (this.x, this.shape, this.unit) = ((Node<T>)x , shape , unit);
+    public override T Eval(Frame f) => Memory.Track(x.Eval(f) , shape , unit);
+}
+
 sealed class SliceNode : Node<ScriptObject>
 {
     readonly Node<ScriptObject> x;

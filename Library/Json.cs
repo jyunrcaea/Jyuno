@@ -982,7 +982,7 @@ sealed class JsonReader
 public static class JsonLibrary
 {
     /// <summary>Json 문자열 → JsonValue (형식이 틀리면 오류)</summary>
-    public static JsonValue Parse(string text) => JsonParser.Parse(text);
+    public static JsonValue Parse(string text) => JsonParser.Parse(parsing(text));
 
     /// <summary>값 → 줄바꿈 없는 Json 문자열</summary>
     public static string Stringify<T>(T value) => JsonWriter.Write(value , 0);
@@ -991,7 +991,15 @@ public static class JsonLibrary
     public static string Stringify<T>(T value , int indent) => JsonWriter.Write(value , indent);
 
     /// <summary>Json 문자열 → 받는 자리의 타입 (클래스는 생성자를 부르지 않고 이름이 같은 필드를 채움, 없는 필드는 처음 값)</summary>
-    public static T Deserialize<T>(TypeShape shape , string text) => (T)JsonReader.Read(JsonParser.Parse(text) , shape)!;
+    public static T Deserialize<T>(TypeShape shape , string text) => (T)JsonReader.Read(JsonParser.Parse(parsing(text)) , shape)!;
+
+    // 메모리 한도: 읽은 값의 크기는 글자 하나에 8바이트로 어림
+    static string parsing(string text)
+    {
+        if (text is not null)
+            Memory.Charge(8L * text.Length + 32);
+        return text!;
+    }
 
     /// <summary>JsonValue → 받는 자리의 타입</summary>
     public static T Deserialize<T>(TypeShape shape , JsonValue json) => (T)JsonReader.Read(json ?? throw new NullReferenceException() , shape)!;
@@ -1008,7 +1016,7 @@ public static class JsonValueLibrary
     static JsonValue obj(JsonValue j) => nn(j).Kind == JsonValue.Kinds.Object ? j : throw new JyunoException("Json 값이 객체가 아닙니다.");
 
     /// <summary>종류: "null", "bool", "number", "string", "array", "object"</summary>
-    public static string Kind(JsonValue j) => nn(j).KindName;
+    [NoTrack] public static string Kind(JsonValue j) => nn(j).KindName;
 
     public static bool IsNull(JsonValue j) => nn(j).Kind == JsonValue.Kinds.Null;
 
@@ -1052,7 +1060,7 @@ public static class JsonValueLibrary
     };
 
     // 값 꺼내기 (j.Int 등): 종류가 다르거나 범위를 벗어나면 오류
-    public static string String(JsonValue j) => (string)JsonReader.Read(nn(j) , TypeShape.StringShape)!;
+    [NoTrack] public static string String(JsonValue j) => (string)JsonReader.Read(nn(j) , TypeShape.StringShape)!;
     public static bool Bool(JsonValue j) => (bool)JsonReader.Read(nn(j) , TypeShape.BoolShape)!;
     public static int Int(JsonValue j) => (int)JsonReader.Read(nn(j) , TypeShape.IntShape)!;
     public static long Long(JsonValue j) => (long)JsonReader.Read(nn(j) , TypeShape.LongShape)!;

@@ -1,0 +1,154 @@
+using Jyuno.Execution;
+
+namespace Jyuno.Tests;
+
+/// <summary>메모리 한도 (Runtime.MemoryLimit): 실행 한 번이 만든 값의 어림 크기 합계</summary>
+public class MemoryLimitTests
+{
+    static Action<Runtime> limit(long bytes) => rt => rt.MemoryLimit = bytes;
+
+    const string message = "메모리 한도를 넘었습니다. (한도 100000바이트)";
+
+    [Fact]
+    public void OffByDefault()
+    {
+        var rt = new Runtime();
+        Assert.Equal(0 , rt.MemoryLimit);
+        var s = J.NewRuntime().Compile("using Jyuno\nList<string> l = List.New\nrepeat 100000 { l.Add \"abc\" + l.Count }\nreturn l.Count");
+        Assert.Equal(100000 , s.Run());
+        Assert.Equal(0 , s.MemoryUsed);
+    }
+
+    [Theory]
+    // 문자열 이어붙이기
+    [InlineData("s = \"\"\nrepeat 10000 { s = s + \"x\" }\nreturn s.Length")]
+    // List.Add
+    [InlineData("List<long> l = []\nrepeat 100000 { l.Add 1 }\nreturn l.Count")]
+    // 라이브러리 함수가 만드는 배열
+    [InlineData("int[] a = Array.New 100000\nreturn a.Length")]
+    [InlineData("return (\"ab\".Repeat 100000).Length")]
+    // 리스트 식
+    [InlineData("n = 0\nrepeat 10000 { int[] a = [1, 2, 3, 4, 5, 6, 7, 8]\nn += a.Length }\nreturn n")]
+    // 객체
+    [InlineData("class P { x =>\n    int X = x\n}\nn = 0\nrepeat 10000 { p = P 1\nn += p.X }\nreturn n")]
+    // 컬렉션
+    [InlineData("Dictionary<int, string> d = Dictionary.New\nfor i in Array.Range 10000 { d[i] = \"v\" }\nreturn d.Count")]
+    [InlineData("HashSet<long> s = HashSet.New\nfor i in Array.Range 10000 { s.Add i }\nreturn s.Count")]
+    [InlineData("Queue<long> q = Queue.New\nrepeat 20000 { q.Enqueue 1 }\nreturn q.Count")]
+    [InlineData("b = StringBuilder.New\nrepeat 60000 { b.Append \"x\" }\nreturn b.Length")]
+    public void ThrowsInEveryMode(string body)
+    {
+        var e = J.Throws<JyunoLimitException>("using Jyuno\n" + body , limit(100000));
+        Assert.Equal(message , e.Message);
+    }
+
+    [Fact]
+    public void CannotBeCaught()
+    {
+        J.Throws<JyunoLimitException>("using Jyuno\ntry { s = \"x\".Repeat 1000000 } catch e { }\nreturn 1" , limit(100000));
+    }
+
+    [Fact]
+    public void SmallProgramsRun()
+    {
+        J.Prints("100\nab\n" , "using Jyuno\nList<int> l = List.New\nfor i in Array.Range 100 { l.Add i }\nConsole.WriteLine l.Count\nConsole.WriteLine \"a\" + \"b\"" , limit(100000));
+    }
+
+    [Fact]
+    public void ResetsEveryRun()
+    {
+        var rt = J.NewRuntime();
+        rt.MemoryLimit = 100000;
+        var s = rt.Compile("using Jyuno\nreturn (\"ab\".Repeat 20000).Length");
+        // 한 번에 약 80000바이트: 실행마다 처음부터 셈
+        for (int i = 0 ; i < 3 ; i++)
+            Assert.Equal(40000 , s.Run());
+        Assert.InRange(s.MemoryUsed , 80000 , 100000);
+    }
+
+    [Fact]
+    public void CountsAreTheSameEverywhere()
+    {
+        const string code = """
+            using Jyuno
+            class P { x =>
+                int X = x
+                string Name = "p" + x
+            }
+            struct V { double x =>
+                X = x
+            }
+            List<P> ps = []
+            for i in Array.Range 50 { ps.Add (P i) }
+            vs = [V 1.0, V 2.0]
+            Dictionary<string, int> d = Dictionary.New
+            for p in ps { d[p.Name] = p.X }
+            words = "a,b,c,d".Split ","
+            b = StringBuilder.New
+            for w in words { b.Append w }
+            HashSet<int> s = HashSet.New
+            s.Add 1
+            s.Add 2
+            t = b.ToString
+            text = t + ps.Count
+            return text
+            """;
+        var rt = J.NewRuntime();
+        rt.MemoryLimit = 1 << 30;
+        var interpreted = rt.Compile(code , null , ExecutionMode.Interpret);
+        Assert.Equal("abcd50" , interpreted.Run());
+        var jit = rt.Compile(code , null , ExecutionMode.Jit);
+        jit.Run();
+        Assert.True(interpreted.MemoryUsed > 5000);
+        Assert.Equal(interpreted.MemoryUsed , jit.MemoryUsed);
+        if (J.RunJs(code , r => r.MemoryLimit = 1 << 30) is { } js)
+        {
+            Assert.Equal("ok" , js.Status);
+            Assert.Equal(interpreted.MemoryUsed , js.Memory);
+        }
+    }
+
+    [Fact]
+    public void ThreadsShareTheLimit()
+    {
+        var e = J.Throws<JyunoLimitException>("""
+            using Jyuno
+            Action work = {
+                List<long> l = List.New
+                repeat 5000 { l.Add 1 }
+            }
+            t1 = Thread :work
+            t2 = Thread :work
+            t3 = Thread :work
+            t1.Run
+            t2.Run
+            t3.Run
+            t1.Join
+            t2.Join
+            t3.Join
+            return 1
+            """ , rt => { rt.MemoryLimit = 100000; rt.AddLibrary(JyunoLibrary.Thread); });
+        Assert.Equal(message , e.Message);
+    }
+
+    [Fact]
+    public void JsCanOverrideTheLimit()
+    {
+        if (J.RunJs("using Jyuno\nreturn (\"ab\".Repeat 100000).Length" , limit(100000)) is { } js)
+            Assert.Equal("limit" , js.Status);
+    }
+
+    [Fact]
+    public void SizesFollowDotNetLayout()
+    {
+        Assert.Equal(24 , Memory.StringBytes(0));
+        Assert.Equal(32 , Memory.StringBytes(5));
+        Assert.Equal(4 , Memory.ElementSize(typeof(int)));
+        Assert.Equal(8 , Memory.ElementSize(typeof(string)));
+        Assert.Equal(16 , Memory.ElementSize(typeof(long?)));
+        Assert.Equal(16 , Memory.ElementSize(typeof((int, string))));
+        Assert.True(Memory.ShapeOf(typeof(List<int>) , out int shape , out long unit));
+        Assert.Equal((Memory.List, 4L) , (shape, unit));
+        Assert.Equal(32 + 24 + 400 , Memory.SizeOf(Memory.List , 100 , 4));
+    }
+}

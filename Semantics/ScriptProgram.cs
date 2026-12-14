@@ -27,6 +27,7 @@ sealed class ScriptProgram
         Runtime = runtime;
         Mode = mode;
         Conversion = runtime.Conversion;
+        TrackMemory = runtime.MemoryLimit > 0;
         Root = runtime.Root.Clone(null);
         Context = new ExecContext(runtime) { Program = this , Mode = mode };
     }
@@ -35,6 +36,8 @@ sealed class ScriptProgram
     public readonly ExecutionMode Mode;
     /// <summary>암묵적 형변환 규칙 (런타임의 것, AOT와 Native JS는 만드는 설정의 것)</summary>
     public ConversionMode Conversion;
+    /// <summary>값을 만드는 식마다 크기를 셈 (컴파일할 때 <see cref="Runtime.MemoryLimit"/>이 켜져 있었음)</summary>
+    public bool TrackMemory;
     public readonly NamespaceSymbol Root;
     public readonly ExecContext Context;
     // 검사기는 처음 컴파일할 때 만듦 (AOT로 만든 코드를 실행할 때는 만들지 않음)

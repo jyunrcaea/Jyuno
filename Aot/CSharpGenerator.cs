@@ -724,6 +724,8 @@ sealed class CSharpGenerator
                 return $"{objectType}.{(fl.NullConditional ? "GetOrDefault" : "Get")}<{type(fl.Clr)}>({expr(fl.Target , body)}, {fl.Field.Index})";
             case BCopy cp:
                 return $"{objectType}.CopyOf({expr(cp.Operand , body)})";
+            case BTrack tr:
+                return $"global::Jyuno.Execution.Memory.Track<{type(tr.Clr)}>({expr(tr.Operand , body)}, {tr.Shape}, {tr.Unit}L)";
             case BSlice sl:
                 return $"{objectType}.SliceOf({expr(sl.Operand , body)}, {classOf(sl.Target)})";
             case BAs a:

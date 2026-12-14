@@ -451,6 +451,8 @@ sealed class Interpreter : Backend
                 return make(typeof(FieldGet<>) , new[] { t } , expr(fl.Target , body) , fl.Field.Index , fl.NullConditional);
             case BCopy cp:
                 return new CopyNode(expr(cp.Operand , body));
+            case BTrack tr:
+                return make(typeof(TrackNode<>) , new[] { t } , expr(tr.Operand , body) , tr.Shape , tr.Unit);
             case BSlice sl:
                 return new SliceNode(expr(sl.Operand , body) , new ClassRef(program , sl.Target));
             case BAs a:

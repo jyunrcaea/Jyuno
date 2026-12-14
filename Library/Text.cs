@@ -400,6 +400,7 @@ public static class StringBuilderLibrary
     static void add(StringBuilder sb , string s)
     {
         Limits.Length((long)nn(sb).Length + s.Length);
+        Memory.GrowBytes(2L * s.Length);
         sb.Append(s);
     }
 
@@ -415,6 +416,7 @@ public static class StringBuilderLibrary
         if (index < 0 || index > nn(sb).Length)
             throw new IndexOutOfRangeException();
         Limits.Length((long)sb.Length + s.Length);
+        Memory.GrowBytes(2L * s.Length);
         sb.Insert(index , s);
     }
     public static void Remove(StringBuilder sb , int start , int count)

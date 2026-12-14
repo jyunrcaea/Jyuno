@@ -41,6 +41,7 @@ public sealed class PriorityQueue<T, P> : IShowable , IItemList
             Limits.Count(count + 1L);
             System.Array.Resize(ref heap , heap.Length * 2);
         }
+        Memory.GrowPriorityQueue<T , P>();
         var node = new Node { Item = item , Priority = priority , Seq = seq++ };
         int i = count++;
         while (i > 0)
@@ -163,7 +164,10 @@ public static class DictionaryLibrary
     public static void Set<K, V>(Dictionary<K , V> d , K key , V value) where K : notnull
     {
         if (!d.ContainsKey(CollectionErrors.Key(key)))
+        {
             Limits.Count(d.Count + 1L);
+            Memory.GrowDictionary<K , V>();
+        }
         d[key] = value;
     }
 
@@ -173,6 +177,7 @@ public static class DictionaryLibrary
         if (d.ContainsKey(CollectionErrors.Key(key)))
             throw CollectionErrors.DuplicateKey(key);
         Limits.Count(d.Count + 1L);
+        Memory.GrowDictionary<K , V>();
         d.Add(key , value);
     }
 
@@ -182,6 +187,7 @@ public static class DictionaryLibrary
         if (d.ContainsKey(CollectionErrors.Key(key)))
             return false;
         Limits.Count(d.Count + 1L);
+        Memory.GrowDictionary<K , V>();
         d.Add(key , value);
         return true;
     }
@@ -234,6 +240,7 @@ public static class HashSetLibrary
         if (s.Contains(item))
             return false;
         Limits.Count(s.Count + 1L);
+        Memory.GrowSet<T>(1);
         return s.Add(item);
     }
     public static bool Remove<T>(HashSet<T> s , T item) => s.Remove(item);
@@ -286,6 +293,7 @@ public static class QueueLibrary
     public static void Enqueue<T>(Queue<T> q , T item)
     {
         Limits.Count(q.Count + 1L);
+        Memory.Grow<T>(1);
         q.Enqueue(item);
     }
     public static T Dequeue<T>(Queue<T> q) => q.Count > 0 ? q.Dequeue() : throw empty();
@@ -308,6 +316,7 @@ public static class StackLibrary
     public static void Push<T>(Stack<T> s , T item)
     {
         Limits.Count(s.Count + 1L);
+        Memory.Grow<T>(1);
         s.Push(item);
     }
     public static T Pop<T>(Stack<T> s) => s.Count > 0 ? s.Pop() : throw empty();
