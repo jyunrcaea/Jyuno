@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <!-- 더 새로운 .NET 버전에서 재려면 -p:BenchFramework=net12.0 처럼 지정 (net11.0보다 낮으면 라이브러리의 netstandard2.1 빌드를 잼) -->
+    <BenchFramework Condition="'$(BenchFramework)' == ''">net11.0</BenchFramework>
+    <TargetFramework>$(BenchFramework)</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <IsPackable>false</IsPackable>
+    <Optimize>true</Optimize>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Jyuno.csproj" />
+    <!-- AOT 방식(mode aot): 만든 C# 코드를 Roslyn으로 미리 컴파일해서 실행 시간만 잼 -->
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="5.12.0" />
+  </ItemGroup>
+
+</Project>

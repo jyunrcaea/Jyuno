@@ -267,6 +267,13 @@ dotnet publish Jyuno.AotSmoke -c Release -r linux-x64 -o smoke-out
 ./smoke-out/Jyuno.AotSmoke
 ```
 
+## 벤치마크
+`Jyuno.Benchmarks`는 1.x의 벤치마크 세트를 2.0 문법으로 옮긴 것입니다 (Interpret, JIT, AOT). 1.10.2와 비교한 결과는 [Jyuno.Benchmarks/README.md](Jyuno.Benchmarks/README.md)에 있습니다.
+```
+dotnet build Jyuno.Benchmarks -c Release
+dotnet Jyuno.Benchmarks/bin/Release/net11.0/Jyuno.Benchmarks.dll --mode interpret,jit,aot
+```
+
 ## 릴리즈
 ``v1.2.3`` 형식의 태그를 푸시하면 GitHub Actions가 테스트 후 NuGet에 배포하고 GitHub 릴리즈를 만듭니다. (``v2.0.0-preview.2`` 처럼 ``-``가 붙으면 프리릴리즈)
 ```
