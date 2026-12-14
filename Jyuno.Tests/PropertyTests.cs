@@ -6,8 +6,8 @@ public class PropertyTests
     [Fact]
     public void ProposalExamples()
     {
-        // 제안한 예제 그대로 (BitSet의 get은 int를 돌려주고, C처럼 0이 아니면 true)
-        J.Lines("""
+        // 제안한 예제 그대로 (BitSet의 get은 int를 돌려주고, C처럼 0이 아니면 true: 형변환 옵션 관대)
+        J.LinesWith(J.Lenient , """
             using Jyuno
             class Date {
                 private day = 11
