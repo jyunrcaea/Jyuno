@@ -1,4 +1,4 @@
-using Jyuno.Syntax;
+﻿using Jyuno.Syntax;
 
 namespace Jyuno.Semantics;
 
@@ -67,6 +67,16 @@ sealed partial class Checker
         members[d.Name] = sym;
         if (topLevel)
             unit.Exports[d.Name] = sym;
+        if (d.TypeParams.Count > 0)
+        {
+            // 제네릭 타입의 틀: 타입 인자마다 닫힌 타입을 만들어서 씀 (틀은 실행 엔진에 넘기지 않음)
+            sym.TypeParams = d.TypeParams;
+            sym.Closed = new();
+            sym.Index = -1;
+            sym.Resolve = null;
+            checkTypeParams(d.TypeParams , unit , ns);
+            return;
+        }
         program.Types.Add(sym);
     }
 
@@ -112,15 +122,18 @@ sealed partial class Checker
 
     void ensureResolved(TypeSymbol t)
     {
-        if (t.Resolved || t.Resolving)
+        if (t.Resolved || t.Resolving || t.IsTemplate)
             return;
         t.Resolving = true;
+        var saved = typeEnv;
+        typeEnv = t.TypeEnv;
         try
         {
             resolve(t);
         }
         finally
         {
+            typeEnv = saved;
             t.Resolving = false;
             t.Resolved = true;
         }
@@ -173,6 +186,11 @@ sealed partial class Checker
             }
             var parts = nameParts(b.Type);
             var parent = parts is null ? null : findType(parts , unit , ns);
+            if (parent is { IsTemplate: true })
+            {
+                error(unit , b.Pos , $"제네릭 타입 '{parent.Name}'은(는) 아직 부모로 쓸수 없습니다.");
+                continue;
+            }
             if (parent is null)
             {
                 error(unit , b.Type.Pos , parts is null ? "base = 뒤에는 부모 타입의 이름이 필요합니다." : $"타입 '{string.Join("." , parts)}'이(가) 없습니다.");
@@ -402,6 +420,11 @@ sealed partial class Checker
         if (f.Params.Count + 1 > DelegateTypes.MaxParams)
         {
             error(unit , f.Pos , $"메서드의 매개변수는 {DelegateTypes.MaxParams - 1}개까지입니다.");
+            return;
+        }
+        if (f.TypeParams.Count > 0)
+        {
+            error(unit , f.Pos , $"메서드는 아직 제네릭으로 선언할수 없습니다. 타입을 제네릭으로 선언하거나 ('class {t.Template?.Name ?? t.Name}<T>') 바깥의 제네릭 함수를 쓰세요.");
             return;
         }
         var seen = new HashSet<string>();
@@ -677,11 +700,19 @@ sealed partial class Checker
     /// <summary>파일 검사가 끝날 때: 다시 정의한 메서드의 반환 타입과 인터페이스 구현을 확인</summary>
     void finishTypes(UnitInfo unit)
     {
-        foreach (var t in program.Types.Where(t => t.Unit == unit).ToList())
+        // 닫힌 제네릭 타입 (Box<int>)은 만든 파일과 관계없이 아직 확인하지 않았으면. 확인하다 새로 닫힌 타입도
+        while (program.Types.Where(t => !t.Finished && (t.Unit == unit || t.Template is not null)).ToList() is { Count: > 0 } todo)
+            foreach (var t in todo)
+                finishType(t , t.Template is null ? unit : t.Unit);
+    }
+
+    void finishType(TypeSymbol t , UnitInfo unit)
+    {
+        t.Finished = true;
         {
             ensureResolved(t);
             if (t.IsInterface)
-                continue;
+                return;
             foreach (var m in t.OwnMethods)
             {
                 if (m.Overrides is not FunctionSymbol bm || m.Instances.Count == 0 || bm.Instances.Count == 0)

@@ -1,6 +1,7 @@
-using System.Globalization;
+﻿using System.Globalization;
 using System.Reflection;
 using System.Text;
+using System.Text.RegularExpressions;
 using Jyuno.Execution;
 using Jyuno.Library;
 using Jyuno.Semantics;
@@ -88,8 +89,31 @@ sealed class JavaScriptGenerator
         body.Indent = 2;
         for (int i = 0 ; i < units.Count ; i++)
             unitFunction(body , units[i] , i);
+        // 제네릭 함수는 타입을 지움: 타입 인자만 다르고 만든 코드가 같은 인스턴스는 처음 것 하나를 같이 씀
+        var erased = new Dictionary<(FunctionSymbol, string) , string>();
         foreach (var inst in program.Instances.ToList())
-            functionBody(body , inst);
+        {
+            if (inst.TypeArgs is null)
+            {
+                functionBody(body , inst);
+                continue;
+            }
+            int start = counter;
+            var code = new Code { Indent = body.Indent };
+            functionBody(code , inst);
+            string text = code.ToString();
+            var key = (inst.Symbol, erasedShape(text , start , counter , functions[inst]));
+            if (erased.TryGetValue(key , out var first))
+            {
+                body.Line($"// {inst}");
+                body.Line($"const {functions[inst]} = {first};");
+            }
+            else
+            {
+                erased[key] = functions[inst];
+                body.Raw(text);
+            }
+        }
 
         var file = new Code();
         string name = options.GlobalName;
@@ -238,6 +262,29 @@ sealed class JavaScriptGenerator
         c.Line("return $r;");
         c.Indent--;
         c.Line("}");
+    }
+
+    // 프로그램 전체에서 쓰는 이름 (클래스, 타입 정보, 호스트 함수, 함수, 전역 변수): 본문 안에서 만들었어도 그대로 비교
+    static readonly Regex freshName = new(@"(?<![A-Za-z0-9_$])(\$?[A-Za-z]+)([0-9]+)(?![0-9])" , RegexOptions.CultureInvariant);
+
+    /// <summary>
+    /// 함수 본문의 모양 (주석 빼고, 이 본문을 만드는 동안 새로 지은 지역 이름 [start, end)은 나온 순서대로 바꿈):
+    /// 같으면 타입 인자만 다르고 실행하는 코드가 같음
+    /// </summary>
+    static string erasedShape(string text , int start , int end , string self)
+    {
+        // 반환값의 처음 값은 비교하지 않음 (값을 반환하는 함수는 모든 경로가 return하므로 보이지 않음)
+        var lines = text.Split('\n').Where(l => !l.TrimStart().StartsWith("//" , StringComparison.Ordinal) && !l.TrimStart().StartsWith("let $r = " , StringComparison.Ordinal));
+        string joined = string.Join("\n" , lines).Replace(self , "$self");
+        var order = new Dictionary<string , int>();
+        return freshName.Replace(joined , m => {
+            string prefix = m.Groups[1].Value;
+            if (prefix is "$C" or "$T" or "$S" or "$h" or "f" or "g" || !int.TryParse(m.Groups[2].Value , NumberStyles.None , CultureInfo.InvariantCulture , out int n) || n < start || n >= end)
+                return m.Value;
+            if (!order.TryGetValue(m.Value , out int k))
+                order[m.Value] = k = order.Count;
+            return prefix + "#" + k.ToString(CultureInfo.InvariantCulture);
+        });
     }
 
     void functionBody(Code c , FunctionInstance inst)

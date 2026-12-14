@@ -41,6 +41,10 @@ Scripts can declare classes, structs and interfaces: the body is the constructor
 class methods are virtual, structs are copied like C# structs, and `a -> Cat` casts (null on failure).
 Members are public unless marked `private`; properties are `int Day, get { day }, private set { x => day = x }` and an indexer is `bool this[], get { i => ... }, set { i, v => ... }`.
 A body that is a single expression returns it without `return`: `auto Twice { x => x * 2 }`.
+Functions and types can be generic: `T Max<INumber T> { T a, T b => a > b ? a : b }`, `class Box<T> { ... }`. Type arguments are inferred at the call
+(`Max 1 2.5` is `double`) or written after the name (`Max<int> a b`), and constraints go inside the angle brackets (`<IEnumerable T, struct U, class V>`, no `where`).
+The .NET 7+ generic math interfaces (`INumberBase`, `INumber`, `IBinaryInteger`, ...) work as constraints in the netstandard2.1 build too.
+Each type argument is checked separately, like `auto` functions; AOT generates one method or class per type argument and Native JS shares the code of instances that differ only in type.
 Implicit numeric conversions follow `runtime.Conversion`: `Widening` (default) allows only C#'s widening conversions (`int` → `long`, `int` → `double`, `char` → `int`),
 `Strict` requires a cast for every conversion between different numeric types (`(long)i + l`), and `Lenient` converts like the C family
 (`int i = someLong` truncates, `bool on = 2` is true, `if count { }` tests `count != 0`, `true + 1` is 2). The same option is used when generating AOT and Native JS code.

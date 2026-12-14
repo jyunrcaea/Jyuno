@@ -25,6 +25,17 @@ public sealed class TypeSyntax : Node
     }
 }
 
+/// <summary>
+/// 제네릭의 타입 매개변수 <c>&lt;INumberBase T&gt;</c>, <c>&lt;struct T&gt;</c>: 이름 앞에 제약 (인터페이스, struct, class)
+/// </summary>
+public sealed class TypeParamDecl : Node
+{
+    public required string Name { get; init; }
+    public IReadOnlyList<TypeSyntax> Constraints { get; init; } = Array.Empty<TypeSyntax>();
+    public bool Struct { get; init; }
+    public bool Class { get; init; }
+}
+
 public sealed class Param : Node
 {
     public TypeSyntax? Type { get; init; }
@@ -47,6 +58,8 @@ public sealed class LiteralExpr : Expr
 public sealed class NameExpr : Expr
 {
     public required string Name { get; init; }
+    /// <summary>제네릭 함수나 타입의 타입 인자 <c>Max&lt;int&gt;</c> (없으면 null)</summary>
+    public IReadOnlyList<TypeSyntax>? TypeArgs { get; init; }
     /// <summary><c>::Name</c> (전역부터 찾기)</summary>
     public bool Global { get; init; }
 }
@@ -218,6 +231,8 @@ public sealed class FuncDecl : Stmt
     public string? Operator { get; init; }
     public bool Constexpr { get; init; }
     public required string Name { get; init; }
+    /// <summary>제네릭 함수의 타입 매개변수 <c>T Max&lt;T&gt; { ... }</c> (없으면 빈 목록)</summary>
+    public IReadOnlyList<TypeParamDecl> TypeParams { get; init; } = Array.Empty<TypeParamDecl>();
     public required IReadOnlyList<Param> Params { get; init; }
     public required BlockStmt Body { get; init; }
     /// <summary><c>private void Helper { }</c> (클래스와 구조체의 메서드)</summary>
@@ -257,6 +272,8 @@ public sealed class TypeDecl : Stmt
 {
     public required TypeDeclKind Kind { get; init; }
     public required string Name { get; init; }
+    /// <summary>제네릭 타입의 타입 매개변수 <c>class Box&lt;T&gt;</c></summary>
+    public IReadOnlyList<TypeParamDecl> TypeParams { get; init; } = Array.Empty<TypeParamDecl>();
     /// <summary>생성자의 매개변수</summary>
     public IReadOnlyList<Param> Params { get; init; } = Array.Empty<Param>();
     /// <summary>생성자 본문 (메서드 선언, <c>base =</c>, <c>this IA IB</c> 포함). 인터페이스는 빈 블록</summary>

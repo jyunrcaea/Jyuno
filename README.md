@@ -25,6 +25,7 @@ Jyuno 스크립트는 프로그램이 넣어준 함수만 쓸수 있으므로, �
 - AOT(Native C#)와 Native JS: 스크립트를 C# 코드나 JavaScript 파일 하나로 바꿈 (프리뷰)
 - 클래스, 구조체, 인터페이스: 상속 `base = Animal "meow"`, 가상 함수, 형변환 `a -> Cat`, `this` (프리뷰)
 - 구조체의 인터페이스 구현 (인터페이스에 넣으면 C#처럼 복사본), 인터페이스의 프로퍼티 `int Count, get, set`, 메서드를 함수 값으로 `:p.Move` (만든 순간의 값을 붙잡음)
+- 사용자 제네릭 `T Max<INumber T> { T a, T b => ... }`, `class Box<T> { ... }`: 타입 인자는 부를 때 추론하고 못 하면 `Max<int> a b`. 제약은 꺾쇠 안에 `<IEnumerable T, struct U, class V>` (`where` 없음). .NET 7+ generic math 인터페이스(`INumberBase`, `INumber` 등)는 netstandard2.1 빌드에서도 Jyuno가 대신 제공
 - `private` 멤버, 프로퍼티 `int Day, get { day }, private set { x => day = x }`, 인덱서 `bool this[], get { i => ... }`, 식 하나인 본문의 `return` 생략 `auto Twice { x => x * 2 }` (preview.5)
 - 형변환 옵션 `Runtime.Conversion`: 기본(`Widening`)은 C#처럼 넓어지는 변환만 자동(`int` → `long`, `int` → `double`, `char` → `int`), 엄격(`Strict`)은 타입이 다른 숫자끼리 모두 형변환을 적음, 관대(`Lenient`)는 C 계열처럼 좁아지는 쪽(`int i = someLong`)과 숫자 ↔ `bool`(`bool on = 2`, `if count { }`, `true + 1`)도 자동. AOT와 Native JS를 만들 때도 같은 옵션
 - 표준 API: Dictionary 리터럴 `["a": 1]`과 HashSet, Queue, Stack, PriorityQueue, 크기 제한 없는 정수 `bigint`(`10n`), Json(`Parse`, `Stringify`, 타입으로 읽는 `Deserialize`), `DateTime`/`TimeSpan`/`Stopwatch`, `String.Format`과 `StringBuilder`, 시드를 정한 `Random.New 42`, Base64, SHA-256 (프리뷰)
@@ -164,6 +165,7 @@ object? result = Game.MainScript.Run(runtime , token);
 - `Run`마다 전역 변수가 처음 상태입니다. 스레드, ttl, 취소, 호출 깊이 제한이 그대로 됩니다.
 - `import`는 C/C++의 include처럼 만들 때 그 파일을 함께 넣습니다. 그래서 경로가 상수(또는 constexpr 호출)이고 파일 최상위에 있어야 하며, 경로를 실행 중에 정하거나 함수·블록 안에 쓴 `import`는 만들 때 오류입니다. (실행 파일 안에서 컴파일하지 않음)
 - NativeAOT로 게시하는 프로그램에서 씁니다. 만든 코드를 실행하는 쪽에는 컴파일러가 들어가지 않고, Jyuno에서 나오는 트리밍/AOT 경고가 없습니다. 호스트 클래스는 `AddType(typeof(Api))`처럼 타입을 바로 넘기면 트리밍이 그 멤버를 지우지 않고, public 클래스의 정적 필드와 프로퍼티는 만든 코드가 이름으로 찾지 않고 바로 읽고 씁니다. Interpret, JIT 방식은 실행 중에 코드를 만들어서 NativeAOT 실행 파일에서는 동작하지 않으므로 AOT 방식을 쓰세요.
+- 제네릭 함수와 타입은 타입 인자마다 C# 메서드와 클래스를 하나씩 만듭니다 (Interpret, JIT처럼 타입 인자마다 검사한 코드).
 - 테스트는 모든 예제를 AOT로도 만들고 Roslyn으로 컴파일해서 실행해 비교합니다. CI는 `Jyuno.AotSmoke`를 6개 RID(win-x64, win-arm64, linux-x64, linux-arm64, osx-x64, osx-arm64)에서 NativeAOT로 게시하고 실행해서 확인합니다. [JyunoSdk](https://github.com/jyunrcaea/JyunoSdk)의 `jyuno build main.uno --aot`는 이 코드로 NativeAOT 실행 파일을 만듭니다.
 
 ### Native JS
@@ -189,6 +191,7 @@ const r = JyunoProgram.run({
 - `long`과 `ulong`은 2^53 미만이면 number, 그보다 크면 BigInt입니다. `object`에 담은 숫자와 문자는 .NET처럼 타입을 기억합니다 (`object`에 담은 `1`과 `1.0`은 같지 않음). 호스트 함수에는 그냥 값(number, BigInt, string, boolean, 배열)이 넘어갑니다.
 - 만들 때 오류가 나는 것: 스레드(`Jyuno.Thread`), `decimal`, 실행 중에 경로를 정하는 `import`, 호스트 속성(`AddProperty`). 호스트 상수(`AddConstant`)는 만들 때 값이 들어갑니다. 경로가 상수인 `import`는 그 파일을 함께 넣습니다.
 - 시드 없는 `Random`은 `Math.random`(`Secure`는 `crypto`)을 씁니다. `Random.New 시드`는 .NET과 같은 수열입니다. 삼각함수, 로그, 거듭제곱은 JavaScript 엔진의 결과라서 마지막 자리가 다를 수 있습니다. .NET 버전마다 다른 동작(실수를 `byte`로 바꾸기, `Math.Round`의 자릿수 반올림)은 .NET 11을 따릅니다.
+- 제네릭 함수는 타입을 지웁니다: 타입 인자만 다르고 만든 코드가 같은 인스턴스(`Id<string>`, `Id<long>`)는 함수 하나를 같이 씁니다.
 - `ttl`과 호출 깊이 제한(만들 때 `Runtime.CallDepthLimit`, `run`의 `callDepthLimit`)이 됩니다. `Wait`는 Node.js와 웹 워커에서는 `Atomics.wait`로, 브라우저의 메인 스레드에서는 바쁜 대기로 기다립니다.
 
 ### 메모리 한도 (MemoryLimit)

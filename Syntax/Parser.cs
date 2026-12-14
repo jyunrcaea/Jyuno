@@ -1,4 +1,4 @@
-namespace Jyuno.Syntax;
+﻿namespace Jyuno.Syntax;
 
 /// <summary>
 /// 토큰을 문법 트리로 바꿉니다.
@@ -20,6 +20,23 @@ public sealed class Parser
     /// 라이브러리 타입은 점 없이만 씀. 점으로 이은 머리(<c>m.Circle r</c>)는 이 이름일 때만 선언으로 읽음 (아니면 값의 멤버 호출)
     /// </summary>
     readonly HashSet<string> dottedTypeNames = new();
+    /// <summary>지금 읽는 제네릭 함수와 타입의 타입 매개변수 이름 (본문에서 'T Get { }'을 선언으로 읽음)</summary>
+    readonly List<string> typeParamNames = new();
+
+    /// <summary>타입 매개변수 이름을 넣고 <paramref name="f"/>를 읽은 뒤 뺌</summary>
+    T withTypeParams<T>(IReadOnlyList<TypeParamDecl> tps , Func<T> f)
+    {
+        int count = typeParamNames.Count;
+        typeParamNames.AddRange(tps.Select(tp => tp.Name));
+        try
+        {
+            return f();
+        }
+        finally
+        {
+            typeParamNames.RemoveRange(count , typeParamNames.Count - count);
+        }
+    }
     /// <summary>
     /// 네임스페이스 안에 선언한 타입의 짧은 이름 → 그 네임스페이스들 (<c>namespace Geo { class Point }</c>면 Point → Geo).
     /// 짧은 이름은 그 네임스페이스 안(안쪽 네임스페이스 포함)이나 <c>using Geo</c>한 파일에서만 타입 이름 (C#과 같음)
@@ -460,7 +477,7 @@ public sealed class Parser
     /// <summary>점 없는 이름이 여기서 보이는 타입 이름인지 (최상위나 라이브러리의 타입, 지금 네임스페이스나 using한 네임스페이스의 타입)</summary>
     bool knownTypeName(string name)
     {
-        if (typeNames.Contains(name))
+        if (typeNames.Contains(name) || typeParamNames.Contains(name))
             return true;
         if (!namespacedTypeNames.TryGetValue(name , out var spaces))
             return false;
@@ -496,6 +513,9 @@ public sealed class Parser
             if (peek(i + 1).Kind == TokenKind.Identifier)
             {
                 var after = peek(i + 2).Kind;
+                // 'T Max<T> { ... }': 이름 바로 뒤에 타입 매개변수가 오고 그 뒤가 본문이면 제네릭 함수 선언
+                if (after == TokenKind.Less && !peek(i + 2).SpaceBefore && typeParametersThenBrace(i + 2))
+                    return true;
                 if (after is TokenKind.Assign or TokenKind.Comma)
                     return true;
                 // 점으로 이은 머리는 그 전체가 타입 이름일 때만 (C#처럼 'm.Circle r'은 값 m의 멤버 Circle을 부름)
@@ -523,6 +543,9 @@ public sealed class Parser
             if (!at(TokenKind.Identifier))
                 return false;
             var after = peek(1).Kind;
+            // 'List<U> Map<T, U> { ... }'
+            if (after == TokenKind.Less && !peek(1).SpaceBefore && typeParametersThenBrace(1))
+                return true;
             return after is TokenKind.Assign or TokenKind.Comma or TokenKind.LBrace or TokenKind.NewLine or TokenKind.RBrace or TokenKind.End;
         }
         finally
@@ -573,6 +596,15 @@ public sealed class Parser
             return propertyDeclaration(type , auto , constexpr , "this[]" , indexer: true , pos);
         }
         string name = declaredName(constexpr ? "함수 이름" : "이름");
+        if (at(TokenKind.Less) && !peek().SpaceBefore)
+        {
+            // 'T Max<T> { T a, T b => ... }': 제네릭 함수
+            var typeParams = typeParameters("함수");
+            if (!at(TokenKind.LBrace))
+                throw error(peek().Pos , "제네릭 함수의 타입 매개변수 뒤에는 '{ 매개변수 => 본문 }'이 필요합니다.");
+            var gfn = withTypeParams(typeParams , () => (LambdaExpr)lambda());
+            return new FuncDecl { ReturnType = type , Constexpr = constexpr , Name = name , TypeParams = typeParams , Params = gfn.Params , Body = gfn.Body , Pos = pos };
+        }
         if (at(TokenKind.Comma) && atAccessor(1))
             return propertyDeclaration(type , auto , constexpr , name , indexer: false , pos);
         if (at(TokenKind.Comma))
@@ -746,6 +778,13 @@ public sealed class Parser
         var pos = next().Pos;
         string what = kind switch { TypeDeclKind.Class => "클래스", TypeDeclKind.Struct => "구조체", _ => "인터페이스" };
         string name = identifier($"{what} 이름");
+        IReadOnlyList<TypeParamDecl> typeParams = Array.Empty<TypeParamDecl>();
+        if (at(TokenKind.Less))
+        {
+            if (kind == TypeDeclKind.Interface)
+                throw error(peek().Pos , "인터페이스는 아직 제네릭으로 선언할수 없습니다.");
+            typeParams = typeParameters(what);
+        }
         if (!at(TokenKind.LBrace))
             throw error(peek().Pos , $"{what} 본문의 여는 중괄호({{)가 필요합니다.");
         if (kind == TypeDeclKind.Interface)
@@ -755,13 +794,13 @@ public sealed class Parser
         enterTypeBody = true;
         try
         {
-            body = (LambdaExpr)lambda();
+            body = withTypeParams(typeParams , () => (LambdaExpr)lambda());
         }
         finally
         {
             enterTypeBody = false;
         }
-        return new TypeDecl { Kind = kind , Name = name , Params = body.Params , Body = body.Body , Pos = pos };
+        return new TypeDecl { Kind = kind , Name = name , TypeParams = typeParams , Params = body.Params , Body = body.Body , Pos = pos };
     }
 
     Stmt interfaceBody(string name , SourcePos pos)
@@ -863,6 +902,104 @@ public sealed class Parser
                 setter = true;
         }
         return new MethodSig { ReturnType = type , Name = name , Params = Array.Empty<Param>() , Property = true , Getter = getter , Setter = setter , Pos = pos };
+    }
+
+    /// <summary>
+    /// 타입 매개변수 목록 <c>&lt;T&gt;</c>, <c>&lt;IEnumerable T1, INumberBase T2&gt;</c>, <c>&lt;struct T1, class T2&gt;</c>, <c>&lt;IComparable INumber T&gt;</c>:
+    /// 쉼표로 나눈 칸마다 제약(0개 이상) 뒤에 이름
+    /// </summary>
+    IReadOnlyList<TypeParamDecl> typeParameters(string what)
+    {
+        var open = next();
+        var list = new List<TypeParamDecl>();
+        var names = new HashSet<string>();
+        while (true)
+        {
+            var ppos = peek().Pos;
+            var constraints = new List<TypeSyntax>();
+            bool isStruct = false, isClass = false;
+            string? name = null;
+            while (true)
+            {
+                if (atKeyword("struct") || atKeyword("class"))
+                {
+                    var k = next();
+                    if (k.Text == "struct")
+                        isStruct = true;
+                    else
+                        isClass = true;
+                    continue;
+                }
+                var tpos = peek().Pos;
+                if (!tryType(out var ty))
+                    throw error(peek().Pos , $"{what}의 타입 매개변수는 '<T>'나 '<INumberBase T, class U>'처럼 (제약 뒤에) 이름을 씁니다.");
+                if (at(TokenKind.Comma) || at(TokenKind.Greater) || at(TokenKind.GreaterGreater))
+                {
+                    if (ty.Args.Count > 0 || ty.Nullable || ty.ArrayRank > 0 || ty.Name.Contains('.') || isTypeKeyword(ty.Name))
+                        throw error(tpos , $"타입 매개변수의 이름이 필요합니다. ('{ty}'은(는) 이름으로 쓸수 없습니다)");
+                    name = ty.Name;
+                    break;
+                }
+                constraints.Add(ty);
+            }
+            if (isStruct && isClass)
+                throw error(ppos , $"타입 매개변수 '{name}'에 struct와 class를 함께 쓸수 없습니다.");
+            if (!names.Add(name))
+                throw error(ppos , $"타입 매개변수 '{name}'이(가) 두번 있습니다.");
+            list.Add(new TypeParamDecl { Name = name , Constraints = constraints , Struct = isStruct , Class = isClass , Pos = ppos });
+            if (accept(TokenKind.Comma))
+                continue;
+            if (at(TokenKind.GreaterGreater))
+                throw error(peek().Pos , "타입 매개변수 목록은 '>' 하나로 닫습니다.");
+            if (accept(TokenKind.Greater))
+                return list;
+            throw error(open.Pos , "타입 매개변수 목록의 닫는 '>'가 없습니다.");
+        }
+    }
+
+    /// <summary>offset의 '<'부터 타입 매개변수 목록이고 그 뒤가 '{'인지 (미리보기, 위치를 바꾸지 않음)</summary>
+    bool typeParametersThenBrace(int offset)
+    {
+        int depth = 0;
+        for (int i = offset ; ; i++)
+        {
+            var k = peek(i).Kind;
+            if (k == TokenKind.Less)
+                depth++;
+            else if (k == TokenKind.Greater)
+                depth--;
+            else if (k == TokenKind.GreaterGreater)
+                depth -= 2;
+            else if (k is not (TokenKind.Identifier or TokenKind.Comma or TokenKind.Dot or TokenKind.Question or TokenKind.LBracket or TokenKind.RBracket)
+                && !(peek(i).Kind == TokenKind.Keyword && (peek(i).Text is "struct" or "class" || isTypeKeyword(peek(i).Text))))
+                return false;
+            if (depth <= 0)
+                return peek(i + 1).Kind == TokenKind.LBrace;
+        }
+    }
+
+    /// <summary>이름 뒤의 타입 인자 <c>&lt;int, string&gt;</c> (아니면 위치를 되돌리고 false)</summary>
+    bool tryTypeArguments(out IReadOnlyList<TypeSyntax> args)
+    {
+        var save = mark();
+        var list = new List<TypeSyntax>();
+        args = list;
+        next();
+        while (true)
+        {
+            if (!tryType(out var a))
+            {
+                reset(save);
+                return false;
+            }
+            list.Add(a);
+            if (accept(TokenKind.Comma))
+                continue;
+            if (accept(TokenKind.Greater))
+                return true;
+            reset(save);
+            return false;
+        }
     }
 
     // this IPlayable IShow
@@ -1215,6 +1352,9 @@ public sealed class Parser
             }
             case TokenKind.Identifier:
                 next();
+                // 'Max<int> a b', 'Box<string> "x"': 이름에 바로 붙은 타입 인자 (비교 a < b 와 구별: '<' 앞에 빈칸이 없고 타입 목록과 '>'가 이어짐)
+                if (at(TokenKind.Less) && !peek().SpaceBefore && !peek(1).SpaceBefore && tryTypeArguments(out var typeArgs))
+                    return new NameExpr { Name = t.Text , TypeArgs = typeArgs , Pos = t.Pos };
                 return new NameExpr { Name = t.Text , Pos = t.Pos };
             case TokenKind.ColonColon:
                 next();
@@ -1395,6 +1535,9 @@ public sealed class Parser
         else if (t.Kind == TokenKind.Identifier)
         {
             next();
+            // ':Max<int>': 제네릭 함수의 타입 인자
+            if (at(TokenKind.Less) && !peek().SpaceBefore && !peek(1).SpaceBefore && tryTypeArguments(out var typeArgs))
+                return new NameExpr { Name = t.Text , TypeArgs = typeArgs , Pos = t.Pos };
             e = new NameExpr { Name = t.Text , Pos = t.Pos };
         }
         else
