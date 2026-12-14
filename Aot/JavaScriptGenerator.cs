@@ -524,7 +524,7 @@ sealed class JavaScriptGenerator
         int kind = t.IsStruct ? 1 : t.IsInterface ? 2 : 0;
         prelude.Add($"const {name} = new $.JClass({quote(t.FullName)}, {kind}, {baseName}, "
             + $"[{string.Join(", " , t.Fields.Select(f => quote(f.Name)))}], [{string.Join(", " , defaults)}], [{string.Join(", " , floats)}], [{string.Join(", " , itfs)}]);");
-        if (t.IsClass)
+        if (!t.IsInterface)
         {
             var table = new List<string>();
             for (int slot = 0 ; slot < t.Slots.Count ; slot++)

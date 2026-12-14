@@ -572,6 +572,10 @@ sealed partial class Checker
             error(c , fr.Pos , "':' 뒤에는 함수 이름이 필요합니다.");
             return bad(fr);
         }
+        var eft = expected?.Find() as FuncType;
+        // :p.Move — 값의 메서드 (왼쪽이 네임스페이스나 타입이 아니면)
+        if (fr.Target is MemberExpr { NullConditional: false } member && tryResolveSymbol(member.Target , c) is not (NamespaceSymbol or TypeSymbol) && !resolveFailed)
+            return boundMethodValue(member.Target , member.Name , c , eft , fr.Pos);
         var sym = tryResolveSymbol(fr.Target , c);
         if (resolveFailed)
             return bad(fr);
@@ -580,12 +584,14 @@ sealed partial class Checker
             error(c , fr.Pos , "':' 뒤에는 함수 이름이나 함수가 담긴 변수가 필요합니다.");
             return bad(fr);
         }
-        var eft = expected?.Find() as FuncType;
         switch (sym)
         {
             case FunctionSymbol { Owner: not null } method:
-                error(c , fr.Pos , $"메서드 '{method.Name}'은(는) 함수 값으로 쓸수 없습니다. 람다 {{ ... => {method.Name} ... }}를 쓰세요.");
-                return bad(fr);
+            {
+                // 메서드 안의 :Move 는 :this.Move
+                var self = thisRead(c , fr.Pos);
+                return self is null ? bad(fr) : methodValue(self , method , c , eft , fr.Pos);
+            }
             case TypeSymbol t:
                 error(c , fr.Pos , $"'{t.FullName}'은(는) 타입이라서 함수 값으로 쓸수 없습니다. 람다를 쓰세요.");
                 return bad(fr);
@@ -643,6 +649,84 @@ sealed partial class Checker
                 error(c , fr.Pos , "':' 뒤에는 함수 이름이 필요합니다.");
                 return bad(fr);
         }
+    }
+
+    /// <summary><c>:p.Move</c>: p를 지금 계산해서 붙잡은 함수 값</summary>
+    BExpr boundMethodValue(Expr target , string name , Ctx c , FuncType? eft , SourcePos pos)
+    {
+        var receiver = bindExpr(target , c);
+        if (receiver is BError)
+            return receiver;
+        if (Unifier.UserOf(receiver.Type) is not TypeSymbol t || receiver.Type.Find() is NullableType)
+        {
+            error(c , pos , receiver.Type.Find() is NullableType
+                ? $"null일수 있는 값의 메서드는 함수 값으로 쓸수 없습니다. null을 먼저 확인하세요."
+                : $"':' 뒤의 '{name}'은(는) 클래스, 구조체, 인터페이스 값의 메서드여야 합니다. ('{receiver.Type.Find().Show()}'의 멤버는 람다로 감싸세요)");
+            return bad(new NameExpr { Name = name , Pos = pos });
+        }
+        ensureResolved(t);
+        if (t.FieldMap.TryGetValue(name , out var f))
+        {
+            // 함수가 담긴 필드는 그 값
+            if (!checkAccess(f , c , pos))
+                return bad(new NameExpr { Name = name , Pos = pos });
+            return field(receiver , f , false , pos);
+        }
+        if (t.Properties.ContainsKey(name))
+        {
+            error(c , pos , $"'{name}'은(는) 프로퍼티라서 함수 값으로 쓸수 없습니다. 람다 {{ => x.{name} }}를 쓰세요.");
+            return bad(new NameExpr { Name = name , Pos = pos });
+        }
+        if (!t.Methods.TryGetValue(name , out var m) || m.Property is not null)
+        {
+            error(c , pos , $"'{t.FullName}'에 메서드 '{name}'이(가) 없습니다.");
+            return bad(new NameExpr { Name = name , Pos = pos });
+        }
+        return checkAccess(m , c , pos) ? methodValue(receiver , m , c , eft , pos) : bad(new NameExpr { Name = name , Pos = pos });
+    }
+
+    /// <summary>
+    /// 메서드를 함수 값으로: <c>({ $self => { a, b => $self.M a b } }) receiver</c>.
+    /// 받는 값은 만든 순간의 것이고 (인자로 넘기므로 구조체는 복사본), 클래스와 인터페이스는 가상 함수로 부름
+    /// </summary>
+    BExpr methodValue(BExpr receiver , FunctionSymbol m , Ctx c , FuncType? eft , SourcePos pos)
+    {
+        if (c.Constexpr)
+            error(c , pos , "constexpr 함수에서는 함수 값을 쓸수 없습니다.");
+        int n = m.DeclaredParams.Length - 1;
+        FuncType inner;
+        if (eft is not null && eft.Params.Count == n)
+            inner = eft;
+        else if (m.DeclaredParams.Skip(1).All(p => p is not null))
+            inner = new FuncType(m.DeclaredParams.Skip(1).Select(p => p!).ToList() , m.DeclaredReturn ?? new TypeVar());
+        else
+        {
+            error(c , pos , eft is not null
+                ? $"'{m.Name}'은(는) 인자 {n}개를 받는데 함수 값은 {eft.Params.Count}개로 쓰였습니다."
+                : $"'{m.Name}'의 매개변수에 타입이 없어서 함수 값의 타입을 정할수 없습니다. 넘기는 자리에 타입을 적거나 람다를 쓰세요.");
+            return bad(new NameExpr { Name = m.Name , Pos = pos });
+        }
+        const string self = "$self";
+        var names = Enumerable.Range(0 , n).Select(i => "$arg" + i).ToList();
+        var call = new CallExpr {
+            Callee = new MemberExpr { Target = new NameExpr { Name = self , Pos = pos } , Name = m.Name , Pos = pos } ,
+            Args = names.Select(a => (Expr)new NameExpr { Name = a , Pos = pos }).ToList() , Pos = pos
+        };
+        var innerLambda = new LambdaExpr {
+            Params = names.Select(a => new Param { Name = a , Pos = pos }).ToList() ,
+            Body = new BlockStmt { Statements = new Stmt[] { new ExprStmt { Expr = n == 0 ? call.Callee : call , Pos = pos } } , Pos = pos , End = pos } ,
+            Pos = pos
+        };
+        var outerLambda = new LambdaExpr {
+            Params = new[] { new Param { Name = self , Pos = pos } } ,
+            Body = new BlockStmt { Statements = new Stmt[] { new ExprStmt { Expr = innerLambda , Pos = pos } } , Pos = pos , End = pos } ,
+            Pos = pos
+        };
+        var outerType = new FuncType(new List<JType> { receiver.Type } , inner);
+        var outer = bindLambda(outerLambda , c , outerType);
+        if (!Unifier.Unify(outer.Type , outerType))
+            error(c , pos , $"'{m.Name}'을(를) 함수 값으로 만들수 없습니다.");
+        return new BCall { Kind = CallKind.Delegate , Target = outer , Args = new List<BExpr> { receiver } , Type = inner , Pos = pos };
     }
 
     BExpr libraryFuncValue(LibraryFunctionSymbol lf , FuncType? eft , Ctx c , SourcePos pos)
