@@ -76,3 +76,7 @@ public sealed class JyunoIndexerAttribute : Attribute { }
 /// <summary><c>for x in 값</c>: 매개변수 하나(값)이고, 이 함수가 돌려주는 리스트나 배열을 돎</summary>
 [AttributeUsage(AttributeTargets.Method)]
 public sealed class JyunoForEachAttribute : Attribute { }
+
+/// <summary>메모리 한도: 이 함수가 돌려주는 값은 새로 만든 것이 아니므로 크기를 세지 않음 (가진 문자열을 그대로 돌려주는 함수)</summary>
+[AttributeUsage(AttributeTargets.Method)]
+internal sealed class NoTrackAttribute : Attribute { }

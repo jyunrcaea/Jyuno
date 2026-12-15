@@ -1151,7 +1151,7 @@ sealed class Finalizer
                 b.Right = F(b.Right);
                 if (b.Op == BinaryOp.AndAlso && b.Left is BLiteral { Value: false } || b.Op == BinaryOp.OrElse && b.Left is BLiteral { Value: true })
                     return lit(b.Op == BinaryOp.OrElse , b);
-                return isConst(b.Left) && isConst(b.Right) ? tryEval(b) : b;
+                return isConst(b.Left) && isConst(b.Right) ? track(tryEval(b) , b) : track(b);
             case BConditional c:
                 c.Condition = F(c.Condition);
                 c.WhenTrue = F(c.WhenTrue);
@@ -1169,7 +1169,7 @@ sealed class Finalizer
                 for (int i = 0 ; i < call.Args.Count ; i++)
                     call.Args[i] = F(call.Args[i]);
                 if (!call.Args.All(isConst))
-                    return call;
+                    return track(call);
                 if (call.Kind == CallKind.Script && call.Function!.Symbol.Constexpr)
                 {
                     // constexpr 함수를 상수로 부름: 반드시 컴파일할 때 계산
@@ -1185,8 +1185,8 @@ sealed class Finalizer
                     }
                 }
                 if (call.Kind == CallKind.Library && call.Overload is { Pure: true , Variadic: false , NeedsContext: false } && immutable(call.Clr))
-                    return tryEval(call);
-                return call;
+                    return track(tryEval(call) , call);
+                return track(call);
             }
             case BMember m:
                 m.Target = F(m.Target);
@@ -1200,29 +1200,81 @@ sealed class Finalizer
             case BList list:
                 for (int i = 0 ; i < list.Items.Count ; i++)
                     list.Items[i] = F(list.Items[i]);
-                return list;
+                return track(list);
             case BLambda l:
                 foldBlock(l.Block);
                 return l;
             case BNew n:
                 for (int i = 0 ; i < n.Args.Count ; i++)
                     n.Args[i] = F(n.Args[i]);
-                return n;
+                return track(n);
             case BField fl:
                 fl.Target = F(fl.Target);
                 return fl;
             case BCopy cp:
                 cp.Operand = F(cp.Operand);
-                return cp;
+                return track(cp);
             case BSlice sl:
                 sl.Operand = F(sl.Operand);
-                return sl;
+                return track(sl);
             case BAs a:
                 a.Operand = F(a.Operand);
                 return a;
             default:
                 return e;
         }
+    }
+
+    // ---------- 메모리 한도 ----------
+
+    /// <summary>값을 새로 만드는 식이면 크기를 세는 노드로 감쌈 (한도를 켜고 컴파일할 때만)</summary>
+    BExpr track(BExpr e , BExpr? folded = null)
+    {
+        if (!program.TrackMemory || e.Clr is null)
+            return e;
+        // 미리 계산한 문자열: 계산하지 않았을 때처럼 실행할 때마다 셈
+        if (e is BLiteral)
+        {
+            if (e.Clr != typeof(string) || e.Clr != folded?.Clr || track(folded) is not BTrack)
+                return e;
+            return new BTrack { Operand = e , Shape = Memory.String , Type = e.Type , Clr = e.Clr , Pos = e.Pos , Done = true };
+        }
+        int shape;
+        long unit;
+        switch (e)
+        {
+            case BNew n:
+                (shape, unit) = (Memory.Fixed, objectSize(n.Class));
+                break;
+            case BSlice sl:
+                (shape, unit) = (Memory.Fixed, objectSize(sl.Target));
+                break;
+            case BCopy:
+                if (Unifier.StructOf(e.Type) is not TypeSymbol cls)
+                    return e;
+                (shape, unit) = (Memory.Fixed, objectSize(cls));
+                break;
+            case BBinary { Concat: true }:
+            case BList:
+            case BCall { Kind: CallKind.Library , Method: MethodInfo m } when createsValue(m):
+                if (!Memory.ShapeOf(e.Clr , out shape , out unit))
+                    return e;
+                break;
+            default:
+                return e;
+        }
+        return new BTrack { Operand = e , Shape = shape , Unit = unit , Type = e.Type , Clr = e.Clr , Pos = e.Pos , Done = true };
+    }
+
+    long objectSize(TypeSymbol cls) => Memory.ObjectSize(cls.Fields.Select(f => clr(f.Type)));
+
+    /// <summary>Jyuno 라이브러리 함수 중 새 값을 만들어 돌려주는 것 (T를 돌려주는 제네릭 함수와 호스트 함수는 세지 않음)</summary>
+    static bool createsValue(MethodInfo m)
+    {
+        if (m.DeclaringType?.Assembly != typeof(Memory).Assembly || m.IsDefined(typeof(Library.NoTrackAttribute) , false))
+            return false;
+        var definition = m.IsGenericMethod ? m.GetGenericMethodDefinition() : m;
+        return !definition.ReturnType.IsGenericParameter;
     }
 
     static bool immutableScalar(Type t) => t.IsPrimitive || t == typeof(decimal) || t == typeof(BigInteger);

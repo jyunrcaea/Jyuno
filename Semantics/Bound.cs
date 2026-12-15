@@ -129,6 +129,16 @@ public sealed class BCopy : BExpr
     public BExpr Operand = null!;
 }
 
+/// <summary>메모리 한도: 만든 값의 크기를 셈 (<see cref="Execution.Memory.Track"/>, 한도를 켜고 컴파일할 때만 마무리 단계가 넣음)</summary>
+public sealed class BTrack : BExpr
+{
+    public BExpr Operand = null!;
+    /// <summary><see cref="Execution.Memory"/>의 모양 번호</summary>
+    public int Shape;
+    /// <summary>원소 하나의 크기 (<see cref="Execution.Memory.Fixed"/>면 전체 크기)</summary>
+    public long Unit;
+}
+
 /// <summary>자식 구조체 값을 부모 구조체로 (부모 필드만 복사한 새 값)</summary>
 public sealed class BSlice : BExpr
 {

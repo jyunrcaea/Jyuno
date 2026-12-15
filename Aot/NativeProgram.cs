@@ -30,6 +30,9 @@ public sealed class NativeProgram
 
     public Runtime Runtime => program.Runtime;
 
+    /// <summary>마지막 실행이 만든 문자열, 배열, 컬렉션, 객체의 어림 크기 합계 (바이트, <see cref="Jyuno.Runtime.MemoryLimit"/>이 꺼져 있으면 0)</summary>
+    public long MemoryUsed => program.Context.MemoryUsed;
+
     /// <summary>파일 (실행 위치를 <see cref="ExecContext.Unit"/>에 넣을 때)</summary>
     public UnitInfo[] Units => units;
 

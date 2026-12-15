@@ -27,6 +27,8 @@ sealed class JavaScriptGenerator
     readonly Dictionary<string , string> hosts = new();
     readonly Dictionary<string , string> typeDescriptors = new();
     readonly List<string> prelude = new();
+    // 타입 정보 (nullable, 크기를 붙인 값 타입): 전역 변수의 처음 값이 쓸수 있으므로 맨 앞에
+    readonly List<string> typePrelude = new();
     // 클래스, 구조체, 인터페이스의 타입 정보 (이름)
     readonly Dictionary<TypeSymbol , string> classes = new();
     int counter;
@@ -99,8 +101,12 @@ sealed class JavaScriptGenerator
         file.Line("const $files = [" + string.Join(", " , units.Select(u => fileName(u) is string f ? quote(f) : "null")) + "];");
         file.Line("function $program() {");
         file.Indent = 1;
-        foreach (var g in program.Globals)
-            file.Line($"let {names[g]} = {defaultValue(g.Type.Find().Clr)};");
+        var globalLines = program.Globals.Select(g => $"let {names[g]} = {defaultValue(g.Type.Find().Clr)};").ToList();
+        // 타입 정보는 전역 변수의 처음 값보다 먼저
+        foreach (var line in typePrelude)
+            file.Line(line);
+        foreach (var line in globalLines)
+            file.Line(line);
         foreach (var line in prelude)
             file.Line(line);
         file.Indent = 0;
@@ -109,9 +115,9 @@ sealed class JavaScriptGenerator
         file.Line("}");
         file.Line("return {");
         file.Line("    files: $files,");
-        file.Line("    /** io: { write(text), readLine() → string|null, host: { '전체 이름': 함수 }, callDepthLimit (없으면 만들 때의 값) } */");
+        file.Line("    /** io: { write(text), readLine() → string|null, host: { '전체 이름': 함수 }, callDepthLimit, memoryLimit (바이트, 없으면 만들 때의 값) } */");
         var rt = program.Runtime;
-        string limits = string.Join(", " , new[] { rt.MaxStringLength , rt.MaxCollectionCount , rt.MaxBigIntegerBits , rt.MaxJsonDepth }.Select(n => n.ToString(CultureInfo.InvariantCulture)));
+        string limits = string.Join(", " , new long[] { rt.MaxStringLength , rt.MaxCollectionCount , rt.MaxBigIntegerBits , rt.MaxJsonDepth , Math.Max(0 , rt.MemoryLimit) }.Select(n => n.ToString(CultureInfo.InvariantCulture)));
         file.Line($"    run(io) {{ return $.run(io, $files, $program, {rt.CallDepthLimit.ToString(CultureInfo.InvariantCulture)}, [{limits}]); }},");
         file.Line("    show: $.show,");
         file.Line("};");
@@ -668,7 +674,7 @@ sealed class JavaScriptGenerator
             {
                 name = fresh("$T");
                 typeDescriptors[key] = name;
-                prelude.Add($"const {name} = $.T.nullable({descriptor(inner)});");
+                typePrelude.Add($"const {name} = $.T.nullable({descriptor(inner)});");
             }
             return name;
         }
@@ -678,12 +684,25 @@ sealed class JavaScriptGenerator
             return "$.T.date";
         if (t == typeof(TimeSpan))
             return "$.T.span";
-        return "$.T." + kind(t) switch {
+        string k = kind(t) switch {
             K.I8 => "i8", K.U8 => "u8", K.I16 => "i16", K.U16 => "u16", K.I32 => "i32", K.U32 => "u32",
             K.I64 => "i64", K.U64 => "u64", K.F32 => "f32", K.F64 => "f64", K.Char => "char", K.Bool => "bool",
             K.String => "string", K.Object => "obj", K.Big => "big",
             _ => t.IsValueType ? "val" : "ref"
         };
+        // 튜플 같은 값 타입: 메모리 한도가 쓰는 원소 크기를 붙임
+        if (k == "val" && Memory.ElementSize(t) is long bytes && bytes != 8)
+        {
+            string key = "sized:" + t.FullName;
+            if (!typeDescriptors.TryGetValue(key , out var name))
+            {
+                name = fresh("$T");
+                typeDescriptors[key] = name;
+                typePrelude.Add($"const {name} = $.T.sized($.T.val, {bytes});");
+            }
+            return name;
+        }
+        return "$.T." + k;
     }
 
     // ================= 식 =================
@@ -751,6 +770,8 @@ sealed class JavaScriptGenerator
                     : $"({expr(fl.Target , body)}).f[{fl.Field.Index}]";
             case BCopy cp:
                 return $"$.copy({expr(cp.Operand , body)})";
+            case BTrack tr:
+                return $"$.track({expr(tr.Operand , body)}, {tr.Shape}, {tr.Unit})";
             case BSlice sl:
                 return $"$.slice({expr(sl.Operand , body)}, {classOf(sl.Target)})";
             case BAs a:

@@ -1,4 +1,4 @@
-using System.Diagnostics;
+﻿using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Runtime.ExceptionServices;
 using Jyuno.Semantics;
@@ -43,6 +43,8 @@ public sealed class ExecContext
     const int LocalBit = 1, RemoteBit = 2;
     // constexpr 계산의 남은 단계 (음수면 제한 없음)
     internal long Fuel = -1;
+    // 메모리 한도 (실행 한 번과 그 실행의 스레드가 같은 계량기를 씀, 한도가 꺼져 있으면 null)
+    internal MemoryMeter? Meter;
 
     // import로 이미 실행한 파일 (스레드의 문맥은 메인과 같은 집합을 씀, 프로그램의 ImportLock 안에서 고침)
     internal HashSet<UnitInfo> Executed = new();
@@ -81,8 +83,16 @@ public sealed class ExecContext
         Line = 0;
         outSynchronized = false;
         yieldDepth = lockDepth = 0;
+        long memory = Runtime.MemoryLimit;
+        bool wasMetered = Meter is not null;
+        Meter = memory > 0 ? new MemoryMeter(memory) : null;
+        if (wasMetered != Meter is not null)
+            Memory.Metering(Meter is not null);
         updateChecks();
     }
+
+    /// <summary>마지막 실행이 지금까지 만든 값의 어림 크기 (바이트, 한도가 꺼져 있으면 0)</summary>
+    internal long MemoryUsed => Meter?.Used ?? 0;
 
     void updateChecks()
     {
@@ -220,6 +230,7 @@ public sealed class ExecContext
         c.CallDepthLimit = CallDepthLimit;
         c.MaxThreads = MaxThreads;
         c.Executed = Executed;
+        c.Meter = Meter;
         c.outSynchronized = true;
         c.updateChecks();
         return c;

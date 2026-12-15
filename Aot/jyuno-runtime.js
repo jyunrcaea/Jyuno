@@ -9,7 +9,7 @@ const $ = (() => {
 
     // ---------- 실행 상태 (Native JS에는 스레드가 없으므로 하나) ----------
     const c = { line: 0, unit: 0, depth: 0, limit: 1000, checks: 0, files: [], io: null, executed: null, rng: null,
-        maxString: 1 << 26, maxCount: 1 << 26, maxBits: 1 << 18, maxJsonDepth: 64 };
+        maxString: 1 << 26, maxCount: 1 << 26, maxBits: 1 << 18, maxJsonDepth: 64, maxMemory: 0, memory: 0 };
     const ttls = [];
 
     // ---------- 오류 ----------
@@ -648,6 +648,8 @@ const $ = (() => {
         throw err('At least one object must implement IComparable.');
     };
     const nanSign = () => err('Function does not accept floating point Not-a-Number values.');
+    // 원소 하나의 크기 (메모리 한도, .NET의 Memory.ElementSize와 같음)
+    const intBytes = { int: 4, uint: 4, short: 2, ushort: 2, sbyte: 1, byte: 1, long: 8, ulong: 8 };
     function objectCmp(a, b) {
         if (a instanceof JBox && b instanceof JBox && a.t === b.t) return a.t.cmp(a.v, b.v);
         if (typeof a === 'string' && typeof b === 'string') return a < b ? -1 : a > b ? 1 : 0;
@@ -656,7 +658,7 @@ const $ = (() => {
     }
     function intType(name, def, wrap, opts) {
         return Object.assign({
-            name, def, eq: (a, b) => a === b, cmp: numCmp, show,
+            name, def, bytes: intBytes[name], eq: (a, b) => a === b, cmp: numCmp, show,
             add: (a, b) => wrap(a + b), abs: (a) => a < 0 ? wrap(-a) : a, sign: (a) => a < 0 ? -1 : a > 0 ? 1 : 0,
             max: (a, b) => a >= b ? a : b, min: (a, b) => a <= b ? a : b,
             from: (i) => wrap(Number(i)), num: true,
@@ -675,19 +677,19 @@ const $ = (() => {
         }),
         u64: intType('ulong', 0, (x) => x, { add: u64.add, abs: (a) => a, sign: (a) => isZero(a) ? 0 : 1, from: (i) => cv.u64(i) }),
         f64: {
-            name: 'double', def: 0, eq: realEq, cmp: realCmp, show: showDouble, num: true,
+            name: 'double', def: 0, bytes: 8, eq: realEq, cmp: realCmp, show: showDouble, num: true,
             add: (a, b) => a + b, abs: Math.abs, max: (a, b) => (a !== a || b !== b) ? NaN : Math.max(a, b), min: (a, b) => (a !== a || b !== b) ? NaN : Math.min(a, b),
             sign(a) { if (a !== a) throw nanSign(); return a < 0 ? -1 : a > 0 ? 1 : 0; },
             from: (i) => Number(i),
         },
         f32: {
-            name: 'float', def: 0, eq: realEq, cmp: realCmp, show: showFloat, num: true, float: true,
+            name: 'float', def: 0, bytes: 4, eq: realEq, cmp: realCmp, show: showFloat, num: true, float: true,
             add: (a, b) => Math.fround(a + b), abs: Math.abs, max: (a, b) => (a !== a || b !== b) ? NaN : Math.max(a, b), min: (a, b) => (a !== a || b !== b) ? NaN : Math.min(a, b),
             sign(a) { if (a !== a) throw nanSign(); return a < 0 ? -1 : a > 0 ? 1 : 0; },
             from: (i) => Math.fround(Number(i)),
         },
-        bool: { name: 'bool', def: false, eq: (a, b) => a === b, cmp: (a, b) => a === b ? 0 : a ? 1 : -1, show },
-        char: { name: 'char', def: '\0', eq: (a, b) => a === b, cmp: (a, b) => a < b ? -1 : a > b ? 1 : 0, show },
+        bool: { name: 'bool', def: false, bytes: 1, eq: (a, b) => a === b, cmp: (a, b) => a === b ? 0 : a ? 1 : -1, show },
+        char: { name: 'char', def: '\0', bytes: 2, eq: (a, b) => a === b, cmp: (a, b) => a < b ? -1 : a > b ? 1 : 0, show },
         string: { name: 'string', def: null, eq: (a, b) => a === b, cmp: (a, b) => a === null ? (b === null ? 0 : -1) : b === null ? 1 : a < b ? -1 : a > b ? 1 : 0, show },
         ref: { name: 'object', def: null, eq: (a, b) => a === b, cmp: notComparable, show },
         user: { name: 'object', def: null, eq: (a, b) => a === b || (a instanceof JObj && a.equals(b)), cmp: notComparable, show },
@@ -699,14 +701,17 @@ const $ = (() => {
             cmp: (a, b) => a instanceof JVal && a.compare ? a.compare(b) : notComparable(a, b),
         },
         big: {
-            name: 'bigint', def: 0n, eq: (a, b) => a === b, cmp: numCmp, show: (v) => v.toString(), num: true,
+            name: 'bigint', def: 0n, bytes: 16, eq: (a, b) => a === b, cmp: numCmp, show: (v) => v.toString(), num: true,
             add: (a, b) => a + b, abs: (a) => a < 0n ? -a : a, sign: (a) => a < 0n ? -1 : a > 0n ? 1 : 0,
             max: (a, b) => a >= b ? a : b, min: (a, b) => a <= b ? a : b, from: (i) => BigInt(i),
         },
     };
+    // 원소 크기를 바꾼 타입 정보 (튜플 같은 값 타입)
+    T.sized = (base, bytes) => Object.assign(Object.create(base), { bytes });
+    function nullableBytes(s) { const a = Math.min(s, 8); return Math.floor((s + a + a - 1) / a) * a; }
     // T?: null은 값보다 작음
     T.nullable = (inner) => ({
-        name: inner.name + '?', inner, def: null, float: inner.float, show: (v) => v === null ? 'null' : inner.show(v),
+        name: inner.name + '?', inner, def: null, bytes: nullableBytes(inner.bytes ?? 8), float: inner.float, show: (v) => v === null ? 'null' : inner.show(v),
         eq: (a, b) => a === null || b === null ? a === b : inner.eq(a, b),
         cmp: (a, b) => a === null ? (b === null ? 0 : -1) : b === null ? 1 : inner.cmp(a, b),
     });
@@ -1137,6 +1142,44 @@ const $ = (() => {
     function limitLength(n) { if (n > c.maxString) throw limitFail(`문자열이 너무 깁니다. (최대 ${c.maxString}자)`); }
     function limitCount(n) { if (n > c.maxCount) throw limitFail(`원소가 너무 많습니다. (최대 ${c.maxCount}개)`); }
     const checkedString = (s) => { limitLength(s.length); return s; };
+
+    // ---------- 메모리 한도 (Execution.Memory와 같은 계산과 메시지) ----------
+    const align8 = (n) => Math.ceil(n / 8) * 8;
+    const arrayBytes = (n, u) => align8(24 + n * u);
+    const bytesOf = (t) => (t && t.bytes) || 8;
+    function sizeOf(shape, n, u) {
+        switch (shape) {
+            case 0: return align8(22 + 2 * n);
+            case 1: return arrayBytes(n, u);
+            case 2: case 5: return 32 + arrayBytes(n, u);
+            case 3: return 80 + arrayBytes(n, 4) + arrayBytes(n, u);
+            case 4: return 64 + arrayBytes(n, 4) + arrayBytes(n, u);
+            case 6: return 48 + arrayBytes(n, u);
+            case 8: return 48 + arrayBytes(n, 2);
+            default: return u;
+        }
+    }
+    function countOf(x, shape) {
+        if (shape === 7) return 0;
+        if (typeof x === 'string' || Array.isArray(x) || ArrayBuffer.isView(x)) return x.length;
+        if (x instanceof JBuilder) return x.s.length;
+        if (x instanceof JDict || x instanceof JSet) return x.s.count;
+        if (x instanceof JQueue) return x.count;
+        if (x instanceof JStack) return x.a.length;
+        if (x instanceof JPQueue) return x.h.length;
+        return 0;
+    }
+    function charge(bytes) {
+        if (c.maxMemory > 0 && (c.memory += bytes) > c.maxMemory)
+            throw limitFail(`메모리 한도를 넘었습니다. (한도 ${c.maxMemory}바이트)`);
+    }
+    /** 만든 값의 크기를 셈 (그대로 돌려줌) */
+    function track(x, shape, unit) {
+        if (c.maxMemory > 0 && x !== null && x !== undefined) charge(sizeOf(shape, countOf(x, shape), unit));
+        return x;
+    }
+    const dictEntry = (tk, tv) => 4 + align8(8 + bytesOf(tk) + bytesOf(tv));
+    const setEntry = (t) => 4 + align8(8 + bytesOf(t));
     /** 오래 걸리는 라이브러리 함수 안의 확인 (취소와 ttl) */
     const poll = () => { if (c.checks) slowTick(); };
 
@@ -1305,14 +1348,15 @@ const $ = (() => {
     }
     const includes = (t, items, x) => { for (const y of items) if (t.eq(y, x)) return true; return false; };
 
+    const setAdd = (t, s, x) => { if (!s.add(x)) return false; if (c.maxMemory > 0) charge(setEntry(t)); return true; };
     const Collections = {
         DictionaryLibrary: {
             New_0: (tk, tv) => new JDict(tk, tv),
             FromLists_2: (tk, tv, ks, vs) => { const d = new JDict(tk, tv); for (let i = 0; i < ks.length; i++) d.set(ks[i], vs[i]); return d; },
             Get_2: (tk, tv, d, k) => coll(d).get(k),
-            Set_3: (tk, tv, d, k, v) => { coll(d).set(k, v); },
-            Add_3: (tk, tv, d, k, v) => { if (coll(d).s.index(nk(k)) >= 0) throw err(`키 '${tk.show(k)}'이(가) 이미 있습니다.`); d.s.add(k, v); },
-            TryAdd_3: (tk, tv, d, k, v) => { if (coll(d).s.index(nk(k)) >= 0) return false; d.s.add(k, v); return true; },
+            Set_3: (tk, tv, d, k, v) => { const n = coll(d).s.count; d.set(k, v); if (c.maxMemory > 0 && d.s.count > n) charge(dictEntry(tk, tv)); },
+            Add_3: (tk, tv, d, k, v) => { if (coll(d).s.index(nk(k)) >= 0) throw err(`키 '${tk.show(k)}'이(가) 이미 있습니다.`); d.s.add(k, v); if (c.maxMemory > 0) charge(dictEntry(tk, tv)); },
+            TryAdd_3: (tk, tv, d, k, v) => { if (coll(d).s.index(nk(k)) >= 0) return false; d.s.add(k, v); if (c.maxMemory > 0) charge(dictEntry(tk, tv)); return true; },
             Remove_2: (tk, tv, d, k) => coll(d).s.remove(nk(k)),
             ContainsKey_2: (tk, tv, d, k) => coll(d).s.index(nk(k)) >= 0,
             ContainsValue_2: (tk, tv, d, v) => includes(tv, coll(d).s.values(), v),
@@ -1330,14 +1374,14 @@ const $ = (() => {
         },
         HashSetLibrary: {
             New_0: (t) => new JSet(t),
-            Add_2: (t, s, x) => coll(s).add(x),
+            Add_2: (t, s, x) => setAdd(t, coll(s), x),
             Remove_2: (t, s, x) => coll(s).s.remove(x),
             Contains_2: (t, s, x) => coll(s).has(x),
             Count_1: (t, s) => coll(s).s.count,
             Clear_1: (t, s) => { coll(s).s.clear(); },
             Copy_1: (t, s) => coll(s).copy(),
             ToList_1: (t, s) => newList(t, coll(s).s.keys()),
-            UnionWith_2: (t, s, o) => { coll(s); for (const x of coll(o).s.keys()) s.add(x); },
+            UnionWith_2: (t, s, o) => { coll(s); for (const x of coll(o).s.keys()) setAdd(t, s, x); },
             IntersectWith_2: (t, s, o) => { coll(o); for (const x of coll(s).s.keys()) if (!o.has(x)) s.s.remove(x); },
             ExceptWith_2: (t, s, o) => { coll(s); for (const x of coll(o).s.keys()) s.s.remove(x); },
             IsSubsetOf_2: (t, s, o) => { coll(o); return coll(s).s.keys().every((x) => o.has(x)); },
@@ -1347,7 +1391,7 @@ const $ = (() => {
         },
         QueueLibrary: {
             New_0: (t) => new JQueue(t),
-            Enqueue_2: (t, q, x) => { limitCount(coll(q).count + 1); q.a.push(x); },
+            Enqueue_2: (t, q, x) => { limitCount(coll(q).count + 1); if (c.maxMemory > 0) charge(bytesOf(t)); q.a.push(x); },
             Dequeue_1: (t, q) => coll(q).dequeue(),
             Peek_1: (t, q) => { if (coll(q).count === 0) throw err('큐가 비어 있습니다.'); return q.a[q.h]; },
             Count_1: (t, q) => coll(q).count,
@@ -1358,7 +1402,7 @@ const $ = (() => {
         },
         StackLibrary: {
             New_0: (t) => new JStack(t),
-            Push_2: (t, s, x) => { limitCount(coll(s).a.length + 1); s.a.push(x); },
+            Push_2: (t, s, x) => { limitCount(coll(s).a.length + 1); if (c.maxMemory > 0) charge(bytesOf(t)); s.a.push(x); },
             Pop_1: (t, s) => { if (coll(s).a.length === 0) throw err('스택이 비어 있습니다.'); return s.a.pop(); },
             Peek_1: (t, s) => { if (coll(s).a.length === 0) throw err('스택이 비어 있습니다.'); return s.a[s.a.length - 1]; },
             Count_1: (t, s) => coll(s).a.length,
@@ -1369,7 +1413,7 @@ const $ = (() => {
         },
         PriorityQueueLibrary: {
             New_0: (t, tp) => new JPQueue(t, tp),
-            Enqueue_3: (t, tp, q, x, p) => { coll(q).push(x, p); },
+            Enqueue_3: (t, tp, q, x, p) => { coll(q).push(x, p); if (c.maxMemory > 0) charge(align8(8 + bytesOf(t) + bytesOf(tp))); },
             Dequeue_1: (t, tp, q) => coll(q).pop(),
             Peek_1: (t, tp, q) => coll(q).top().x,
             PeekPriority_1: (t, tp, q) => coll(q).top().p,
@@ -1789,11 +1833,13 @@ const $ = (() => {
     const jnn = (j) => { if (j === null || j === undefined) throw nullRef(); return j; };
     const jobj = (j) => { if (jnn(j).k !== 5) throw err('Json 값이 객체가 아닙니다.'); return j; };
     const jitems = (j) => { if (jnn(j).k !== 4 && j.k !== 5) throw err('Json 값이 배열이나 객체가 아닙니다.'); return j.v; };
+    // 메모리 한도: 읽은 값의 크기는 글자 하나에 8바이트로 어림 (.NET과 같음)
+    const jsonCharge = (s) => { if (c.maxMemory > 0 && typeof s === 'string') charge(8 * s.length + 32); return s; };
     const JsonLibrary = {
-        Parse_1: (s) => jsonParse(s),
+        Parse_1: (s) => jsonParse(jsonCharge(s)),
         Stringify_1: (t, v) => jsonWrite(v, 0, t),
         Stringify_2: (t, v, indent) => jsonWrite(v, indent, t),
-        Deserialize_2: (t, shape, x) => jsonRead(x instanceof JJson ? x : jsonParse(x), shape, []),
+        Deserialize_2: (t, shape, x) => jsonRead(x instanceof JJson ? x : jsonParse(jsonCharge(x)), shape, []),
     };
     const JsonValueLibrary = {
         Kind_1: (j) => jsonKinds[jnn(j).k],
@@ -2029,7 +2075,7 @@ const $ = (() => {
         constructor() { super(); this.s = ''; }
         show() { return this.s; }
     }
-    const sbAdd = (sb, s) => { limitLength(nn(sb).s.length + s.length); sb.s += s; };
+    const sbAdd = (sb, s) => { limitLength(nn(sb).s.length + s.length); if (c.maxMemory > 0) charge(2 * s.length); sb.s += s; };
     const StringBuilderLibrary = {
         New_0: () => new JBuilder(),
         Append_2: (t, sb, v) => sbAdd(sb, t.show(v)),
@@ -2039,6 +2085,7 @@ const $ = (() => {
             const s = t.show(v);
             if (i < 0 || i > nn(sb).s.length) throw index();
             limitLength(sb.s.length + s.length);
+            if (c.maxMemory > 0) charge(2 * s.length);
             sb.s = sb.s.slice(0, i) + s + sb.s.slice(i);
         },
         Remove_3: (sb, start, n) => {
@@ -2917,9 +2964,9 @@ const $ = (() => {
         },
         ListLibrary: {
             New_0: (t) => newList(t, []),
-            Add_2: (t, l, x) => { limitCount(list(l).length + 1); l.push(x); },
-            AddRange_2: (t, l, xs) => { list(l); const copy = list(xs).slice(); limitCount(l.length + copy.length); for (const x of copy) l.push(x); },
-            Insert_3: (t, l, i, x) => { limitCount(list(l).length + 1); if (i < 0 || i > l.length) throw index(); l.splice(i, 0, x); },
+            Add_2: (t, l, x) => { limitCount(list(l).length + 1); if (c.maxMemory > 0) charge(bytesOf(t)); l.push(x); },
+            AddRange_2: (t, l, xs) => { list(l); const copy = list(xs).slice(); limitCount(l.length + copy.length); if (c.maxMemory > 0) charge(copy.length * bytesOf(t)); for (const x of copy) l.push(x); },
+            Insert_3: (t, l, i, x) => { limitCount(list(l).length + 1); if (i < 0 || i > l.length) throw index(); if (c.maxMemory > 0) charge(bytesOf(t)); l.splice(i, 0, x); },
             RemoveAt_2: (t, l, i) => { if (i < 0 || i >= list(l).length) throw index(); l.splice(i, 1); },
             Remove_2: (t, l, x) => { const i = indexOf(t, list(l), x); if (i < 0) return false; l.splice(i, 1); return true; },
             Clear_1: (t, l) => { list(l).length = 0; },
@@ -3111,8 +3158,8 @@ const $ = (() => {
 
     // ---------- 실행 ----------
     /**
-     * 프로그램을 실행. io: { write(text), readLine() → string|null, host: { '이름': 함수 }, callDepthLimit }.
-     * 결과: { status: 'ok', value, text } 또는 { status: 'error'|'throw'|'limit', message, line, file, value }
+     * 프로그램을 실행. io: { write(text), readLine() → string|null, host: { '이름': 함수 }, callDepthLimit, memoryLimit }.
+     * 결과: { status: 'ok', value, text, memory } 또는 { status: 'error'|'throw'|'limit', message, line, file, value, memory } (memory: 만든 값의 어림 크기, 바이트)
      */
     function run(io, files, program, limit, limits) {
         c.io = io;
@@ -3122,25 +3169,29 @@ const $ = (() => {
         c.depth = 0;
         // 0도 상한 (함수를 부를수 없음): || 는 0을 버리므로 ??
         c.limit = io.callDepthLimit ?? limit ?? 1000;
-        if (limits) [c.maxString, c.maxCount, c.maxBits, c.maxJsonDepth] = limits;
+        if (limits) [c.maxString, c.maxCount, c.maxBits, c.maxJsonDepth, c.maxMemory] = limits;
+        // 0이나 음수는 끔. io.memoryLimit으로 바꿀수 있음
+        if (io.memoryLimit !== undefined && io.memoryLimit !== null) c.maxMemory = io.memoryLimit;
+        c.maxMemory = c.maxMemory > 0 ? c.maxMemory : 0;
+        c.memory = 0;
         c.executed = new Set([0]);
         ttls.length = 0;
         c.checks = 0;
         try {
             const value = program()();
-            return { status: 'ok', value: plain(value), type: value instanceof JBox ? value.t.name : null, text: show(value) };
+            return { status: 'ok', value: plain(value), type: value instanceof JBox ? value.t.name : null, text: show(value), memory: c.memory };
         }
         catch (e) {
             const f = failure(e);
             const file = c.files[f.junit] ?? null;
             const status = f.kind === 'thrown' ? 'throw' : f.kind === 'limit' ? 'limit' : f.kind === 'host' ? 'host' : 'error';
-            return { status, message: f.message, line: f.jline, file, value: plain(f.value), error: f.native || f };
+            return { status, message: f.message, line: f.jline, file, value: plain(f.value), error: f.native || f, memory: c.memory };
         }
     }
 
     return {
         c, L, T, show, showFloat, concat, concatStrings, objectEquals, i32, u32, i64, u64, cv, unwrap, unbox, unboxn, cast, toIndex,
         at, set, ch, floats, enter, slowTick, pushTtl, popTtl, isTtlOf, thrown, catchValue, box, boxn, plain, err, div0,
-        importUnit, host, run, nullRef, JClass, nn, copy, slice, as, fset, JVal, bi, S,
+        importUnit, host, run, nullRef, JClass, nn, copy, slice, as, fset, JVal, bi, S, track,
     };
 })();

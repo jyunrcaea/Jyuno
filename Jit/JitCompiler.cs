@@ -574,6 +574,11 @@ sealed class JitCompiler : Backend
                 return E.Call((fl.NullConditional ? fieldGetOrDefault : fieldGet).MakeGenericMethod(fl.Clr) , expr(fl.Target , body) , E.Constant(fl.Field.Index));
             case BCopy cp:
                 return E.Call(copyOf , expr(cp.Operand , body));
+            case BTrack tr:
+            {
+                var x = expr(tr.Operand , body);
+                return E.Call(trackOf.MakeGenericMethod(x.Type) , x , E.Constant(tr.Shape) , E.Constant(tr.Unit));
+            }
             case BSlice sl:
                 return E.Call(sliceOf , expr(sl.Operand , body) , classOf(sl.Target));
             case BAs a:
@@ -583,6 +588,7 @@ sealed class JitCompiler : Backend
         }
     }
 
+    static readonly MethodInfo trackOf = typeof(Memory).GetMethod(nameof(Memory.Track))!;
     static readonly MethodInfo concatStrings = typeof(Values).GetMethod(nameof(Values.ConcatStrings))!;
     static readonly MethodInfo concatObjects = typeof(Values).GetMethod(nameof(Values.Concat))!;
     static readonly MethodInfo objectEquals = typeof(Values).GetMethod(nameof(Values.ObjectEquals))!;
