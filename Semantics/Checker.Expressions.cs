@@ -33,7 +33,7 @@ sealed partial class Checker
                     error(c , n.Pos , $"'{(n.Global ? "::" : "")}{n.Name}'이(가) 정의되지 않았습니다.");
                     return bad(e);
                 }
-                return useSymbol(sym , e , c , n.Name);
+                return useSymbol(sym , e , c , n.Name , expected);
             }
             case ThisExpr:
                 return thisRead(c , e.Pos) ?? bad(e);
@@ -48,7 +48,7 @@ sealed partial class Checker
             {
                 var sym = tryResolveSymbol(m , c);
                 if (sym is not null)
-                    return useSymbol(sym , e , c , m.Name);
+                    return useSymbol(sym , e , c , m.Name , expected);
                 if (resolveFailed)
                     return bad(e);
                 var target = bindExpr(m.Target , c);
@@ -244,7 +244,7 @@ sealed partial class Checker
     }
 
     /// <summary>이름을 값 자리에 씀: 변수는 값, 함수는 인자 없는 호출 (함수가 담긴 변수도 호출)</summary>
-    BExpr useSymbol(Symbol sym , Expr e , Ctx c , string name)
+    BExpr useSymbol(Symbol sym , Expr e , Ctx c , string name , JType? expected = null)
     {
         switch (sym)
         {
@@ -289,8 +289,12 @@ sealed partial class Checker
                 var read = readProperty(self , prop , Array.Empty<Expr>() , c , e.Pos);
                 return read.Type.Find() is FuncType ? invokeDelegate(read , new List<Expr>() , c , e.Pos) : read;
             }
+            case TypeSymbol { IsTemplate: true } gt:
+                return bindGenericNew(gt , (e as NameExpr)?.TypeArgs , Array.Empty<Expr>() , c , e.Pos , expected);
             case TypeSymbol t:
                 return bindNew(t , Array.Empty<Expr>() , c , e.Pos);
+            case FunctionSymbol { TypeParams: not null } gf:
+                return callGeneric(gf , new List<Expr>() , (e as NameExpr)?.TypeArgs , c , e.Pos);
             case FunctionSymbol f:
                 return callScript(f , new List<Expr>() , c , e.Pos , null);
             case LibraryFunctionSymbol lf:

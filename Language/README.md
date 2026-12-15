@@ -51,6 +51,7 @@ Console.WriteLine total
 | `JsonValue`, `StringBuilder`, `Random` | 라이브러리 타입 | [9장](#json) |
 | `Error` | catch의 오류 값 | `e.Message`, `e.Value`, `e.Line` |
 | 클래스, 구조체, 인터페이스 | 스크립트가 선언한 타입 | [11장](#11-클래스-구조체-인터페이스) |
+| `Box<int>`, `Pair<int, string>` | 스크립트가 선언한 제네릭 타입의 닫힌 타입 | [12장](#12-제네릭) |
 
 - 정수 `10`, `0xFF`, `0b1010`, `1_000_000`. 실수 `1.5`, `1e3`.
 - 접미사로 타입을 정합니다: `10u`(uint), `10L`(long), `10UL`(ulong), `10n`(bigint), `1.5f`(float), `1.5d`(double), `1.5m`(decimal).
@@ -212,6 +213,7 @@ Hello                                    // 인자 없는 호출은 이름만
 - 예전 문법 `auto Add, x, y { ... }`는 컴파일 오류이고, 오류 메시지가 새 문법을 알려 줍니다.
 - 함수는 파일 최상위나 네임스페이스에 선언하고, 선언 위치와 관계없이 부를 수 있습니다 (호이스팅).
 - `auto` 함수는 인자 타입마다 따로 검사합니다 (C#의 제네릭 메서드처럼). 본문이 그 타입으로 성립하지 않으면 그 호출이 컴파일 오류입니다. 재귀 함수는 타입을 적는 것이 좋습니다.
+- 타입 매개변수를 적은 제네릭 함수 `T Max<INumber T> { T a, T b => ... }`는 [12장](#12-제네릭)을 보세요.
 - 타입을 모두 적은 함수는 부르지 않아도 검사합니다.
 - 인자 하나는 연산자를 포함한 식입니다: `F x - 1`은 `F(x - 1)`, 인자가 둘이면 `F x (y - 1)`. 음수 인자는 `F (-1)`처럼 괄호로 씁니다. 다른 호출의 결과를 인자로 넘기려면 `F (G 1) 2`처럼 괄호로 감쌉니다.
 - 호출 결과에 연산하려면 `(F x) + 1`처럼 괄호로 감쌉니다.
@@ -828,6 +830,64 @@ g[2, 1] += 5                                       // 인덱스가 둘
 - 메서드는 `:obj.M`으로 함수 값이 됩니다 ([함수 값과 람다](#함수-값과-람다)).
 - 호스트(.NET)에는 `Jyuno.Execution.ScriptObject`로 넘어갑니다 (`TypeName`, `FieldNames`, `o["Sound"]`). AOT(Native C#)도 같은 모양이고, C#의 클래스나 구조체로 바꾸지는 않습니다.
 
-## 12. 아직 없는 것
+## 12. 제네릭
+
+```
+using Jyuno
+
+T Max<INumber T> { T a, T b => a > b ? a : b }
+Console.WriteLine (Max 1 2)            // T = long (정수 상수의 기본 타입)
+Console.WriteLine (Max 1 2.5)          // T = double: 넓어지는 쪽 (C#처럼)
+Console.WriteLine (Max<int> 3 9)       // 타입 인자를 적음
+
+List<U> Map<T, U> { List<T> l, Func<T, U> f =>
+    List<U> r = List.New
+    for v in l { r.Add (f v) }
+    return r
+}
+List<int> nums = [1, 2, 3]
+Console.WriteLine (Map nums { n => "#" + n })   // [#1, #2, #3]
+
+class Box<T> { T v =>
+    V = v
+    T Get { return V }
+}
+b = Box 3                    // Box<long>: 생성자의 인자로 추론
+Box<string> s = Box "hi"     // 받는 자리의 타입으로
+c = Box<double> 1            // 적은 타입 인자로
+struct Pair<A, B> { A a, B b =>
+    First = a
+    Second = b
+}
+```
+
+- 제네릭 함수는 `반환타입 이름<타입 매개변수> { 매개변수 => 본문 }`, 제네릭 타입은 `class 이름<T> { ... }`(구조체도 같음)입니다. 이름과 `<` 사이에 빈칸을 두지 않습니다.
+- 타입 인자는 부를 때 인자에서 추론합니다. 숫자 타입이 섞이면 C#처럼 다른 쪽이 넓어지는 타입으로 정합니다 (`int`와 `long`이면 `long`, 형변환 옵션이 엄격이면 오류). 정할 수 없으면 컴파일 오류이고, `Max<int> a b`, `Box<string> "x"`처럼 이름 바로 뒤에 적습니다. `a < b`처럼 빈칸이 있으면 비교입니다.
+- 함수 값도 됩니다: `:Max<double>`, 또는 받는 자리의 함수 타입으로 정하는 `Apply :Max 3 4`.
+- 제네릭 함수의 매개변수에는 타입을 모두 적습니다. 반환 타입은 `auto`로 둘 수 있습니다.
+- 닫힌 타입 `Box<int>`와 `Box<long>`은 다른 타입입니다. 타입 표기에는 타입 인자를 적어야 하고 (`Box<int> b`, `List<Box<int>>`, `Node<T>? Next`), 그냥 `Box`는 오류입니다.
+- 타입 인자마다 본문을 따로 검사합니다 (`auto` 함수처럼, C++의 템플릿과 비슷함). 그래서 `T Twice<T> { T x => x + x }`는 숫자면 더하기, `string`이면 잇기입니다. 제네릭 함수와 타입은 쓰기 전에는 검사하지 않습니다.
+- 실행: Interpret와 JIT는 타입 인자마다 검사한 코드를 실행하고, AOT(Native C#)는 타입 인자마다 C# 메서드와 클래스를 하나씩 만듭니다. Native JS는 타입을 지워서 타입 인자만 다르고 코드가 같은 인스턴스는 함수 하나를 같이 씁니다.
+
+**제약**
+
+```
+T Sum<INumber T> { T[] xs => ... }            // 숫자
+int Count<IEnumerable T> { T xs => ... }      // .NET 인터페이스 (string, 배열, List, ...)
+string ShowAll<IShow T> { List<T> xs => ... } // 스크립트의 인터페이스
+T Id<struct T> { T x => x }                   // 값 타입 (숫자, char, bool, 구조체, DateTime 등)
+string Name<class T> { T x => ... }           // 참조 타입 (string, 클래스, 인터페이스, List, 배열 등)
+K Pick<IComparable INumber K, class V> { ... } // 한 매개변수에 제약 여럿, 매개변수마다 따로
+```
+
+- `where`는 없습니다. 제약은 선언의 꺾쇠 안에서 타입 매개변수 이름 앞에 적습니다. 키워드는 `struct`와 `class`를 씁니다.
+- 타입 인자가 제약을 만족하지 않으면 컴파일 오류입니다 (`Max "a" "b"`: `'Max'의 타입 매개변수 'T'에 'string'을(를) 쓸수 없습니다. (제약 'INumber'을(를) 만족하지 않음)`).
+- .NET 7+의 generic math 인터페이스 `INumberBase`, `INumber`, `ISignedNumber`, `IUnsignedNumber`, `IBinaryNumber`, `IBinaryInteger`, `IFloatingPoint`, `IFloatingPointIeee754`, `IMinMaxValue`를 씁니다 (`INumber`나 `INumber<T>`). .NET 7+의 기본 숫자 타입이 구현하는 것과 같습니다: `char`는 부호 없는 정수, `bool`은 숫자가 아님, `bigint`는 `INumber`, `IBinaryInteger`, `ISignedNumber`, `decimal`은 `IFloatingPoint`, `ISignedNumber`. netstandard2.1 빌드에는 이 인터페이스가 없어서 Jyuno가 대신 가지고 있습니다 (`Jyuno.Library.GenericMath`). 어느 빌드에서든 결과가 같습니다.
+- 그 밖의 .NET 인터페이스(`IEnumerable`, `IEnumerable<T>`, `ICollection`, `IList`, `IReadOnlyList<T>`, `IComparable`, `IComparable<T>`, `IEquatable<T>`, `IFormattable`, `IConvertible`, `IDisposable`, 호스트가 등록한 인터페이스)는 .NET 타입이 그 인터페이스를 구현하는지로 봅니다. 스크립트의 클래스와 구조체는 스크립트의 인터페이스만 구현합니다.
+- 제약은 타입 인자를 고르는 조건입니다. 본문은 타입 인자마다 검사하므로 제약이 없어도 그 타입으로 성립하는 코드는 됩니다.
+
+**아직 안 되는 것**: 제네릭 인터페이스, 제네릭 메서드(타입의 메서드에 `<T>`), 제네릭 타입을 부모로 상속 (`base = Box<int> 1`), 제네릭 타입 안의 연산자 오버로드, 네임스페이스를 붙인 이름에 타입 인자 적기 (`Geo.Max<int> 1 2`, `:Geo.Max<int>`는 `<`를 비교로 읽음: `using Geo` 뒤에 `Max<int>`로 씀. 타입 표기의 `Geo.Box<int>`는 됨).
+
+## 13. 아직 없는 것
 
 파일 라이브러리, 정규식, 1.x 변환기(`jyuno migrate`)는 다음 단계에서 정합니다.

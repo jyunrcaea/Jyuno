@@ -104,6 +104,12 @@ public sealed class FunctionSymbol : Symbol
     public bool IsSetter;
     /// <summary>타입 본문에 선언한 연산자 오버로드: 그 타입의 private 멤버를 쓸수 있음</summary>
     public TypeSymbol? AccessType;
+    /// <summary>제네릭 함수의 타입 매개변수 <c>T Max&lt;T&gt;</c> (없으면 null)</summary>
+    public IReadOnlyList<TypeParamDecl>? TypeParams;
+    /// <summary>제네릭 타입의 메서드: 타입 매개변수의 값 (닫힌 타입 <c>Box&lt;int&gt;</c>의 T = int)</summary>
+    public Dictionary<string , JType>? TypeEnv;
+    /// <summary>타입 이름을 찾을 때 쓰는 타입 매개변수의 값 (자기 것, 없으면 속한 타입의 것)</summary>
+    public Dictionary<string , JType>? Env => TypeEnv ?? Owner?.TypeEnv ?? AccessType?.TypeEnv;
 
     /// <summary>오류 메시지에 쓰는 이름 (<c>'Date.Day'의 get</c>, <c>'BitSet'의 인덱서</c>, <c>'Cat.Play'</c>)</summary>
     public string Title => Property is ScriptPropertySymbol p
@@ -166,6 +172,19 @@ public sealed class TypeSymbol : Symbol
     /// <summary>실행 엔진이 쓰는 타입 정보 (Interpret, JIT)</summary>
     public Execution.ScriptClass? Runtime;
     public int Index;
+    /// <summary>제네릭 타입 <c>class Box&lt;T&gt;</c>의 타입 매개변수 (틀은 실행 엔진에 넘기지 않고, 타입 인자마다 닫힌 타입을 만듦)</summary>
+    public IReadOnlyList<TypeParamDecl>? TypeParams;
+    /// <summary>닫힌 타입 <c>Box&lt;int&gt;</c>이면 그 틀</summary>
+    public TypeSymbol? Template;
+    /// <summary>닫힌 타입의 타입 인자</summary>
+    public JType[]? TypeArgs;
+    /// <summary>닫힌 타입의 타입 매개변수 이름 → 타입 인자</summary>
+    public Dictionary<string , JType>? TypeEnv;
+    /// <summary>틀: 타입 인자마다 만든 닫힌 타입</summary>
+    public Dictionary<string , TypeSymbol>? Closed;
+    /// <summary>인터페이스 구현 확인을 마침</summary>
+    public bool Finished;
+    public bool IsTemplate => TypeParams is not null;
     public string FullName => Namespace.Parent is null ? Name : Namespace.FullName + "." + Name;
     public bool IsStruct => Kind == TypeDeclKind.Struct;
     public bool IsClass => Kind == TypeDeclKind.Class;
@@ -215,11 +234,15 @@ public sealed class FunctionInstance
     public bool Checking;
     public bool Checked;
     public int Index;
+    /// <summary>제네릭 함수의 타입 인자 (그 밖에는 null)</summary>
+    public JType[]? TypeArgs;
+    /// <summary>본문을 검사할 때 쓰는 타입 매개변수의 값 (속한 타입의 것 포함)</summary>
+    public Dictionary<string , JType>? TypeEnv;
     public FuncType FuncType => new(ParamTypes , ReturnType);
     // 실행 엔진이 쓰는 값
     public object? InterpretCode;
     public object? JitBox;
-    public override string ToString() => $"{Symbol.FullName}({string.Join(", " , ParamTypes.Select(p => p.Find().Show()))})";
+    public override string ToString() => $"{Symbol.FullName}{(TypeArgs is null ? "" : "<" + string.Join(", " , TypeArgs.Select(a => a.Find().Show())) + ">")}({string.Join(", " , ParamTypes.Select(p => p.Find().Show()))})";
 }
 
 /// <summary>.NET으로 만든 함수의 오버로드 하나 (라이브러리 또는 호스트)</summary>

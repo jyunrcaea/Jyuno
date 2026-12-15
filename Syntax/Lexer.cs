@@ -1,4 +1,4 @@
-using System.Globalization;
+﻿using System.Globalization;
 using System.Text;
 
 namespace Jyuno.Syntax;
@@ -126,8 +126,20 @@ public sealed class Lexer
         tokens.Add(new Token(TokenKind.End , "" , new SourcePos(line , col) , true));
     }
 
+    // 이 줄에서 이름에 붙여 연 타입 인자 목록 'Max<' 의 수: 붙여서 닫은 '>'로 줄이 끝나면 ('f = :Max<int>') 다음 줄에 잇지 않음
+    int typeArgs;
+    bool closedTypeArgs;
+
     void add(TokenKind kind , string text , SourcePos at , bool space , string suffix = "")
     {
+        closedTypeArgs = false;
+        if (kind == TokenKind.Less && !space && tokens.Count > 0 && tokens[^1].Kind == TokenKind.Identifier)
+            typeArgs++;
+        else if (kind is TokenKind.Greater or TokenKind.GreaterGreater && !space && typeArgs > 0)
+        {
+            typeArgs = Math.Max(0 , typeArgs - (kind == TokenKind.Greater ? 1 : 2));
+            closedTypeArgs = true;
+        }
         tokens.Add(new Token(kind , text , at , space) { Suffix = suffix });
         switch (kind)
         {
@@ -151,7 +163,10 @@ public sealed class Lexer
         if (tokens.Count == 0)
             return;
         var last = tokens[^1];
-        if (last.Kind == TokenKind.NewLine || continues(last.Kind))
+        bool closed = closedTypeArgs;
+        typeArgs = 0;
+        closedTypeArgs = false;
+        if (last.Kind == TokenKind.NewLine || continues(last.Kind) && !closed)
             return;
         tokens.Add(new Token(TokenKind.NewLine , "\n" , new SourcePos(line - 1 , 0) , true));
     }

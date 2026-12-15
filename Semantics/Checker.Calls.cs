@@ -20,6 +20,12 @@ sealed partial class Checker
                 bindExpr(a , c);
             return bad(call);
         }
+        var typeArgs = (call.Callee as NameExpr)?.TypeArgs;
+        if (typeArgs is not null && sym is not (FunctionSymbol { TypeParams: not null } or TypeSymbol { IsTemplate: true }))
+        {
+            error(c , call.Callee.Pos , $"'{((NameExpr)call.Callee).Name}'은(는) 제네릭 함수나 타입이 아니라서 타입 인자를 쓸수 없습니다.");
+            return bindAll(call.Args , c , call.Pos , ((NameExpr)call.Callee).Name);
+        }
         switch (sym)
         {
             case FunctionSymbol { Owner: not null } method:
@@ -33,6 +39,8 @@ sealed partial class Checker
                 }
                 return callMethod(self , method , call.Args , c , call.Pos);
             }
+            case TypeSymbol { IsTemplate: true } gt:
+                return bindGenericNew(gt , typeArgs , call.Args , c , call.Pos , expected);
             case TypeSymbol t:
                 return bindNew(t , call.Args , c , call.Pos);
             case FieldSymbol fs:
@@ -59,6 +67,8 @@ sealed partial class Checker
                 }
                 return invokeDelegate(read , call.Args , c , call.Pos);
             }
+            case FunctionSymbol { TypeParams: not null } gf:
+                return callGeneric(gf , call.Args , typeArgs , c , call.Pos);
             case FunctionSymbol f:
                 return callScript(f , call.Args , c , call.Pos , expected);
             case LibraryFunctionSymbol lf:
@@ -227,6 +237,8 @@ sealed partial class Checker
     // ---------- 스크립트 함수 ----------
     BExpr callScript(FunctionSymbol f , IReadOnlyList<Expr> args , Ctx c , SourcePos pos , JType? expected)
     {
+        if (f.TypeParams is not null)
+            return callGeneric(f , args , null , c , pos);
         ensureSignature(f);
         if (c.Constexpr && !f.Constexpr)
             error(c , pos , $"constexpr 함수에서는 constexpr이 아닌 함수 '{f.Name}'을(를) 부를수 없습니다.");
@@ -615,6 +627,8 @@ sealed partial class Checker
                 var self = thisRead(c , fr.Pos);
                 return self is null ? bad(fr) : readProperty(self , prop , Array.Empty<Expr>() , c , fr.Pos);
             }
+            case FunctionSymbol { TypeParams: not null } gf:
+                return genericFuncValue(gf , (fr.Target as NameExpr)?.TypeArgs , eft , c , fr.Pos);
             case FunctionSymbol f:
             {
                 ensureSignature(f);

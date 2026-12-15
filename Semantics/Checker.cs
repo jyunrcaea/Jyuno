@@ -1,4 +1,4 @@
-using System.Numerics;
+﻿using System.Numerics;
 using Jyuno.Syntax;
 
 namespace Jyuno.Semantics;
@@ -130,7 +130,12 @@ sealed partial class Checker
                     var owner = (topLevel ? unit.Root : ns.Members).TryGetValue(td.Name , out var ts) && ts is TypeSymbol { Decl: var dd } t && dd == td ? t : null;
                     foreach (var inner in td.Body.Statements)
                         if (inner is FuncDecl { Operator: not null } op)
-                            declareOperator(unit , op , ns , owner);
+                        {
+                            if (td.TypeParams.Count > 0)
+                                error(unit , op.Pos , "제네릭 타입 안에는 아직 연산자 오버로드를 선언할수 없습니다. 타입 밖에 선언하세요.");
+                            else
+                                declareOperator(unit , op , ns , owner);
+                        }
                     break;
                 }
                 case NamespaceDecl n:
@@ -263,6 +268,15 @@ sealed partial class Checker
             return;
         }
         var sym = new FunctionSymbol { Name = f.Name , Decl = f , Namespace = ns , Unit = unit , Constexpr = f.Constexpr };
+        if (f.TypeParams.Count > 0)
+        {
+            declareGenericFunction(sym , f , unit , ns);
+            members[f.Name] = sym;
+            if (topLevel)
+                unit.Exports[f.Name] = sym;
+            program.Functions.Add(sym);
+            return;
+        }
         // 타입 이름이 아직 없으면 (import로 받을 타입) 처음 쓸 때 정함
         bool known = f.Params.All(p => p.Type is null || tryResolveType(p.Type , unit , ns) is not null)
             && (f.ReturnType is null || tryResolveType(f.ReturnType , unit , ns) is not null);
@@ -387,6 +401,22 @@ sealed partial class Checker
     void resolveSignature(FunctionSymbol f)
     {
         f.SignaturePending = false;
+        if (f.TypeParams is not null)
+            return;
+        var saved = typeEnv;
+        typeEnv = f.Env;
+        try
+        {
+            resolveSignatureCore(f);
+        }
+        finally
+        {
+            typeEnv = saved;
+        }
+    }
+
+    void resolveSignatureCore(FunctionSymbol f)
+    {
         f.DeclaredParams = f.Decl.Params.Select(p => p.Type is null ? null : resolveType(p.Type , f.Unit , f.Namespace)).ToArray();
         f.DeclaredReturn = f.Decl.ReturnType is null ? null : resolveType(f.Decl.ReturnType , f.Unit , f.Namespace);
     }
@@ -492,7 +522,7 @@ sealed partial class Checker
 
     bool knownTypeNames(TypeSyntax t , UnitInfo unit , NamespaceSymbol ns)
     {
-        if (PrimType.FromName(t.Name) is null && t.Name is not ("List" or "Func" or "Action" or "Error") && findType(t.Name.Split('.') , unit , ns) is null
+        if (PrimType.FromName(t.Name) is null && t.Name is not ("List" or "Func" or "Action" or "Error") && typeEnv?.ContainsKey(t.Name) != true && findType(t.Name.Split('.') , unit , ns) is null
             && !program.Runtime.Registry.Names.ContainsKey(t.Name))
             return false;
         return t.Args.All(a => knownTypeNames(a , unit , ns));
@@ -508,6 +538,8 @@ sealed partial class Checker
                 error(unit , t.Pos , $"{t.Name}에는 타입 인자를 쓸수 없습니다.");
             result = p;
         }
+        else if (t.Args.Count == 0 && typeEnv is not null && typeEnv.TryGetValue(t.Name , out var param))
+            result = param;
         else
         {
             switch (t.Name)
@@ -525,8 +557,19 @@ sealed partial class Checker
                     result = ErrorType.Instance;
                     break;
                 default:
-                    if (t.Args.Count == 0 && findType(t.Name.Split('.') , unit , ns) is TypeSymbol user)
+                    if (findType(t.Name.Split('.') , unit , ns) is TypeSymbol user && (t.Args.Count == 0 || user.IsTemplate))
                     {
+                        if (user.IsTemplate)
+                        {
+                            if (t.Args.Count == 0)
+                            {
+                                error(unit , t.Pos , $"'{user.Name}'은(는) 제네릭 타입이라서 타입 인자가 필요합니다. (예: {user.Name}<{string.Join(", " , user.TypeParams!.Select(_ => "int"))}>)");
+                                result = PrimType.Object;
+                            }
+                            else
+                                result = close(user , t.Args.Select(a => resolveType(a , unit , ns)).ToArray() , unit , t.Pos);
+                            break;
+                        }
                         result = user.Type;
                         break;
                     }
@@ -564,12 +607,17 @@ sealed partial class Checker
 
     // ================= 함수 인스턴스 =================
 
+    /// <summary>제네릭 함수의 타입 인자를 정하지 못함 (오류는 이미 넣음)</summary>
+    sealed class GenericGiveUp : Exception { }
+
     const int MaxInstanceNesting = 32;
 
     /// <summary>인자 타입에 맞는 함수 인스턴스 (없으면 만들고 검사)</summary>
     FunctionInstance getInstance(FunctionSymbol f , IReadOnlyList<JType> argTypes , Ctx caller , SourcePos pos)
     {
         ensureSignature(f);
+        if (f.TypeParams is not null)
+            return genericInstanceFor(f , argTypes , caller , pos) ?? throw new GenericGiveUp();
         if (!f.Generic)
         {
             if (f.Instances.Count == 0)
@@ -608,7 +656,15 @@ sealed partial class Checker
         for (int i = 0 ; i < type.Params.Count ; i++)
             if (f.DeclaredParams[i] is JType declared && !Unifier.SameType(declared , type.Params[i]))
                 return null;
-        var inst = getInstance(f , type.Params , c , f.Decl.Pos);
+        FunctionInstance inst;
+        try
+        {
+            inst = getInstance(f , type.Params , c , f.Decl.Pos);
+        }
+        catch (GenericGiveUp)
+        {
+            return null;
+        }
         if (!Unifier.Unify(inst.ReturnType , type.Return) && !Unifier.SameType(inst.ReturnType , type.Return))
             return null;
         return inst;
@@ -626,6 +682,20 @@ sealed partial class Checker
     }
 
     void checkInstance(FunctionInstance inst)
+    {
+        var saved = typeEnv;
+        typeEnv = inst.TypeEnv ?? inst.Symbol.Env;
+        try
+        {
+            checkInstanceCore(inst);
+        }
+        finally
+        {
+            typeEnv = saved;
+        }
+    }
+
+    void checkInstanceCore(FunctionInstance inst)
     {
         var f = inst.Symbol;
         inst.Checking = true;
@@ -659,12 +729,14 @@ sealed partial class Checker
         var block = new BBlock { Line = f.Decl.Pos.Line };
         string what = f.IsCtor ? $"'{f.Name}'의 생성자" : f.Property is not null ? f.Title : f.Owner is not null ? $"메서드 '{f.FullName}'" : $"함수 '{f.Name}'";
         // 본문이 식 하나면 그 값을 반환 ('{ x => x * 2 }', 'get { => day }'). void 함수와 생성자는 그냥 문장
-        if (!f.IsCtor && !(f.DeclaredReturn is JType dr && Unifier.IsVoid(dr)) && expressionBody(f.Decl.Body) is ExprStmt es)
+        // 제네릭 함수의 반환 타입은 타입 인자마다 정함 (적었으면 auto가 아님)
+        var declaredReturn = f.DeclaredReturn ?? (inst.TypeArgs is not null && f.Decl.ReturnType is not null ? inst.ReturnType : null);
+        if (!f.IsCtor && !(declaredReturn is JType dr && Unifier.IsVoid(dr)) && expressionBody(f.Decl.Body) is ExprStmt es)
             bindExpressionBody(es , block , c , what);
         else
         {
             bindStatements(f.Decl.Body.Statements , block , c , topLevel: false);
-            finishReturns(c , f.Decl.Body , f.DeclaredReturn is null , f.Decl.Pos , what);
+            finishReturns(c , f.Decl.Body , declaredReturn is null , f.Decl.Pos , what);
         }
         inst.Block = block;
         if (f.Constexpr)
