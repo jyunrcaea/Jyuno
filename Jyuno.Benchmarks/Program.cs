@@ -1,4 +1,4 @@
-using System.Diagnostics;
+﻿using System.Diagnostics;
 using System.Reflection;
 using System.Text.Json;
 using Jyuno;
@@ -21,15 +21,39 @@ var conversion = ConversionMode.Widening;
 string[] modes = { "interpret" , "jit" };
 for (int i = 0 ; i < args.Length ; i++)
 {
+    // 값을 받는 옵션 뒤에 값이 없으면 사용법을 알리고 끝냄
+    string value(string option)
+    {
+        if (i + 1 >= args.Length)
+            fail($"{option} 뒤에 값이 필요합니다.");
+        return args[++i];
+    }
     switch (args[i])
     {
-        case "--iterations": iterations = int.Parse(args[++i]); break;
-        case "--filter": filter = args[++i]; break;
+        case "--iterations":
+            if (!int.TryParse(value("--iterations") , out iterations) || iterations < 1)
+                fail("--iterations는 1 이상의 정수여야 합니다.");
+            break;
+        case "--filter": filter = value("--filter"); break;
         case "--json": json = true; break;
-        case "--file": files = args[++i]; break;
-        case "--memory": memory = long.Parse(args[++i]) * 1024 * 1024; break;
-        case "--mode": modes = args[++i].Split(','); break;
-        case "--conversion": conversion = Enum.Parse<ConversionMode>(args[++i] , ignoreCase: true); break;
+        case "--file": files = value("--file"); break;
+        case "--memory":
+            if (!long.TryParse(value("--memory") , out memory) || memory < 0)
+                fail("--memory는 0 이상의 정수(MB)여야 합니다.");
+            memory *= 1024 * 1024;
+            break;
+        case "--mode":
+            modes = value("--mode").Split(',');
+            if (modes.FirstOrDefault(m => m is not ("interpret" or "jit" or "aot")) is string bad)
+                fail($"알수 없는 실행 방식 '{bad}'입니다. (interpret, jit, aot)");
+            break;
+        case "--conversion":
+            if (!Enum.TryParse(value("--conversion") , ignoreCase: true , out conversion))
+                fail("--conversion은 strict, widening, lenient 중 하나입니다.");
+            break;
+        default:
+            fail($"알수 없는 옵션 '{args[i]}'입니다.");
+            break;
     }
 }
 
@@ -104,6 +128,13 @@ foreach (var mode in modes)
         }
         Console.WriteLine($"{mode,-9} {bench.Name,-26} 첫 실행 {total[0],8:F1} ms | 안정 상태 중앙값 {Steady(total),7:F2} ms | 실행만 {Steady(run),7:F2} ms | 결과 {result}");
     }
+}
+
+static void fail(string message)
+{
+    Console.Error.WriteLine(message);
+    Console.Error.WriteLine("사용법: Jyuno.Benchmarks [--iterations N] [--mode interpret,jit,aot] [--filter 이름,...] [--json] [--file a.uno,b.uno] [--memory MB] [--conversion strict|widening|lenient]");
+    Environment.Exit(2);
 }
 
 static double Steady(double[] times)
