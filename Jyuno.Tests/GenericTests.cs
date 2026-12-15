@@ -1,4 +1,4 @@
-namespace Jyuno.Tests;
+﻿namespace Jyuno.Tests;
 
 /// <summary>사용자 제네릭: 제네릭 함수와 타입, 제약, 타입 인자 추론과 적기 (네 실행 방식 모두)</summary>
 public class GenericTests
@@ -281,6 +281,35 @@ public class GenericTests
             using Jyuno
             T Id<struct class T> { T x => x }
             """ , "struct와 class를 함께 쓸수 없습니다");
+    }
+
+    [Fact]
+    public void NullableStructsAreNotClasses()
+    {
+        // 스크립트 구조체의 T?도 값 타입의 null 가능 타입 (C#의 class 제약처럼 안 됨)
+        J.CompileErrorContains("""
+            using Jyuno
+            struct Pt { int x => X = x }
+            string Name<class T> { T x => "ok" }
+            Pt? p = null
+            y = Name<Pt?> p
+            """ , "제약 'class'");
+        J.CompileErrorContains("""
+            using Jyuno
+            struct Pt { int x => X = x }
+            T Id<struct T> { T x => x }
+            Pt? p = null
+            y = Id<Pt?> p
+            """ , "제약 'struct'");
+    }
+
+    [Fact]
+    public void VoidCannotBeAConstraintArgument()
+    {
+        J.CompileErrorContains("""
+            using Jyuno
+            void F<IEnumerable<void> T> { T x => Console.WriteLine "x" }
+            """ , "제약 'IEnumerable<void>'의 타입 인자로 void를 쓸수 없습니다");
     }
 
     [Fact]

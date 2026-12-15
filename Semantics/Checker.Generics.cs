@@ -68,10 +68,14 @@ sealed partial class Checker
             if (PrimType.FromName(tp.Name) is not null || tp.Name is "List" or "Func" or "Action" or "Error")
                 error(unit , tp.Pos , $"'{tp.Name}'은(는) 타입 매개변수의 이름으로 쓸수 없습니다.");
             foreach (var c in tp.Constraints)
-                if (!knownConstraint(c , unit , ns , tps))
+                if (mentionsVoid(c))
+                    error(unit , c.Pos , $"제약 '{c}'의 타입 인자로 void를 쓸수 없습니다.");
+                else if (!knownConstraint(c , unit , ns , tps))
                     error(unit , c.Pos , $"제약 '{c}'을(를) 알수 없습니다. (스크립트의 인터페이스, {string.Join(", " , GenericMath.Names.Take(3))} 같은 generic math 인터페이스, IEnumerable 같은 .NET 인터페이스, struct, class를 쓸수 있습니다)");
         }
     }
+
+    static bool mentionsVoid(TypeSyntax t) => t.Name == "void" || t.Args.Any(mentionsVoid);
 
     bool knownConstraint(TypeSyntax c , UnitInfo unit , NamespaceSymbol ns , IReadOnlyList<TypeParamDecl> tps)
     {
@@ -118,9 +122,9 @@ sealed partial class Checker
             if (!validTypeArg(arg , unit , pos))
                 return false;
             string? failed = null;
-            if (tp.Struct && !(Unifier.IsValueType(arg) || arg is UserType { Symbol.IsStruct: true }))
+            if (tp.Struct && !isValueType(arg))
                 failed = "struct";
-            else if (tp.Class && (Unifier.IsValueType(arg) || arg is UserType { Symbol.IsStruct: true } || arg is NullableType n && Unifier.IsValueType(n.Inner)))
+            else if (tp.Class && isValueType(arg is NullableType n ? n.Inner : arg))
                 failed = "class";
             else
                 foreach (var c in tp.Constraints)
@@ -138,6 +142,9 @@ sealed partial class Checker
         return true;
     }
 
+    /// <summary>값 타입 (숫자, char, bool, .NET 구조체, 스크립트의 구조체). T?는 아님</summary>
+    static bool isValueType(JType t) => Unifier.IsValueType(t) || t.Find() is UserType { Symbol.IsStruct: true };
+
     bool meets(JType arg , TypeSyntax c , UnitInfo unit , NamespaceSymbol ns , Dictionary<string , JType> env)
     {
         if (GenericMath.IsName(c.Name))
@@ -150,7 +157,7 @@ sealed partial class Checker
         if (clr.IsGenericTypeDefinition)
         {
             var targs = withEnv(env , () => c.Args.Select(a => resolveType(a , unit , ns)).ToArray());
-            if (targs.Any(hasVar))
+            if (targs.Any(a => hasVar(a) || Unifier.IsVoid(a)))
                 return false;
             clr = clr.MakeGenericType(targs.Select(a => a.Clr).ToArray());
         }

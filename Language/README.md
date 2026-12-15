@@ -886,7 +886,7 @@ K Pick<IComparable INumber K, class V> { ... } // 한 매개변수에 제약 여
 - 그 밖의 .NET 인터페이스(`IEnumerable`, `IEnumerable<T>`, `ICollection`, `IList`, `IReadOnlyList<T>`, `IComparable`, `IComparable<T>`, `IEquatable<T>`, `IFormattable`, `IConvertible`, `IDisposable`, 호스트가 등록한 인터페이스)는 .NET 타입이 그 인터페이스를 구현하는지로 봅니다. 스크립트의 클래스와 구조체는 스크립트의 인터페이스만 구현합니다.
 - 제약은 타입 인자를 고르는 조건입니다. 본문은 타입 인자마다 검사하므로 제약이 없어도 그 타입으로 성립하는 코드는 됩니다.
 
-**아직 안 되는 것**: 제네릭 인터페이스, 제네릭 메서드(타입의 메서드에 `<T>`), 제네릭 타입을 부모로 상속 (`base = Box<int> 1`), 제네릭 타입 안의 연산자 오버로드.
+**아직 안 되는 것**: 제네릭 인터페이스, 제네릭 메서드(타입의 메서드에 `<T>`), 제네릭 타입을 부모로 상속 (`base = Box<int> 1`), 제네릭 타입 안의 연산자 오버로드, 네임스페이스를 붙인 이름에 타입 인자 적기 (`Geo.Max<int> 1 2`, `:Geo.Max<int>`는 `<`를 비교로 읽음: `using Geo` 뒤에 `Max<int>`로 씀. 타입 표기의 `Geo.Box<int>`는 됨).
 
 ## 13. 아직 없는 것
 
