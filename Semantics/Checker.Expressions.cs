@@ -1,4 +1,4 @@
-using System.Globalization;
+﻿using System.Globalization;
 using System.Numerics;
 using Jyuno.Syntax;
 
@@ -463,6 +463,13 @@ sealed partial class Checker
                 }
                 else if (implicitConversion(s , Unifier.Default(tv)))
                     return new BConvert { Operand = value , Type = Unifier.Resolve(tv) , Pos = pos };
+                else
+                {
+                    // 아직 정해지지 않은 숫자 자리 (정해지면 기본 타입): 정해진 타입으로 같은 안내 ('(long)x처럼 형변환하세요')
+                    var settled = Unifier.Resolve(tv);
+                    error(c , pos , $"{what}: '{s.Show()}'을(를) '{settled.Show()}'(으)로 바꿀수 없습니다." + (Unifier.Explicit(s , settled) ? $" ({settled.Show()})x 처럼 형변환하세요." + conversionHint() : ""));
+                    return value;
+                }
             }
             error(c , pos , $"{what}의 타입 '{s.Show()}'이(가) '{t.Show()}'와(과) 맞지 않습니다.");
             return value;
