@@ -209,6 +209,8 @@ Console.WriteLine(script.MemoryUsed);     // 마지막 실행이 만든 값의 �
 - 크기는 64비트 .NET의 배치로 어림합니다: 문자열 `22 + 2×길이`, 배열 `24 + 원소 수×원소 크기`(`int` 4, `long`·`double`·참조 8, `bigint`·`decimal` 16 …), 리스트는 32바이트를 더함, 객체는 머리와 필드 배열과 값 필드의 상자. 모두 8바이트 단위로 올림.
 - 합계는 만든 크기의 누적입니다. 쓰레기 수집으로 돌려받은 메모리는 빼지 않습니다 (실행 한 번의 할당량 제한).
 - 실행할 때마다 0부터 다시 셉니다 (REPL은 조각마다). 스크립트의 스레드는 메인과 같은 한도를 함께 씁니다.
+- 어림 한도라서 넘는 순간을 셉니다: `List.Add`, `StringBuilder.Append`, `Json.Parse`처럼 늘리는 함수는 늘리기 전에 세지만, 값 하나를 통째로 만드는 함수(`Array.New 10_000_000`, `"ab".Repeat n`, 리스트 식)는 만든 직후에 세어서 그 값의 메모리는 이미 잡힌 뒤 멈춥니다. 값 하나의 크기는 `MaxCollectionCount`, `MaxStringLength`가 먼저 막습니다.
+- 호스트가 `GetFunction`으로 받은 함수를 `Run` 밖에서 직접 부르면 세지 않습니다 (실행 문맥 밖이라 마지막 `Run`의 합계도 그대로). 한도를 걸려면 스크립트 안에서 부르세요.
 - 세지 않는 것: 소스의 문자열 상수, 호스트 함수가 돌려준 값, 람다와 클로저, 숫자 값.
 - Interpret, JIT, AOT(Native C#), Native JS가 같은 계산을 씁니다. 한도는 컴파일(AOT, Native JS는 생성)할 때 켜져 있어야 세는 코드가 들어갑니다. AOT 코드는 실행하는 런타임의 `MemoryLimit`를, Native JS는 만들 때의 값을 쓰고 `run({ memoryLimit })`으로 바꿀수 있으며 결과의 `memory`가 쓴 양입니다.
 

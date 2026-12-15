@@ -1,4 +1,4 @@
-namespace Jyuno.Tests;
+﻿namespace Jyuno.Tests;
 
 /// <summary>형변환 옵션 (Runtime.Conversion): 엄격, 기본(넓어지는 것만), 관대. 네 실행 방식 모두</summary>
 public class ConversionModeTests
@@ -172,6 +172,22 @@ public class ConversionModeTests
         rt.Conversion = ConversionMode.Strict;
         Assert.Equal(3 , script.Run());
         Assert.Throws<JyunoCompileException>(() => rt.Compile("long a = 3\nint b = a\nreturn b"));
+    }
+
+    [Fact]
+    public void StrictHintsForUndecidedNumbers()
+    {
+        // 아직 타입이 정해지지 않은 숫자 변수에 다른 숫자 타입: 정해질 타입(long)으로 형변환 안내
+        J.CompileErrorContains(J.Strict , "x = 1\nx = 'a'\nreturn x" , "(long)x 처럼 형변환하세요.");
+        J.Lines("using Jyuno\nx = 1\nx = 'a'\nConsole.WriteLine x" , "97");
+    }
+
+    [Fact]
+    public void StrictCompoundAssignment()
+    {
+        // 복합 대입도 같은 규칙: 엄격이면 타입이 다른 숫자는 형변환
+        J.CompileErrorContains(J.Strict , "long l = 1\nint i = 2\nl += i\nreturn l" , "형변환");
+        J.LinesWith(J.Strict , "using Jyuno\nlong l = 1\nint i = 2\nl += (long)i\nbyte b = 250\nb += 10\nConsole.WriteLine l\nConsole.WriteLine b" , "3" , "4");
     }
 
     [Fact]

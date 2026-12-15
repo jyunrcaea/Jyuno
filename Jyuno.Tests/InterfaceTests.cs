@@ -1,4 +1,4 @@
-namespace Jyuno.Tests;
+﻿namespace Jyuno.Tests;
 
 /// <summary>구조체의 인터페이스 구현, 인터페이스의 프로퍼티, 메서드를 함수 값으로 (네 실행 방식 모두)</summary>
 public class InterfaceTests
@@ -226,5 +226,12 @@ public class InterfaceTests
             Console.WriteLine (f 21)
             Console.WriteLine (Array.Map [1, 2] :a.Twice)
             """ , "42" , "[2, 4]");
+    }
+
+    [Fact]
+    public void UndefinedReceiverOfMethodValueIsReportedOnce()
+    {
+        var e = J.CompileError("using Jyuno\nf = :nope.Move\n");
+        Assert.Single(e.Errors , d => d.Message.Contains("'nope'"));
     }
 }
