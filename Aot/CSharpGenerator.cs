@@ -525,7 +525,7 @@ sealed class CSharpGenerator
             + $"new string[] {{ {string.Join(", " , t.Fields.Select(f => literal(f.Name , typeof(string))))} }}, "
             + $"new global::System.Func<object>[] {{ {string.Join(", " , defaults)} }}, "
             + $"new {classType}[] {{ {string.Join(", " , itfs)} }});");
-        if (t.IsClass)
+        if (!t.IsInterface)
         {
             var table = new List<string>();
             for (int slot = 0 ; slot < t.Slots.Count ; slot++)

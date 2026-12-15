@@ -148,6 +148,12 @@ sealed partial class Checker
                     t.Methods[m.Name] = m;
                     t.Slots.Add(m);
                 }
+            foreach (var parent in t.Interfaces)
+                foreach (var (name, p) in parent.Properties)
+                    if (!t.Properties.TryGetValue(name , out var same))
+                        t.Properties[name] = p;
+                    else if (same != p)
+                        error(unit , d.Pos , $"부모 인터페이스들에 이름이 같은 프로퍼티 '{name}'이(가) 있습니다.");
             foreach (var sig in d.Signatures)
                 declareSignature(t , sig);
             return;
@@ -213,11 +219,6 @@ sealed partial class Checker
         {
             if (s is not ImplementsStmt im)
                 continue;
-            if (t.IsStruct)
-            {
-                error(unit , im.Pos , "구조체는 인터페이스를 구현할수 없습니다.");
-                continue;
-            }
             foreach (var name in im.Names)
                 addInterface(t , name , im.Pos);
         }
@@ -461,7 +462,7 @@ sealed partial class Checker
             m.Slot = inherited.Slot;
             t.Slots[m.Slot] = m;
         }
-        else if (t.IsClass && !m.Generic && !isPrivate)
+        else if (!t.IsInterface && !m.Generic && !isPrivate)
         {
             m.Slot = t.Slots.Count;
             t.Slots.Add(m);
@@ -587,6 +588,16 @@ sealed partial class Checker
     void declareSignature(TypeSymbol t , MethodSig sig)
     {
         var unit = t.Unit;
+        if (sig.Property)
+        {
+            declareInterfaceProperty(t , sig);
+            return;
+        }
+        if (t.Properties.ContainsKey(sig.Name))
+        {
+            error(unit , sig.Pos , $"'{sig.Name}'은(는) 이미 프로퍼티 이름입니다.");
+            return;
+        }
         if (t.Methods.ContainsKey(sig.Name))
         {
             error(unit , sig.Pos , t.Slots.Any(m => m.Name == sig.Name && m.Owner == t)
@@ -615,13 +626,61 @@ sealed partial class Checker
         t.OwnMethods.Add(m);
     }
 
+    /// <summary>인터페이스의 프로퍼티 <c>int Count, get, set</c>: get과 set을 본문 없는 메서드 <c>Count.get</c>, <c>Count.set</c>으로</summary>
+    void declareInterfaceProperty(TypeSymbol t , MethodSig sig)
+    {
+        var unit = t.Unit;
+        if (t.Properties.ContainsKey(sig.Name) || t.Methods.ContainsKey(sig.Name))
+        {
+            error(unit , sig.Pos , t.Properties.TryGetValue(sig.Name , out var same) && same.Owner != t
+                ? $"'{sig.Name}'은(는) 부모 인터페이스에 이미 있는 프로퍼티입니다."
+                : $"'{sig.Name}'이(가) 이미 있습니다.");
+            return;
+        }
+        if (!sig.Getter && !sig.Setter)
+        {
+            error(unit , sig.Pos , $"프로퍼티 '{sig.Name}'에는 get이나 set이 있어야 합니다. ('{sig.ReturnType} {sig.Name}, get, set')");
+            return;
+        }
+        var type = resolveType(sig.ReturnType , unit , t.Namespace);
+        var prop = new ScriptPropertySymbol {
+            Name = sig.Name , Owner = t , Type = type ,
+            Decl = new PropertyDecl { Type = sig.ReturnType , Name = sig.Name , Pos = sig.Pos } ,
+        };
+        FunctionSymbol accessor(bool setter)
+        {
+            var ps = setter ? new[] { new Param { Name = "value" , Type = sig.ReturnType , Pos = sig.Pos } } : Array.Empty<Param>();
+            var decl = new FuncDecl {
+                ReturnType = setter ? new TypeSyntax { Name = "void" , Pos = sig.Pos } : sig.ReturnType , Name = sig.Name + (setter ? ".set" : ".get") ,
+                Params = ps , Pos = sig.Pos , Body = new BlockStmt { Statements = Array.Empty<Stmt>() , Pos = sig.Pos , End = sig.Pos }
+            };
+            var m = new FunctionSymbol {
+                Name = decl.Name , Decl = decl , Namespace = t.Namespace , Unit = unit , Owner = t , Abstract = true ,
+                DeclaredReturn = setter ? PrimType.Void : type , Slot = t.Slots.Count , Property = prop , IsSetter = setter ,
+                DeclaredParams = setter ? new JType?[] { t.Type , type } : new JType?[] { t.Type } ,
+            };
+            m.Instances.Add(new FunctionInstance {
+                Symbol = m , ParamTypes = m.DeclaredParams.Select(p => p!).ToArray() , ReturnType = m.DeclaredReturn , Checked = true , Index = -1
+            });
+            t.Methods[decl.Name] = m;
+            t.Slots.Add(m);
+            t.OwnMethods.Add(m);
+            return m;
+        }
+        if (sig.Getter)
+            prop.Getter = accessor(false);
+        if (sig.Setter)
+            prop.Setter = accessor(true);
+        t.Properties[sig.Name] = prop;
+    }
+
     /// <summary>파일 검사가 끝날 때: 다시 정의한 메서드의 반환 타입과 인터페이스 구현을 확인</summary>
     void finishTypes(UnitInfo unit)
     {
         foreach (var t in program.Types.Where(t => t.Unit == unit).ToList())
         {
             ensureResolved(t);
-            if (!t.IsClass)
+            if (t.IsInterface)
                 continue;
             foreach (var m in t.OwnMethods)
             {
@@ -643,7 +702,10 @@ sealed partial class Checker
                     var im = itf.Slots[k];
                     if (!t.Methods.TryGetValue(im.Name , out var cm))
                     {
-                        error(unit , t.Decl.Pos , $"'{t.FullName}'에 인터페이스 '{itf.FullName}'의 메서드 '{signature(im)}'이(가) 없습니다.");
+                        error(unit , t.Decl.Pos , im.Property is ScriptPropertySymbol ip
+                            ? $"'{t.FullName}'에 인터페이스 '{itf.FullName}'의 프로퍼티 '{ip.Type.Show()} {ip.Name}'의 {(im.IsSetter ? "set" : "get")}이 없습니다."
+                              + (t.FieldMap.ContainsKey(ip.Name) ? $" (필드가 아니라 프로퍼티 '{ip.Type.Show()} {ip.Name}, get {{ ... }}'로 선언하세요)" : "")
+                            : $"'{t.FullName}'에 인터페이스 '{itf.FullName}'의 메서드 '{signature(im)}'이(가) 없습니다.");
                         ok = false;
                         continue;
                     }
@@ -802,7 +864,9 @@ sealed partial class Checker
 
     /// <summary>방금 만든 값 (다른 곳에서 보지 않으므로 복사하지 않아도 됨)</summary>
     static bool isFresh(BExpr e) => e switch {
-        BNew or BCopy or BSlice or BAs or BDefault => true,
+        BNew or BCopy or BSlice or BDefault => true,
+        // 인터페이스나 object에서 꺼낸 구조체는 그 상자와 같은 값이라서 C#처럼 복사본을 씀
+        BAs a => !a.Target.IsStruct,
         BCall { Kind: not CallKind.Library } => true,
         BLiteral { Kind: LiteralKind.Null } => true,
         BConvert cv => isFresh(cv.Operand),
@@ -1099,7 +1163,8 @@ sealed partial class Checker
                     : $"'{s.Symbol.FullName}'을(를) '{tt.FullName}'(으)로 바꿀수 없습니다.");
                 return bad(e);
             case UserType s:
-                if (tt.IsStruct || s.Symbol.IsClass && tt.IsClass && !tt.IsA(s.Symbol))
+                // 인터페이스 → 그 인터페이스를 구현한 구조체는 꺼낸 복사본
+                if (tt.IsStruct && !(s.Symbol.IsInterface && tt.IsA(s.Symbol)) || s.Symbol.IsClass && tt.IsClass && !tt.IsA(s.Symbol))
                 {
                     error(c , e.Pos , $"'{s.Symbol.FullName}'을(를) '{tt.FullName}'(으)로 바꿀수 없습니다.");
                     return bad(e);

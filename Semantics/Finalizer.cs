@@ -513,7 +513,9 @@ sealed class Finalizer
 
     /// <summary>방금 만든 구조체 값 (다른 곳에서 보지 않음)</summary>
     static bool fresh(BExpr e) => e switch {
-        BNew or BCopy or BSlice or BAs or BDefault => true,
+        BNew or BCopy or BSlice or BDefault => true,
+        // 인터페이스나 object에서 꺼낸 구조체는 그 상자와 같은 값이라서 C#처럼 복사본을 씀
+        BAs a => !a.Target.IsStruct,
         BCall { Kind: not CallKind.Library } => true,
         BLiteral { Kind: LiteralKind.Null } => true,
         BConvert cv => fresh(cv.Operand),

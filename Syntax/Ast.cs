@@ -273,6 +273,10 @@ public sealed class MethodSig : Node
     public required TypeSyntax ReturnType { get; init; }
     public required string Name { get; init; }
     public required IReadOnlyList<Param> Params { get; init; }
+    /// <summary>프로퍼티 <c>int Count, get, set</c> (반환 타입이 프로퍼티의 타입)</summary>
+    public bool Property { get; init; }
+    public bool Getter { get; init; }
+    public bool Setter { get; init; }
 }
 
 /// <summary><c>base = Animal "meow"</c>: 부모 타입과 그 생성자의 인자</summary>

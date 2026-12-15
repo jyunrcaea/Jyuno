@@ -811,7 +811,7 @@ public sealed class Parser
         string name = identifier("메서드 이름");
         var ps = new List<Param>();
         if (at(TokenKind.Comma) && (peek(1).IsKeyword("private") || peek(1) is { Kind: TokenKind.Identifier , Text: "get" or "set" }))
-            throw error(pos , "인터페이스에는 프로퍼티를 선언할수 없습니다. 메서드로 선언하세요.");
+            return interfaceProperty(ret , name , pos);
         if (at(TokenKind.Comma))
             throw oldFunctionSyntax(ret , false , name , pos , signature: true);
         // 'void Play { int times }': 매개변수만 중괄호 안에 (본문 없음)
@@ -838,6 +838,31 @@ public sealed class Parser
             next();
         }
         return new MethodSig { ReturnType = ret , Name = name , Params = ps , Pos = pos };
+    }
+
+    // 'int Count, get, set': 인터페이스의 프로퍼티 (접근자에 본문 없음)
+    MethodSig interfaceProperty(TypeSyntax type , string name , SourcePos pos)
+    {
+        if (type.Name == "void")
+            throw error(pos , "프로퍼티의 타입은 void일수 없습니다.");
+        bool getter = false, setter = false;
+        while (accept(TokenKind.Comma))
+        {
+            if (atKeyword("private"))
+                throw error(peek().Pos , "인터페이스의 프로퍼티에는 private을 쓸수 없습니다.");
+            if (peek() is not { Kind: TokenKind.Identifier , Text: "get" or "set" })
+                throw error(peek().Pos , "인터페이스의 프로퍼티에는 'get'과 'set'을 쉼표로 이어서 씁니다. ('int Count, get, set')");
+            var token = next();
+            if (at(TokenKind.LBrace))
+                throw error(peek().Pos , "인터페이스의 프로퍼티에는 본문을 쓸수 없습니다. ('int Count, get, set')");
+            if (token.Text == "get" ? getter : setter)
+                throw error(token.Pos , $"프로퍼티에 {token.Text}이 두번 있습니다.");
+            if (token.Text == "get")
+                getter = true;
+            else
+                setter = true;
+        }
+        return new MethodSig { ReturnType = type , Name = name , Params = Array.Empty<Param>() , Property = true , Getter = getter , Setter = setter , Pos = pos };
     }
 
     // this IPlayable IShow

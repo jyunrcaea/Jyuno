@@ -352,7 +352,7 @@ public class ClassTests
     [InlineData("class A { X = 1 }\nclass B { X = 2 }\nz = (A) == (B)" , "비교할수 없습니다")]
     [InlineData("class A { x =>\n X = x\n base = A 1\n}" , "첫 문장")]
     [InlineData("struct S { X = 1 }\nclass C { base = S }" , "클래스는 클래스만 상속")]
-    [InlineData("interface I { void Go }\nstruct S { this I }" , "구조체는 인터페이스를 구현할수 없습니다")]
+    [InlineData("interface I { void Go }\nstruct S { this I }" , "'S'에 인터페이스 'I'의 메서드 'void Go'이(가) 없습니다.")]
     [InlineData("class A { base = B }\nclass B { base = A }" , "자기 자신으로 돌아옵니다")]
     [InlineData("struct T { T Inner }" , "필드로 자기 자신을 가집니다")]
     [InlineData("struct S { X = 1 ; void M { f = { X += 1 } } }" , "람다에서는 this")]
