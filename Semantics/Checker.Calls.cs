@@ -1,4 +1,4 @@
-using System.Reflection;
+﻿using System.Reflection;
 using Jyuno.Library;
 using Jyuno.Syntax;
 
@@ -574,8 +574,18 @@ sealed partial class Checker
         }
         var eft = expected?.Find() as FuncType;
         // :p.Move — 값의 메서드 (왼쪽이 네임스페이스나 타입이 아니면)
-        if (fr.Target is MemberExpr { NullConditional: false } member && tryResolveSymbol(member.Target , c) is not (NamespaceSymbol or TypeSymbol) && !resolveFailed)
-            return boundMethodValue(member.Target , member.Name , c , eft , fr.Pos);
+        if (fr.Target is MemberExpr { NullConditional: false } member)
+        {
+            var targetSym = tryResolveSymbol(member.Target , c);
+            // 왼쪽 이름이 없으면 오류는 이미 넣었음 (아래에서 다시 찾으면 같은 오류가 두번)
+            if (resolveFailed)
+            {
+                resolveFailed = false;
+                return bad(fr);
+            }
+            if (targetSym is not (NamespaceSymbol or TypeSymbol))
+                return boundMethodValue(member.Target , member.Name , c , eft , fr.Pos);
+        }
         var sym = tryResolveSymbol(fr.Target , c);
         if (resolveFailed)
             return bad(fr);
