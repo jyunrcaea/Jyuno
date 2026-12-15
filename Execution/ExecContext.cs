@@ -1,4 +1,4 @@
-using System.Diagnostics;
+﻿using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Runtime.ExceptionServices;
 using Jyuno.Semantics;
@@ -84,9 +84,10 @@ public sealed class ExecContext
         outSynchronized = false;
         yieldDepth = lockDepth = 0;
         long memory = Runtime.MemoryLimit;
+        bool wasMetered = Meter is not null;
         Meter = memory > 0 ? new MemoryMeter(memory) : null;
-        if (Meter is not null)
-            Memory.Active = true;
+        if (wasMetered != Meter is not null)
+            Memory.Metering(Meter is not null);
         updateChecks();
     }
 

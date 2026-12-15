@@ -1,4 +1,4 @@
-using Jyuno.Execution;
+﻿using Jyuno.Execution;
 
 namespace Jyuno.Tests;
 
@@ -52,6 +52,34 @@ public class MemoryLimitTests
     public void SmallProgramsRun()
     {
         J.Prints("100\nab\n" , "using Jyuno\nList<int> l = List.New\nfor i in Array.Range 100 { l.Add i }\nConsole.WriteLine l.Count\nConsole.WriteLine \"a\" + \"b\"" , limit(100000));
+    }
+
+    [Fact]
+    public void HostCallsOutsideRunAreNotCounted()
+    {
+        // GetFunction으로 받은 함수를 Run 밖에서 부르면 실행 문맥이 없어서 세지 않음 (마지막 Run의 합계도 그대로)
+        var rt = J.NewRuntime();
+        rt.MemoryLimit = 1 << 20;
+        var script = rt.Compile("using Jyuno\nstring Make { int n => \"ab\".Repeat n }\nx = Make 10\nreturn 0");
+        script.Run();
+        long used = script.MemoryUsed;
+        Assert.True(used > 0);
+        var make = script.GetFunction<Func<int , string>>("Make");
+        Assert.Equal(200 , make(100).Length);
+        Assert.Equal(used , script.MemoryUsed);
+    }
+
+    [Fact]
+    public void ActiveOnlyWhileAContextIsMetered()
+    {
+        // 한도를 켠 실행 뒤에 같은 런타임으로 한도 없이 실행하면 라이브러리의 세는 길을 끔
+        var rt = J.NewRuntime();
+        rt.MemoryLimit = 1 << 20;
+        var script = rt.Compile("using Jyuno\nreturn 1");
+        script.Run();
+        rt.MemoryLimit = 0;
+        script.Run();
+        Assert.Equal(0 , script.MemoryUsed);
     }
 
     [Fact]
