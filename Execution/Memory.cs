@@ -1,4 +1,4 @@
-using System.Collections.Concurrent;
+﻿using System.Collections.Concurrent;
 using System.ComponentModel;
 using System.Numerics;
 using System.Reflection;
@@ -19,8 +19,16 @@ public static class Memory
     /// <summary>값의 모양 (크기 계산법). AOT로 만든 코드와 Native JS 런타임이 같은 번호를 씀</summary>
     public const int String = 0, Array = 1, List = 2, Dictionary = 3, HashSet = 4, Queue = 5, PriorityQueue = 6, Fixed = 7, StringBuilder = 8;
 
-    /// <summary>한도를 켠 실행이 한번이라도 있었음 (없으면 라이브러리 함수가 실행 문맥을 찾지도 않음)</summary>
-    internal static volatile bool Active;
+    static int metered;
+
+    /// <summary>
+    /// 한도를 켠 실행 문맥이 있음 (없으면 라이브러리 함수가 실행 문맥을 찾지도 않음).
+    /// 문맥이 다음 실행을 한도 없이 시작하면 빠지므로, 한도를 켠 실행이 한번 있었다고 계속 켜져 있지 않음
+    /// </summary>
+    internal static bool Active => Volatile.Read(ref metered) > 0;
+
+    /// <summary>실행 문맥이 한도를 켬(true)/끔(false)</summary>
+    internal static void Metering(bool on) => Interlocked.Add(ref metered , on ? 1 : -1);
 
     /// <summary>만든 값의 크기를 셈 (그대로 돌려줌). <paramref name="unit"/>: 원소 하나의 크기, <see cref="Fixed"/>면 전체 크기</summary>
     public static T Track<T>(T value , int shape , long unit)

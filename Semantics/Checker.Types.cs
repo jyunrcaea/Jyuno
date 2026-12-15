@@ -1079,10 +1079,10 @@ sealed partial class Checker
         var value = op == BinaryOp.Coalesce ? bindCoalesce(current , right , c , a.Pos) : binaryOp(op , current , right , c , a.Pos);
         var tt = current.Type.Find();
         var vt = value.Type.Find();
-        if (!Unifier.SameType(tt , vt) && tt is not TypeVar && vt is not TypeVar && !Unifier.Implicit(vt , tt))
+        if (!Unifier.SameType(tt , vt) && tt is not TypeVar && vt is not TypeVar && !implicitConversion(vt , tt))
         {
             var rt = right.Type.Find();
-            if ((rt is TypeVar || Unifier.Implicit(rt , tt)) && Unifier.Explicit(vt , tt))
+            if ((rt is TypeVar || implicitConversion(rt , tt)) && Unifier.Explicit(vt , tt))
                 value = new BConvert { Operand = value , Type = tt , Explicit = true , Pos = a.Pos };
         }
         var args = idx.Select(x => pre(dup(x))).ToList();
