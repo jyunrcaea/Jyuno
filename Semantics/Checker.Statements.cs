@@ -764,10 +764,10 @@ sealed partial class Checker
             // 복합 대입: 결과를 대상의 타입으로 (C#처럼 명시적 변환, 단 오른쪽 값은 대상 타입으로 암시적 변환이 되어야 함)
             var tt = target.Type.Find();
             var vt = value.Type.Find();
-            if (!Unifier.SameType(tt , vt) && tt is not TypeVar && vt is not TypeVar && !Unifier.Implicit(vt , tt))
+            if (!Unifier.SameType(tt , vt) && tt is not TypeVar && vt is not TypeVar && !implicitConversion(vt , tt))
             {
                 var rt = right.Type.Find();
-                if ((rt is TypeVar || Unifier.Implicit(rt , tt)) && Unifier.Explicit(vt , tt))
+                if ((rt is TypeVar || implicitConversion(rt , tt)) && Unifier.Explicit(vt , tt))
                     value = new BConvert { Operand = value , Type = tt , Explicit = true , Pos = a.Pos };
             }
         }
@@ -817,10 +817,10 @@ sealed partial class Checker
         var value = op == BinaryOp.Coalesce ? bindCoalesce(current , right , c , a.Pos) : binaryOp(op , current , right , c , a.Pos);
         var tt = current.Type.Find();
         var vt = value.Type.Find();
-        if (!Unifier.SameType(tt , vt) && tt is not TypeVar && vt is not TypeVar && !Unifier.Implicit(vt , tt))
+        if (!Unifier.SameType(tt , vt) && tt is not TypeVar && vt is not TypeVar && !implicitConversion(vt , tt))
         {
             var rt = right.Type.Find();
-            if ((rt is TypeVar || Unifier.Implicit(rt , tt)) && Unifier.Explicit(vt , tt))
+            if ((rt is TypeVar || implicitConversion(rt , tt)) && Unifier.Explicit(vt , tt))
                 value = new BConvert { Operand = value , Type = tt , Explicit = true , Pos = a.Pos };
         }
         var to2 = new BVar { Symbol = ((BVar)to).Symbol , Type = to.Type , Pos = to.Pos };
