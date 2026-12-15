@@ -77,6 +77,22 @@ static class J
     public static void Lines(string code , params string[] lines) =>
         Assert.Equal(string.Concat(lines.Select(l => l + "\n")) , Output(code));
 
+    /// <summary>런타임 설정을 바꾸고 한 줄씩 출력한 것</summary>
+    public static void LinesWith(Action<Runtime> setup , string code , params string[] lines) =>
+        Assert.Equal(string.Concat(lines.Select(l => l + "\n")) , Output(code , setup));
+
+    /// <summary>형변환 옵션: 관대 (C 계열의 넓은 암묵적 형변환)</summary>
+    public static readonly Action<Runtime> Lenient = rt => rt.Conversion = ConversionMode.Lenient;
+    /// <summary>형변환 옵션: 엄격 (타입이 다른 숫자는 형변환을 적음)</summary>
+    public static readonly Action<Runtime> Strict = rt => rt.Conversion = ConversionMode.Strict;
+
+    /// <summary>런타임 설정을 바꾸고 컴파일 오류 메시지에 이 글이 들어있음</summary>
+    public static void CompileErrorContains(Action<Runtime> setup , string code , string text)
+    {
+        var e = CompileError(code , setup);
+        Assert.Contains(text , e.Message);
+    }
+
     public static object? Result(string code , Action<Runtime>? setup = null)
     {
         var a = Run(code , ExecutionMode.Interpret , setup);

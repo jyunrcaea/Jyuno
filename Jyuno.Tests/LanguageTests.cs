@@ -71,21 +71,24 @@ public class InferenceTests
     [Fact]
     public void MixingUlongAndSignedIsUlong()
     {
-        // C처럼 ulong과 부호 있는 정수는 ulong으로 계산
+        // 관대: C처럼 ulong과 부호 있는 정수는 ulong으로 계산 (기본은 C#처럼 오류)
         Assert.Equal(7UL , J.Result("""
             ulong a = 10
             long b = -3
             return a + b
-            """));
+            """ , J.Lenient));
+        J.CompileErrorContains("ulong a = 10\nlong b = -3\nreturn a + b" , "ulong과 부호 있는 정수는 섞을수 없습니다");
     }
 
     [Fact]
     public void ImplicitNarrowingTruncatesLikeC()
     {
+        // 관대: 좁아지는 쪽도 자동 (넘치는 비트는 버림). 기본은 형변환을 적음
         Assert.Equal(3L , J.Result("int a = 1\nlong b = 2\nreturn a + b"));
-        Assert.Equal(1 , J.Result("long a = 1\nint b = a\nreturn b"));
-        Assert.Equal(705032704 , J.Result("long a = 5000000000\nint b = a\nreturn b"));
+        Assert.Equal(1 , J.Result("long a = 1\nint b = a\nreturn b" , J.Lenient));
+        Assert.Equal(705032704 , J.Result("long a = 5000000000\nint b = a\nreturn b" , J.Lenient));
         Assert.Equal(1 , J.Result("long a = 1\nint b = (int)a\nreturn b"));
+        J.CompileErrorContains("long a = 1\nint b = a" , "(int)x 처럼 형변환하세요");
     }
 
     [Fact]

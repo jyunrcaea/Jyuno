@@ -1,4 +1,4 @@
-using System.Globalization;
+﻿using System.Globalization;
 using System.Numerics;
 using Jyuno.Syntax;
 
@@ -450,14 +450,26 @@ sealed partial class Checker
             }
             if (Unifier.Unify(tv , s))
                 return value;
-            // 숫자 연산에 쓰인 값 자리에 bool이나 다른 숫자: bool은 int로, 그래도 안 맞으면 기본 타입으로 정하고 변환
-            if (Unifier.NumericVar(tv) && s is PrimType ps && (Unifier.NumberLike(ps) || ps.Kind == Prim.Bool))
+            // 숫자 연산에 쓰인 값 자리에 bool이나 다른 숫자: bool은 int로(관대), 그래도 안 맞으면 기본 타입으로 정하고 변환
+            if (Unifier.NumericVar(tv) && s is PrimType ps && (Unifier.NumberLike(ps) || ps.Kind == Prim.Bool && lenient))
             {
                 var asNumber = ps.Kind == Prim.Bool ? boolToInt(value , pos) : value;
                 if (Unifier.Unify(tv , asNumber.Type))
                     return asNumber;
-                if (arithmetic(asNumber , Unifier.Resolve(tv) , c , pos) is BExpr converted)
-                    return converted;
+                if (lenient)
+                {
+                    if (arithmetic(asNumber , Unifier.Resolve(tv) , c , pos) is BExpr converted)
+                        return converted;
+                }
+                else if (implicitConversion(s , Unifier.Default(tv)))
+                    return new BConvert { Operand = value , Type = Unifier.Resolve(tv) , Pos = pos };
+                else
+                {
+                    // 아직 정해지지 않은 숫자 자리 (정해지면 기본 타입): 정해진 타입으로 같은 안내 ('(long)x처럼 형변환하세요')
+                    var settled = Unifier.Resolve(tv);
+                    error(c , pos , $"{what}: '{s.Show()}'을(를) '{settled.Show()}'(으)로 바꿀수 없습니다." + (Unifier.Explicit(s , settled) ? $" ({settled.Show()})x 처럼 형변환하세요." + conversionHint() : ""));
+                    return value;
+                }
             }
             error(c , pos , $"{what}의 타입 '{s.Show()}'이(가) '{t.Show()}'와(과) 맞지 않습니다.");
             return value;
@@ -508,19 +520,67 @@ sealed partial class Checker
                 error(c , pos , $"{what}: 함수 타입 '{s.Show()}'이(가) '{t.Show()}'와(과) 맞지 않습니다.");
             return value;
         }
-        if (Unifier.Implicit(s , t))
+        if (implicitConversion(s , t))
             return new BConvert { Operand = value , Type = t , Pos = pos };
         // List<var> 같은 구조 안의 변수
         if (Unifier.Unify(s , t))
             return value;
-        if (arithmetic(value , t , c , pos) is BExpr loose)
+        if (lenient && arithmetic(value , t , c , pos) is BExpr loose)
             return loose;
         string hint = Unifier.UserOf(t) is TypeSymbol ut && (Unifier.UserOf(s) is { IsStruct: false } || Unifier.IsObject(Unifier.Underlying(s))) && !ut.IsStruct
             ? $" 'x -> {ut.Name}'로 바꾸세요. (실패하면 null)"
-            : Unifier.Explicit(s , t) && Unifier.UserOf(t) is null ? $" ({t.Show()})x 처럼 형변환하세요." : "";
+            : Unifier.Explicit(s , t) && Unifier.UserOf(t) is null ? $" ({t.Show()})x 처럼 형변환하세요." + conversionHint()
+            : Unifier.Underlying(t) is PrimType { Kind: Prim.Bool } && Unifier.Arithmetic(s , t) ? " 'x != 0'처럼 비교하세요." + conversionHint()
+            : Unifier.Arithmetic(s , t) ? conversionHint() : "";
         error(c , pos , $"{what}: '{s.Show()}'을(를) '{t.Show()}'(으)로 바꿀수 없습니다.{hint}");
         return value;
     }
+
+    // ---------- 형변환 옵션 (Runtime.Conversion) ----------
+
+    /// <summary>관대: C 계열의 넓은 변환 (좁히기, 숫자와 bool)</summary>
+    bool lenient => program.Conversion == ConversionMode.Lenient;
+    /// <summary>엄격: 타입이 다른 숫자끼리는 형변환을 적어야 함</summary>
+    bool strict => program.Conversion == ConversionMode.Strict;
+
+    /// <summary>오류 메시지 끝에 붙이는 형변환 옵션 안내</summary>
+    string conversionHint() => program.Conversion switch {
+        ConversionMode.Strict => " (형변환 옵션이 엄격이라 타입이 다른 숫자는 형변환을 적어야 합니다)",
+        ConversionMode.Widening => " (기본 형변환 옵션은 넓어지는 변환만 자동입니다)",
+        _ => ""
+    };
+
+    /// <summary>
+    /// 둘 다 정해진 타입 사이의 암묵적 변환: C#의 암시적 변환 (자식 → 부모, T → T?, 값 → object, 넓어지는 숫자 변환).
+    /// 엄격이면 숫자와 char 사이의 변환은 빼고 (같은 숫자 타입의 T → T?는 됨)
+    /// </summary>
+    bool implicitConversion(JType from , JType to)
+    {
+        if (!Unifier.Implicit(from , to))
+            return false;
+        return !strict || !numericChange(from , to);
+    }
+
+    /// <summary>숫자(char 포함) 타입이 다른 숫자 타입으로 바뀌는지 (null 가능 타입은 안쪽으로)</summary>
+    static bool numericChange(JType from , JType to) =>
+        Unifier.Underlying(from) is PrimType a && Unifier.Underlying(to) is PrimType b && a != b && Unifier.NumberLike(a) && Unifier.NumberLike(b);
+
+    /// <summary>
+    /// 숫자 연산의 승격(<see cref="Unifier.Promote"/>)이 형변환 옵션에서 되는지: 관대는 모두, 기본은 두 값이 결과 타입으로 넓어질 때만 (C#),
+    /// 엄격은 두 값이 같은 타입일 때만
+    /// </summary>
+    bool promotable(PrimType a , PrimType b , PrimType result) => program.Conversion switch {
+        ConversionMode.Lenient => true,
+        ConversionMode.Widening => Unifier.ImplicitNumeric(a.Kind , result.Kind) && Unifier.ImplicitNumeric(b.Kind , result.Kind),
+        _ => a == b
+    };
+
+    /// <summary>승격할수 없는 두 숫자 타입의 연산 오류 메시지의 안내</summary>
+    string promoteHint(PrimType a , PrimType b) =>
+        strict ? " 두 값의 타입이 같아야 합니다. 한쪽을 형변환하세요." + conversionHint()
+        : (a.Kind == Prim.ULong || b.Kind == Prim.ULong) && (a.Kind is Prim.SByte or Prim.Short or Prim.Int or Prim.Long || b.Kind is Prim.SByte or Prim.Short or Prim.Int or Prim.Long)
+            ? " (ulong과 부호 있는 정수는 섞을수 없습니다. 형변환하세요)" + conversionHint()
+        : " 한쪽을 형변환하세요." + conversionHint();
 
     // ---------- C 계열의 넓은 변환 ----------
 
@@ -582,7 +642,17 @@ sealed partial class Checker
     /// </summary>
     BExpr? numericConstant(BExpr value , TypeVar v , JType target , Ctx c , SourcePos pos)
     {
-        if (!Unifier.NumericVar(v) || !Unifier.Arithmetic(Unifier.Default(v) , target))
+        if (!Unifier.NumericVar(v))
+            return null;
+        if (!lenient)
+        {
+            // 기본: 기본 타입에서 넓어지는 변환만 (엄격은 숫자 변환 없음)
+            if (!implicitConversion(Unifier.Default(v) , target))
+                return null;
+            Unifier.Resolve(v);
+            return new BConvert { Operand = value , Type = target , Pos = pos };
+        }
+        if (!Unifier.Arithmetic(Unifier.Default(v) , target))
             return null;
         Unifier.Resolve(v);
         return arithmetic(value , target , c , pos);
@@ -593,10 +663,10 @@ sealed partial class Checker
     {
         var ta = a.Type.Find();
         var tb = b.Type.Find();
-        // C처럼 숫자와 섞인 bool은 int (c ? true : 2)
-        if (ta is PrimType { Kind: Prim.Bool } && numberish(tb))
+        // C처럼 숫자와 섞인 bool은 int (c ? true : 2, 관대)
+        if (lenient && ta is PrimType { Kind: Prim.Bool } && numberish(tb))
             (a, ta) = (boolToInt(a , a.Pos), PrimType.Int);
-        else if (tb is PrimType { Kind: Prim.Bool } && numberish(ta))
+        else if (lenient && tb is PrimType { Kind: Prim.Bool } && numberish(ta))
             (b, tb) = (boolToInt(b , b.Pos), PrimType.Int);
         ca = a;
         cb = b;
@@ -620,25 +690,26 @@ sealed partial class Checker
         }
         if (Unifier.SameType(ta , tb))
             return ta;
-        if (Unifier.Implicit(tb , ta))
+        if (implicitConversion(tb , ta))
         {
             cb = coerce(b , ta , c , pos , "조건 연산자의 값");
             return ta;
         }
-        if (Unifier.Implicit(ta , tb))
+        if (implicitConversion(ta , tb))
         {
             ca = coerce(a , tb , c , pos , "조건 연산자의 값");
             return tb;
         }
-        // 숫자끼리는 C처럼 승격 (c ? 1UL : -1L 은 ulong)
-        if (Unifier.Underlying(ta) is PrimType ua && Unifier.Underlying(tb) is PrimType ub && Unifier.Promote(ua , ub) is PrimType common)
+        // 숫자끼리는 C처럼 승격 (c ? 1UL : -1L 은 ulong, 관대)
+        if (lenient && Unifier.Underlying(ta) is PrimType ua && Unifier.Underlying(tb) is PrimType ub && Unifier.Promote(ua , ub) is PrimType common)
         {
             JType ct = ta is NullableType || tb is NullableType ? new NullableType(common) : common;
             ca = coerce(a , ct , c , pos , "조건 연산자의 값");
             cb = coerce(b , ct , c , pos , "조건 연산자의 값");
             return ct;
         }
-        error(c , pos , $"조건 연산자의 두 값의 타입 '{ta.Show()}'와(과) '{tb.Show()}'이(가) 맞지 않습니다.");
+        error(c , pos , $"조건 연산자의 두 값의 타입 '{ta.Show()}'와(과) '{tb.Show()}'이(가) 맞지 않습니다."
+            + (Unifier.Underlying(ta) is PrimType pa2 && Unifier.Underlying(tb) is PrimType pb2 && Unifier.Promote(pa2 , pb2) is not null ? promoteHint(pa2 , pb2) : ""));
         return ta;
 
         JType withNull(BExpr value , JType type , BExpr nul , out BExpr cvalue , out BExpr cnull)

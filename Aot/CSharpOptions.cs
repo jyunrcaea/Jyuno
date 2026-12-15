@@ -9,4 +9,6 @@ public sealed class CSharpOptions
     public string ClassName { get; set; } = "JyunoScript";
     /// <summary>클래스를 public으로 (false면 internal)</summary>
     public bool Public { get; set; } = true;
+    /// <summary>암묵적 형변환 규칙 (null이면 <see cref="Runtime.Conversion"/>). 실행할 때가 아니라 코드를 만들 때 정해집니다</summary>
+    public ConversionMode? Conversion { get; set; }
 }

@@ -20,6 +20,28 @@ public enum ExecutionMode
 }
 
 /// <summary>
+/// 숫자, <c>char</c>, <c>bool</c> 사이의 암묵적 형변환을 어디까지 허용할지 (<see cref="Runtime.Conversion"/>).
+/// 컴파일할 때 정해지므로 Interpret, JIT, AOT(Native C#), Native JS가 같은 규칙을 씁니다.
+/// </summary>
+public enum ConversionMode
+{
+    /// <summary>
+    /// 엄격: 타입이 다른 숫자끼리는 넓어지든 좁아지든 형변환(<c>(long)x</c>)을 적어야 합니다.
+    /// 연산의 두 값도 같은 타입이어야 합니다 (<c>int + long</c>은 오류). 타입이 정해지지 않은 상수는 상대 타입을 따릅니다.
+    /// </summary>
+    Strict,
+    /// <summary>
+    /// 기본값: C#처럼 넓어지는 변환만 암묵적입니다 (<c>int</c> → <c>long</c>, <c>int</c> → <c>double</c>, <c>char</c> → <c>int</c> 등).
+    /// 좁아지는 변환과 숫자 ↔ <c>bool</c>은 형변환이나 비교를 적습니다.
+    /// </summary>
+    Widening,
+    /// <summary>
+    /// 관대: C 계열처럼 숫자와 <c>char</c>끼리는 좁아지는 쪽도(잘림), 숫자와 <c>bool</c> 사이도(0이 아니면 true, true는 1) 자동으로 바뀝니다.
+    /// </summary>
+    Lenient,
+}
+
+/// <summary>
 /// Jyuno의 기본 라이브러리 묶음 (<see cref="Runtime.AddLibrary"/>로 넣음).
 /// <c>new Runtime()</c>에는 계산만 하는 묶음(문자열, 문자, 변환, 리스트, 배열)과 <c>Jyuno.Add</c>/<c>Jyuno.Sub</c>만 있습니다.
 /// </summary>
@@ -120,6 +142,12 @@ public sealed class Runtime
     public string? ImportBase { get; set; }
     /// <summary>실행 방식을 정하지 않고 컴파일할 때 쓰는 방식</summary>
     public ExecutionMode DefaultMode { get; set; } = ExecutionMode.Interpret;
+    /// <summary>
+    /// 숫자, char, bool 사이의 암묵적 형변환 규칙 (기본값 <see cref="ConversionMode.Widening"/>: C#처럼 넓어지는 것만).
+    /// 컴파일할 때 쓰므로 바꾼 뒤에 컴파일한 스크립트부터 적용됩니다. AOT와 Native JS 코드를 만들 때도 씁니다
+    /// (<see cref="CSharpOptions.Conversion"/>, <see cref="JavaScriptOptions.Conversion"/>로 따로 정할 수도 있음).
+    /// </summary>
+    public ConversionMode Conversion { get; set; } = ConversionMode.Widening;
 
     // ---------- 이름 넣기 ----------
 
@@ -218,6 +246,7 @@ public sealed class Runtime
     {
         var program = new ScriptProgram(this , ExecutionMode.Interpret);
         program.Backend = Script.CreateBackend(program);
+        program.Conversion = options?.Conversion ?? Conversion;
         var unit = program.CompileUnit(source ?? throw new ArgumentNullException(nameof(source)) , file);
         return Aot.CSharpGenerator.Generate(program , unit , options ?? new CSharpOptions());
     }
@@ -236,6 +265,7 @@ public sealed class Runtime
     {
         var program = new ScriptProgram(this , ExecutionMode.Interpret);
         program.Backend = Script.CreateBackend(program);
+        program.Conversion = options?.Conversion ?? Conversion;
         var unit = program.CompileUnit(source ?? throw new ArgumentNullException(nameof(source)) , file);
         return Aot.JavaScriptGenerator.Generate(program , unit , options ?? new JavaScriptOptions());
     }

@@ -33,8 +33,8 @@ sealed partial class Checker
             return scriptOp;
         if (t is ClrType && libraryOperator(u.Op switch { UnaryOp.Negate => "-x" , UnaryOp.Complement => "~x" , _ => "+x" } , new[] { x } , c , u.Pos) is BExpr userOp)
             return userOp;
-        // C처럼 bool은 int로 (-true 는 -1, ~true 는 -2)
-        if (t is PrimType { Kind: Prim.Bool })
+        // C처럼 bool은 int로 (-true 는 -1, ~true 는 -2, 관대)
+        if (lenient && t is PrimType { Kind: Prim.Bool })
         {
             x = boolToInt(x , x.Pos);
             t = PrimType.Int;
@@ -164,7 +164,7 @@ sealed partial class Checker
             case BinaryOp.Shl:
             case BinaryOp.Shr:
             {
-                if (lt is PrimType { Kind: Prim.Bool })
+                if (lenient && lt is PrimType { Kind: Prim.Bool })
                 {
                     node.Left = boolToInt(l , l.Pos);
                     lt = PrimType.Int;
@@ -218,7 +218,7 @@ sealed partial class Checker
                 var p = f.DeclaredParams[i]!;
                 score = Unifier.SameType(a , p) ? score + 2
                     : a is TypeVar tv ? (Unifier.KindAccepts(tv , p) ? score + 1 : -1)
-                    : Unifier.Implicit(a , p) ? score + 1 : -1;
+                    : implicitConversion(a , p) ? score + 1 : -1;
             }
             if (score < 0)
                 continue;
@@ -286,15 +286,15 @@ sealed partial class Checker
     }
 
     /// <summary>
-    /// C처럼 숫자 연산의 피연산자를 맞춤: bool은 int로 (<paramref name="bools"/>가 false면 상대가 숫자일 때만),
-    /// bigint와 섞인 char는 int로. bool을 바꿨으면 true
+    /// C처럼 숫자 연산의 피연산자를 맞춤: bool은 int로 (관대만, <paramref name="bools"/>가 false면 상대가 숫자일 때만),
+    /// bigint와 섞인 char는 int로 (엄격은 빼고). bool을 바꿨으면 true
     /// </summary>
-    static bool arithmeticOperands(BBinary node , bool bools)
+    bool arithmeticOperands(BBinary node , bool bools)
     {
         var lt = node.Left.Type.Find();
         var rt = node.Right.Type.Find();
-        bool lb = lt is PrimType { Kind: Prim.Bool };
-        bool rb = rt is PrimType { Kind: Prim.Bool };
+        bool lb = lenient && lt is PrimType { Kind: Prim.Bool };
+        bool rb = lenient && rt is PrimType { Kind: Prim.Bool };
         bool changed = false;
         if (lb && (bools || numberish(rt)))
         {
@@ -308,6 +308,8 @@ sealed partial class Checker
             rt = PrimType.Int;
             changed = true;
         }
+        if (strict)
+            return changed;
         if (Unifier.Underlying(lt) is PrimType { Kind: Prim.Char } && Unifier.Underlying(rt) is PrimType { IsBigInt: true })
             node.Left = charToInt(node.Left , lt);
         else if (Unifier.Underlying(rt) is PrimType { Kind: Prim.Char } && Unifier.Underlying(lt) is PrimType { IsBigInt: true })
@@ -345,8 +347,8 @@ sealed partial class Checker
         {
             if (ru is PrimType p1 && Unifier.NumberLike(p1) && Unifier.Unify(v1 , ru))
                 lu = ru;
-            // 상대 타입이 될수 없는 숫자 상수 (n + 1.5, c + 1): 기본 타입(long/double)으로 정하고 승격
-            else if (ru is PrimType p1b && Unifier.NumberLike(p1b) && Unifier.NumericVar(v1))
+            // 상대 타입이 될수 없는 숫자 상수 (n + 1.5, c + 1): 기본 타입(long/double)으로 정하고 승격 (엄격은 오류)
+            else if (ru is PrimType p1b && Unifier.NumberLike(p1b) && Unifier.NumericVar(v1) && !strict)
                 lu = settle(v1 , p1b);
             else
             {
@@ -358,7 +360,7 @@ sealed partial class Checker
         {
             if (lu is PrimType p2 && Unifier.NumberLike(p2) && Unifier.Unify(v2 , lu))
                 ru = lu;
-            else if (lu is PrimType p2b && Unifier.NumberLike(p2b) && Unifier.NumericVar(v2))
+            else if (lu is PrimType p2b && Unifier.NumberLike(p2b) && Unifier.NumericVar(v2) && !strict)
                 ru = settle(v2 , p2b);
             else
             {
@@ -368,6 +370,11 @@ sealed partial class Checker
         }
         if (lu is PrimType a && ru is PrimType b && Unifier.Promote(a , b) is PrimType p)
         {
+            if (!promotable(a , b , p))
+            {
+                error(c , pos , $"'{lt.Show()}'와(과) '{rt.Show()}'에는 '{opText(op)}'를 쓸수 없습니다." + promoteHint(a , b));
+                return lifted ? new NullableType(p) : p;
+            }
             if (lifted && p.IsBigInt && op is not (BinaryOp.Lt or BinaryOp.Gt or BinaryOp.Le or BinaryOp.Ge))
             {
                 error(c , pos , $"null일수 있는 bigint에는 '{opText(op)}'를 쓸수 없습니다. null을 먼저 확인하세요.");
@@ -390,8 +397,9 @@ sealed partial class Checker
     static JType settle(TypeVar v , PrimType other) =>
         other.Kind == Prim.Char && Unifier.KindAccepts(v , PrimType.Int) && Unifier.Unify(v , PrimType.Int) ? PrimType.Int : Unifier.Resolve(v);
 
-    static string mismatch(BinaryOp op , JType varSide , JType other) =>
-        $"'{varSide.Show()}'와(과) '{other.Show()}'에는 '{opText(op)}'를 쓸수 없습니다.";
+    string mismatch(BinaryOp op , JType varSide , JType other) =>
+        $"'{varSide.Show()}'와(과) '{other.Show()}'에는 '{opText(op)}'를 쓸수 없습니다."
+        + (strict && Unifier.NumericVar(varSide) && Unifier.Underlying(other) is PrimType po && Unifier.NumberLike(po) ? $" 상수를 {po.Show()} 타입으로 쓰거나 형변환하세요." + conversionHint() : "");
 
     void equality(BExpr l , BExpr r , Ctx c , SourcePos pos)
     {
@@ -416,9 +424,11 @@ sealed partial class Checker
             if (Unifier.Unify(v , other))
                 return;
             // 상대 타입이 될수 없는 숫자 상수 (n == 1.5, c == 65): 기본 타입으로 정하고 승격해서 비교
-            if (other is PrimType po && Unifier.NumberLike(po) && Unifier.NumericVar(v))
+            if (other is PrimType po && Unifier.NumberLike(po) && Unifier.NumericVar(v) && !strict)
             {
-                settle(v , po);
+                var settled = settle(v , po);
+                if (settled is PrimType sp && Unifier.Promote(sp , po) is PrimType common && !promotable(sp , po , common))
+                    error(c , pos , $"'{lt.Show()}'와(과) '{rt.Show()}'는 비교할수 없습니다." + promoteHint(sp , po));
                 return;
             }
             error(c , pos , $"'{lt.Show()}'와(과) '{rt.Show()}'는 비교할수 없습니다.");
@@ -441,8 +451,12 @@ sealed partial class Checker
         {
             if (a == b)
                 return;
-            if (Unifier.Promote(a , b) is not null)
+            if (Unifier.Promote(a , b) is PrimType common)
+            {
+                if (!promotable(a , b , common))
+                    error(c , pos , $"'{lt.Show()}'와(과) '{rt.Show()}'는 비교할수 없습니다." + promoteHint(a , b));
                 return;
+            }
             error(c , pos , $"'{lt.Show()}'와(과) '{rt.Show()}'는 비교할수 없습니다.");
             return;
         }

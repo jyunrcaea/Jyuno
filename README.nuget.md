@@ -41,7 +41,9 @@ Scripts can declare classes, structs and interfaces: the body is the constructor
 class methods are virtual, structs are copied like C# structs, and `a -> Cat` casts (null on failure).
 Members are public unless marked `private`; properties are `int Day, get { day }, private set { x => day = x }` and an indexer is `bool this[], get { i => ... }, set { i, v => ... }`.
 A body that is a single expression returns it without `return`: `auto Twice { x => x * 2 }`.
-Numbers, `char` and `bool` convert implicitly like the C family: `int i = someLong` truncates, `bool on = 2` is true, `if count { }` tests `count != 0`, and `true + 1` is 2.
+Implicit numeric conversions follow `runtime.Conversion`: `Widening` (default) allows only C#'s widening conversions (`int` → `long`, `int` → `double`, `char` → `int`),
+`Strict` requires a cast for every conversion between different numeric types (`(long)i + l`), and `Lenient` converts like the C family
+(`int i = someLong` truncates, `bool on = 2` is true, `if count { }` tests `count != 0`, `true + 1` is 2). The same option is used when generating AOT and Native JS code.
 The standard library has dictionaries (`["a": 1]`), sets, queues, stacks and priority queues, an unbounded `bigint` (`10n`),
 Json (`Json.Parse`, `Json.Stringify`, and `Json.Deserialize` that reads into the declared type), `DateTime`/`TimeSpan`/`Stopwatch`,
 `String.Format`, `StringBuilder`, a seeded `Random.New 42` that gives the same sequence in every mode, Base64 and SHA-256.

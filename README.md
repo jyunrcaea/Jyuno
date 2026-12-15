@@ -25,7 +25,7 @@ Jyuno 스크립트는 프로그램이 넣어준 함수만 쓸수 있으므로, �
 - AOT(Native C#)와 Native JS: 스크립트를 C# 코드나 JavaScript 파일 하나로 바꿈 (프리뷰)
 - 클래스, 구조체, 인터페이스: 상속 `base = Animal "meow"`, 가상 함수, 형변환 `a -> Cat`, `this` (프리뷰)
 - `private` 멤버, 프로퍼티 `int Day, get { day }, private set { x => day = x }`, 인덱서 `bool this[], get { i => ... }`, 식 하나인 본문의 `return` 생략 `auto Twice { x => x * 2 }` (preview.5)
-- C 계열처럼 넓은 암묵적 형변환: 숫자와 `char`끼리는 좁아지는 쪽도(`int i = someLong`), 숫자와 `bool` 사이도(`bool on = 2`, `if count { }`, `true + 1`) 자동으로 바뀝니다 (preview.5)
+- 형변환 옵션 `Runtime.Conversion`: 기본(`Widening`)은 C#처럼 넓어지는 변환만 자동(`int` → `long`, `int` → `double`, `char` → `int`), 엄격(`Strict`)은 타입이 다른 숫자끼리 모두 형변환을 적음, 관대(`Lenient`)는 C 계열처럼 좁아지는 쪽(`int i = someLong`)과 숫자 ↔ `bool`(`bool on = 2`, `if count { }`, `true + 1`)도 자동. AOT와 Native JS를 만들 때도 같은 옵션
 - 표준 API: Dictionary 리터럴 `["a": 1]`과 HashSet, Queue, Stack, PriorityQueue, 크기 제한 없는 정수 `bigint`(`10n`), Json(`Parse`, `Stringify`, 타입으로 읽는 `Deserialize`), `DateTime`/`TimeSpan`/`Stopwatch`, `String.Format`과 `StringBuilder`, 시드를 정한 `Random.New 42`, Base64, SHA-256 (프리뷰)
 
 언어 문법은 [Language/README.md](Language/README.md)를 보세요.
@@ -83,6 +83,7 @@ object? result = script.Run();                       // 최상위의 return 값
 | `MaxBigIntegerBits`, `MaxJsonDepth` | `bigint`의 비트 수 (기본 262144)와 Json 깊이 (기본 64)의 상한 |
 | `Import`, `ImportBase` | import 허용 설정 (아래) |
 | `DefaultMode` | 실행 방식의 기본값 (Interpret) |
+| `Conversion` | 숫자, `char`, `bool` 사이의 암묵적 형변환 규칙 (아래) |
 | `Compile(source, file, mode)`, `CompileFile(path, mode)`, `Run(source)` | 컴파일과 실행 |
 | `CreateRepl(mode)` | 대화형 실행 (아래) |
 
@@ -100,6 +101,16 @@ Score += 10
 - 호스트 함수의 매개변수와 반환 타입은 .NET 타입 그대로입니다 (`int`, `string`, `List<T>`, `Func<...>` 등). 스크립트의 람다와 함수 값은 `Func`/`Action`으로 받습니다.
 - 첫 매개변수가 `ExecContext`면 스크립트는 그 매개변수를 보지 않고 실행 문맥(출력, 취소 등)이 들어갑니다.
 - `pure: true`(또는 `[Pure]`)인 함수는 상수 인자면 컴파일할 때 미리 계산하고, `constexpr` 함수 안에서 쓸수 있습니다.
+
+### 형변환 옵션 (ConversionMode)
+```cs
+runtime.Conversion = ConversionMode.Widening;   // 기본값: C#처럼 넓어지는 변환만 자동 (int → long, int → double, char → int)
+runtime.Conversion = ConversionMode.Strict;     // 엄격: 타입이 다른 숫자는 넓어지든 좁아지든 (long)x 처럼 형변환
+runtime.Conversion = ConversionMode.Lenient;    // 관대: C 계열처럼 좁아지는 쪽(잘림)과 숫자 ↔ bool도 자동
+```
+- 컴파일할 때 쓰는 규칙이라서 Interpret, JIT, AOT, Native JS의 결과가 같습니다. 바꾼 뒤에 컴파일한 스크립트부터 적용됩니다.
+- `GenerateCSharp`와 `GenerateJavaScript`도 런타임의 옵션을 쓰고, `CSharpOptions.Conversion`, `JavaScriptOptions.Conversion`으로 따로 정할 수도 있습니다.
+- 규칙은 [Language/README.md](Language/README.md#암묵적-형변환)에 있습니다.
 
 ### 스크립트(Script)
 | 멤버 | |

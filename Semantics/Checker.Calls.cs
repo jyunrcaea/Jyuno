@@ -332,8 +332,8 @@ sealed partial class Checker
                 bestScore = score;
             }
         }
-        // 맞는 오버로드가 없으면 C 계열의 넓은 숫자 변환(long → int, int → bool 등)으로 받을수 있는 것
-        if (best is null)
+        // 맞는 오버로드가 없으면 C 계열의 넓은 숫자 변환(long → int, int → bool 등)으로 받을수 있는 것 (관대)
+        if (best is null && lenient)
             foreach (var o in candidates)
             {
                 int score = applicable(o , bound , args , loose: true);
@@ -411,7 +411,7 @@ sealed partial class Checker
     }
 
     // 오버로드가 이 인자들을 받을수 있는지 (점수가 높을수록 잘 맞음, -1이면 안 됨)
-    static int applicable(LibraryOverload o , BExpr?[] bound , IReadOnlyList<Expr> args , bool loose = false)
+    int applicable(LibraryOverload o , BExpr?[] bound , IReadOnlyList<Expr> args , bool loose = false)
     {
         if (o.Variadic)
             return 0;
@@ -471,14 +471,14 @@ sealed partial class Checker
         return a is TypeVar v ? Unifier.NumericVar(v) && Unifier.Arithmetic(Unifier.Default(v) , pj) : Unifier.Arithmetic(a , pj);
     }
 
-    static int match(Type p , JType a , Dictionary<Type , JType> local)
+    int match(Type p , JType a , Dictionary<Type , JType> local)
     {
         a = a.Find();
         if (p.IsGenericParameter)
         {
             if (local.TryGetValue(p , out var bound))
                 return Unifier.SameType(bound , a) || a is TypeVar || bound is TypeVar ? 3
-                    : Unifier.Implicit(a , bound) ? 1
+                    : implicitConversion(a , bound) ? 1
                     : structurallyCompatible(a , bound) ? 2 : -1;
             bool integral = p.GetCustomAttributes(typeof(IntegralAttribute) , false).Length > 0;
             bool numeric = p.GetCustomAttributes(typeof(NumericAttribute) , false).Length > 0;
@@ -539,7 +539,7 @@ sealed partial class Checker
         }
         if (Unifier.SameType(a , pj))
             return 3;
-        if (Unifier.Implicit(a , pj))
+        if (implicitConversion(a , pj))
             return 1;
         // List<var> 처럼 안에 변수가 있는 구조
         if (structurallyCompatible(a , pj))
