@@ -928,6 +928,28 @@ Open (IntBox 5)                // T = int (부모 Box<int>의 타입 인자)
 - 자식을 닫을 때 부모를 먼저 닫고, 부모가 구현한 제네릭 인터페이스도 같은 타입 인자로 닫힙니다.
 - `class A<T> { base = A<List<T>> }`처럼 닫을 때마다 부모가 바뀌어 끝나지 않거나, 상속이 자기 자신으로 돌아오면 컴파일 오류입니다.
 
+**제네릭 메서드**
+
+```
+class Box<T> { T v =>
+    V = v
+    Box<U> Map<U> { Func<T, U> f => Box (f V) }
+}
+class Store {
+    void Add<T> { T x => ... }            // 제네릭이 아닌 타입에도
+}
+b = Box 20
+b.Map { x => "#" + x }                    // Box<string>: U는 인자에서 추론
+b.Map<double> { x => x }                  // 타입 인자를 적음
+g = :b.Map<string>                        // 함수 값
+```
+
+- 클래스와 구조체의 메서드도 `반환타입 이름<U> { 매개변수 => 본문 }`으로 제네릭으로 선언합니다. 닫힌 타입(`Box<int>`)과 메서드의 타입 인자(`U`)마다 따로 검사합니다 (바깥의 제네릭 함수와 같음).
+- 메서드의 타입 매개변수는 타입의 것과 이름이 달라야 합니다 (`class Box<T>` 안의 `Same<T>`는 오류). 매개변수에는 타입을 모두 적습니다.
+- 제네릭 메서드는 가상 함수가 아닙니다. 자식이 같은 이름으로 다시 정의할 수 없고, 인터페이스의 메서드가 될 수 없습니다 (인터페이스 안에는 제네릭 메서드를 선언하지 않음).
+- 함수 값은 타입 인자를 적거나 (`:b.Map<string>`) 넘기는 자리의 함수 타입으로 정합니다 (`Func<double, string> h = :f.Show`).
+- 멤버 이름 뒤의 타입 인자를 읽으므로 네임스페이스의 제네릭 함수와 타입도 `Geo.Max<int> 1 2`, `:Geo.Max<int>`, `base = Geo.Box<int> v`로 씁니다.
+
 **제약**
 
 ```
@@ -945,7 +967,7 @@ K Pick<IComparable INumber K, class V> { ... } // 한 매개변수에 제약 여
 - 그 밖의 .NET 인터페이스(`IEnumerable`, `IEnumerable<T>`, `ICollection`, `IList`, `IReadOnlyList<T>`, `IComparable`, `IComparable<T>`, `IEquatable<T>`, `IFormattable`, `IConvertible`, `IDisposable`, 호스트가 등록한 인터페이스)는 .NET 타입이 그 인터페이스를 구현하는지로 봅니다. 스크립트의 클래스와 구조체는 스크립트의 인터페이스만 구현합니다.
 - 제약은 타입 인자를 고르는 조건입니다. 본문은 타입 인자마다 검사하므로 제약이 없어도 그 타입으로 성립하는 코드는 됩니다.
 
-**아직 안 되는 것**: 제네릭 메서드(타입의 메서드에 `<T>`), 제네릭 타입 안의 연산자 오버로드, 네임스페이스를 붙인 이름에 타입 인자 적기 (`Geo.Max<int> 1 2`, `:Geo.Max<int>`는 `<`를 비교로 읽음: `using Geo` 뒤에 `Max<int>`로 씀. 타입 표기의 `Geo.Box<int>`는 됨).
+**아직 안 되는 것**: 제네릭 타입 안의 연산자 오버로드.
 
 ## 13. 아직 없는 것
 
