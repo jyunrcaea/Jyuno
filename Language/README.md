@@ -339,6 +339,7 @@ same = p != q                            // !=가 없으면 !(==)
 - 고르는 규칙은 함수의 오버로드와 같습니다. 자식 클래스는 부모의 연산자를 씁니다. 맞는 것이 둘 이상이면 컴파일 오류입니다.
 - `==`를 선언하지 않은 클래스의 `==`는 같은 객체인지, 구조체는 필드 비교입니다. `x == null`은 연산자를 부르지 않습니다.
 - 연산자는 함수 값(`:+`)으로 쓸 수 없습니다. `&&`, `||`, `??`, 대입, `->`는 다시 정의할 수 없습니다.
+- 제네릭 타입 안에도 선언합니다. 매개변수 하나는 그 타입 자신(`Vec<T>`)이어야 하고, 닫은 타입마다 따로 등록합니다 ([제네릭 연산자](#12-제네릭)).
 
 ## 7. 제어문
 
@@ -950,6 +951,22 @@ g = :b.Map<string>                        // 함수 값
 - 함수 값은 타입 인자를 적거나 (`:b.Map<string>`) 넘기는 자리의 함수 타입으로 정합니다 (`Func<double, string> h = :f.Show`).
 - 멤버 이름 뒤의 타입 인자를 읽으므로 네임스페이스의 제네릭 함수와 타입도 `Geo.Max<int> 1 2`, `:Geo.Max<int>`, `base = Geo.Box<int> v`로 씁니다.
 
+**제네릭 타입 안의 연산자 오버로드**
+
+```
+struct Vec<INumber T> { T x, T y =>
+    X = x
+    Y = y
+    Vec<T> operator+ { Vec<T> a, Vec<T> b => Vec (a.X + b.X) (a.Y + b.Y) }
+    Vec<T> operator* { Vec<T> a, T k => Vec (a.X * k) (a.Y * k) }
+}
+(Vec<int> 1 2) + (Vec<int> 3 4)          // Vec<int>의 operator+
+(Vec 0.5 1.5) * 2.0                      // Vec<double>의 operator*
+```
+
+- 제네릭 타입 안의 연산자는 타입을 닫을 때(`Vec<int>`, `Vec<double>`) 그 타입 인자로 등록합니다. `Vec<int>`와 `Vec<string>`을 섞어 쓰는 연산자는 없습니다.
+- C#처럼 매개변수 하나는 그 타입 자신이어야 합니다: 타입 매개변수를 선언한 순서대로 쓴 `Vec<T>` (`Vec<int>`나 `Pair<B, A>`는 오류). 제네릭 함수 안에서도 닫힌 타입의 연산자를 씁니다.
+
 **제약**
 
 ```
@@ -967,7 +984,7 @@ K Pick<IComparable INumber K, class V> { ... } // 한 매개변수에 제약 여
 - 그 밖의 .NET 인터페이스(`IEnumerable`, `IEnumerable<T>`, `ICollection`, `IList`, `IReadOnlyList<T>`, `IComparable`, `IComparable<T>`, `IEquatable<T>`, `IFormattable`, `IConvertible`, `IDisposable`, 호스트가 등록한 인터페이스)는 .NET 타입이 그 인터페이스를 구현하는지로 봅니다. 스크립트의 클래스와 구조체는 스크립트의 인터페이스만 구현합니다.
 - 제약은 타입 인자를 고르는 조건입니다. 본문은 타입 인자마다 검사하므로 제약이 없어도 그 타입으로 성립하는 코드는 됩니다.
 
-**아직 안 되는 것**: 제네릭 타입 안의 연산자 오버로드.
+**하지 않는 것**: 변성(`in`, `out`), 인터페이스 안의 제네릭 메서드, 제네릭 메서드를 가상 함수로 다시 정의하기, 스크립트 타입이 .NET 제네릭 인터페이스(`IComparable<T>` 등) 구현하기.
 
 ## 13. 아직 없는 것
 

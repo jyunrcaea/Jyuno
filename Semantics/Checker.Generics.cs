@@ -206,6 +206,14 @@ sealed partial class Checker
         closed.Type = new UserType(closed);
         template.Closed[key] = closed;
         program.Types.Add(closed);
+        // 타입 안의 연산자 오버로드: 닫힌 타입마다 그 타입 인자로 등록 (선언할 때 모양은 확인함)
+        var ops = template.Decl.Body.Statements.OfType<FuncDecl>().Where(f => f.Operator is not null && f.Params.Any(p => p.Type is TypeSyntax pt && isSelfType(pt , template.Decl))).ToList();
+        if (ops.Count > 0)
+            withEnv(closed.TypeEnv , () => {
+                foreach (var op in ops)
+                    declareOperator(template.Unit , op , template.Namespace , closed);
+                return 0;
+            });
         return closed.Type;
     }
 

@@ -131,10 +131,11 @@ sealed partial class Checker
                     foreach (var inner in td.Body.Statements)
                         if (inner is FuncDecl { Operator: not null } op)
                         {
-                            if (td.TypeParams.Count > 0)
-                                error(unit , op.Pos , "제네릭 타입 안에는 아직 연산자 오버로드를 선언할수 없습니다. 타입 밖에 선언하세요.");
-                            else
+                            // 제네릭 타입 안의 연산자는 타입을 닫을 때 등록함 (close). 여기서는 모양만 확인
+                            if (td.TypeParams.Count == 0)
                                 declareOperator(unit , op , ns , owner);
+                            else if (!op.Params.Any(p => p.Type is TypeSyntax pt && isSelfType(pt , td)))
+                                error(unit , op.Pos , $"제네릭 타입 안의 operator{op.Operator}는 매개변수 하나가 그 타입 자신({td.Name}<{string.Join(", " , td.TypeParams.Select(tp => tp.Name))}>)이어야 합니다.");
                         }
                     break;
                 }
@@ -368,6 +369,11 @@ sealed partial class Checker
         list.Add(sym);
         program.Functions.Add(sym);
     }
+
+    /// <summary>제네릭 타입 <c>Vec&lt;T&gt;</c> 안에서 그 타입 자신을 적은 표기인지 (<c>Vec&lt;T&gt;</c>, 타입 매개변수를 그 순서로)</summary>
+    static bool isSelfType(TypeSyntax t , TypeDecl d) =>
+        t.Name == d.Name && !t.Nullable && t.ArrayRank == 0 && t.Args.Count == d.TypeParams.Count
+        && t.Args.Select((a , i) => a.Args.Count == 0 && !a.Nullable && a.ArrayRank == 0 && a.Name == d.TypeParams[i].Name).All(x => x);
 
     readonly Dictionary<FunctionSymbol , bool> operatorChecked = new();
 
