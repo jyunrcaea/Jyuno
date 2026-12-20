@@ -83,8 +83,8 @@ sealed partial class Checker
             return false;
         if (GenericMath.IsName(c.Name))
             return c.Args.Count == 0 || c.Args.Count == 1 && c.Args[0].Args.Count == 0;
-        if (c.Args.Count == 0 && findType(c.Name.Split('.') , unit , ns) is { IsInterface: true })
-            return true;
+        if (findType(c.Name.Split('.') , unit , ns) is { IsInterface: true } itf)
+            return (itf.TypeParams?.Count ?? 0) == c.Args.Count;
         return clrInterface(c.Name , c.Args.Count) is not null;
     }
 
@@ -149,8 +149,19 @@ sealed partial class Checker
     {
         if (GenericMath.IsName(c.Name))
             return arg is PrimType p && GenericMath.Satisfies(p.Clr , c.Name);
-        if (c.Args.Count == 0 && findType(c.Name.Split('.') , unit , ns) is { IsInterface: true } itf)
-            return arg is UserType u && u.Symbol.IsA(itf);
+        if (findType(c.Name.Split('.') , unit , ns) is { IsInterface: true } itf)
+        {
+            if (arg is not UserType u)
+                return false;
+            // 제네릭 인터페이스 (IBox<T>, 자기 참조 IComparer<T> T): 타입 매개변수에 타입 인자를 넣어 닫은 인터페이스
+            if (itf.IsTemplate)
+            {
+                if (withEnv(env , () => resolveType(c , unit , ns)) is not UserType { Symbol: var closed })
+                    return false;
+                itf = closed;
+            }
+            return u.Symbol.IsA(itf);
+        }
         var clr = clrInterface(c.Name , c.Args.Count);
         if (clr is null || arg is UserType or TypeVar)
             return false;
@@ -397,7 +408,7 @@ sealed partial class Checker
         }
         if (findType(s.Name.Split('.') , unit , ns) is { IsTemplate: true } template)
         {
-            if (actual is UserType { Symbol: { Template: var tmpl , TypeArgs: var targs } } && tmpl == template && targs!.Length == s.Args.Count)
+            if (actual is UserType ua && closedAs(ua.Symbol , template) is { TypeArgs: var targs } && targs!.Length == s.Args.Count)
                 for (int i = 0 ; i < targs.Length ; i++)
                     match(s.Args[i] , targs[i] , vars , unit , ns);
             return;
@@ -405,6 +416,30 @@ sealed partial class Checker
         if (actual is ClrType ct && program.Runtime.Registry.Names.TryGetValue(s.Name , out var lib) && ct.Definition == lib && ct.Args.Count == s.Args.Count)
             for (int i = 0 ; i < ct.Args.Count ; i++)
                 match(s.Args[i] , ct.Args[i] , vars , unit , ns);
+    }
+
+    /// <summary>
+    /// <paramref name="t"/>가 틀 <paramref name="template"/>을 닫은 타입이거나, 그것을 부모로 두거나 구현하면 그 닫힌 타입 (C#처럼 하나일 때만).
+    /// <c>ISource&lt;T&gt;</c> 매개변수에 <c>Counter&lt;int&gt;</c>를 넘기면 T = int
+    /// </summary>
+    static TypeSymbol? closedAs(TypeSymbol t , TypeSymbol template)
+    {
+        if (t.Template == template)
+            return t;
+        if (!t.Resolved)
+            t.Resolve?.Invoke(t);
+        for (var b = t.Base ; b is not null ; b = b.Base)
+            if (b.Template == template)
+                return b;
+        TypeSymbol? found = null;
+        foreach (var itf in t.AllInterfaces)
+            if (itf.Template == template)
+            {
+                if (found is not null)
+                    return null;
+                found = itf;
+            }
+        return found;
     }
 
     void matchLeaf(TypeVar v , JType actual)
