@@ -693,6 +693,7 @@ Console.WriteLine c                  // Cat { Sound = meow, Lives = 9 }
 - 부모의 필드와 메서드는 이름으로 쓰거나 `base.Sound`, `base.Play`로 씁니다. `base.Play`는 다시 정의한 것이 아니라 부모의 메서드를 부릅니다.
 - 클래스의 메서드는 모두 가상 함수입니다. 부모에 같은 이름이 있으면 매개변수 타입과 반환 타입이 같아야 하고 (다시 정의), 다르면 컴파일 오류입니다. 다시 정의하는 메서드는 두 메서드 모두 매개변수의 타입을 적습니다. 이름이 같은 메서드를 여러개 둘 수는 없습니다.
 - 구조체는 구조체만, 클래스는 클래스만 상속합니다. 구조체는 부모의 메서드를 다시 정의할 수 없습니다.
+- 제네릭 타입은 타입 인자를 적어서 부모로 씁니다 (`base = Box<int> v`, [제네릭 상속](#12-제네릭)).
 
 **인터페이스**
 ```
@@ -903,6 +904,30 @@ T Biggest<IOrder<T> T> { List<T> xs => ... }   // 제약에 자기 자신을 씀
 - 인터페이스 안에는 제네릭 메서드(`U Map<U> { ... }`)를 선언할 수 없습니다. 인터페이스를 제네릭으로 선언합니다. 변성(`in`, `out`)은 없습니다: `ISource<Cat>`은 `ISource<Animal>`이 아닙니다.
 - 스크립트의 클래스와 구조체는 .NET의 제네릭 인터페이스(`IComparable<T>` 등)를 구현할 수 없습니다.
 
+**제네릭 상속**
+
+```
+class Box<T> { T v =>
+    V = v
+    T Get { return V }
+}
+class IntBox { int v =>
+    base = Box<int> v          // 제네릭이 아닌 타입의 닫힌 부모
+    int Twice { return V * 2 }
+}
+class Named<T> { string name, T v =>
+    base = Box<T> v            // 제네릭 부모: Named<double>을 닫을 때 Box<double>을 먼저 닫음
+    Name = name
+}
+Box<int> b = IntBox 21         // 자식 → 닫힌 부모는 암묵적
+T Open<T> { Box<T> b => b.V }
+Open (IntBox 5)                // T = int (부모 Box<int>의 타입 인자)
+```
+
+- 제네릭 타입을 부모로 쓸 때는 타입 인자를 적습니다 (`base = Box<int> v`, 제네릭 타입 안에서는 `base = Box<T> v`). 타입 인자를 생성자의 인자에서 추론하지는 않습니다.
+- 자식을 닫을 때 부모를 먼저 닫고, 부모가 구현한 제네릭 인터페이스도 같은 타입 인자로 닫힙니다.
+- `class A<T> { base = A<List<T>> }`처럼 닫을 때마다 부모가 바뀌어 끝나지 않거나, 상속이 자기 자신으로 돌아오면 컴파일 오류입니다.
+
 **제약**
 
 ```
@@ -920,7 +945,7 @@ K Pick<IComparable INumber K, class V> { ... } // 한 매개변수에 제약 여
 - 그 밖의 .NET 인터페이스(`IEnumerable`, `IEnumerable<T>`, `ICollection`, `IList`, `IReadOnlyList<T>`, `IComparable`, `IComparable<T>`, `IEquatable<T>`, `IFormattable`, `IConvertible`, `IDisposable`, 호스트가 등록한 인터페이스)는 .NET 타입이 그 인터페이스를 구현하는지로 봅니다. 스크립트의 클래스와 구조체는 스크립트의 인터페이스만 구현합니다.
 - 제약은 타입 인자를 고르는 조건입니다. 본문은 타입 인자마다 검사하므로 제약이 없어도 그 타입으로 성립하는 코드는 됩니다.
 
-**아직 안 되는 것**: 제네릭 메서드(타입의 메서드에 `<T>`), 제네릭 타입을 부모로 상속 (`base = Box<int> 1`), 제네릭 타입 안의 연산자 오버로드, 네임스페이스를 붙인 이름에 타입 인자 적기 (`Geo.Max<int> 1 2`, `:Geo.Max<int>`는 `<`를 비교로 읽음: `using Geo` 뒤에 `Max<int>`로 씀. 타입 표기의 `Geo.Box<int>`는 됨).
+**아직 안 되는 것**: 제네릭 메서드(타입의 메서드에 `<T>`), 제네릭 타입 안의 연산자 오버로드, 네임스페이스를 붙인 이름에 타입 인자 적기 (`Geo.Max<int> 1 2`, `:Geo.Max<int>`는 `<`를 비교로 읽음: `using Geo` 뒤에 `Max<int>`로 씀. 타입 표기의 `Geo.Box<int>`는 됨).
 
 ## 13. 아직 없는 것
 

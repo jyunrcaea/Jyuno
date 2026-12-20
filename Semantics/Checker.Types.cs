@@ -186,10 +186,26 @@ sealed partial class Checker
             }
             var parts = nameParts(b.Type);
             var parent = parts is null ? null : findType(parts , unit , ns);
-            if (parent is { IsTemplate: true })
+            var typeArgs = (b.Type as NameExpr)?.TypeArgs;
+            if (parent is not null && (parent.IsTemplate || typeArgs is not null))
             {
-                error(unit , b.Pos , $"제네릭 타입 '{parent.Name}'은(는) 아직 부모로 쓸수 없습니다.");
-                continue;
+                // 제네릭 부모 (base = Box<T> v, base = Box<int> 1): 부모를 먼저 닫음
+                if (!parent.IsTemplate)
+                {
+                    error(unit , b.Type.Pos , $"'{parent.FullName}'은(는) 제네릭 타입이 아니라서 타입 인자를 쓸수 없습니다.");
+                    continue;
+                }
+                if (typeArgs is null)
+                {
+                    error(unit , b.Type.Pos , $"'{parent.Name}'은(는) 제네릭 타입이라서 부모로 쓸 때 타입 인자를 적어야 합니다. (예: base = {parent.Name}<{string.Join(", " , parent.TypeParams!.Select(tp => typeEnv?.ContainsKey(tp.Name) == true ? tp.Name : "int"))}> ...)");
+                    continue;
+                }
+                if (!closingTooDeep(parent , unit , b.Pos))
+                    continue;
+                var closedParent = close(parent , typeArgs.Select(a => resolveType(a , unit , ns)).ToArray() , unit , b.Type.Pos);
+                if (closedParent is not UserType { Symbol: var cp })
+                    continue;
+                parent = cp;
             }
             if (parent is null)
             {
