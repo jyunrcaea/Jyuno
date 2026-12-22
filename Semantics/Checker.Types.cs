@@ -63,7 +63,7 @@ sealed partial class Checker
             foreach (var p in f.Params)
                 if (p.Type is null)
                     error(unit , p.Pos , $"제네릭 메서드의 매개변수에는 타입을 적어야 합니다. (예: 'T {p.Name}')");
-            checkTypeParams(f.TypeParams , unit , ns);
+            pendingConstraints.Add((unit, f.TypeParams, ns));
         }
     }
 
@@ -90,7 +90,8 @@ sealed partial class Checker
             sym.Closed = new();
             sym.Index = -1;
             sym.Resolve = null;
-            checkTypeParams(d.TypeParams , unit , ns);
+            // 제약은 파일의 선언을 모두 모은 뒤에 확인 (뒤에 선언한 인터페이스, using과 import로 온 인터페이스)
+            pendingConstraints.Add((unit, d.TypeParams, ns));
             return;
         }
         program.Types.Add(sym);
@@ -216,7 +217,7 @@ sealed partial class Checker
                     error(unit , b.Type.Pos , $"'{parent.Name}'은(는) 제네릭 타입이라서 부모로 쓸 때 타입 인자를 적어야 합니다. (예: base = {parent.Name}<{string.Join(", " , parent.TypeParams!.Select(tp => typeEnv?.ContainsKey(tp.Name) == true ? tp.Name : "int"))}> ...)");
                     continue;
                 }
-                if (!closingTooDeep(parent , unit , b.Pos))
+                if (!closingEnds(parent , unit , b.Pos))
                     continue;
                 var closedParent = close(parent , typeArgs.Select(a => resolveType(a , unit , ns)).ToArray() , unit , b.Type.Pos);
                 if (closedParent is not UserType { Symbol: var cp })
@@ -325,7 +326,7 @@ sealed partial class Checker
                 error(t.Unit , ty.Pos , $"'{itf.FullName}'은(는) 제네릭 인터페이스가 아니라서 타입 인자를 쓸수 없습니다.");
                 return;
             }
-            if (!closingTooDeep(itf , t.Unit , pos) || resolveType(ty , t.Unit , t.Namespace) is not UserType { Symbol: var closed })
+            if (!closingEnds(itf , t.Unit , pos) || resolveType(ty , t.Unit , t.Namespace) is not UserType { Symbol: var closed })
                 return;
             itf = closed;
         }
@@ -346,7 +347,7 @@ sealed partial class Checker
     /// 부모로 쓰는 제네릭 타입을 닫다가 끝나지 않는지 (<c>interface IA&lt;T&gt; { this IA&lt;List&lt;T&gt;&gt; }</c>): 같은 틀의 닫힌 타입을 정하는 중첩이 너무 깊으면 오류.
     /// 괜찮으면 true
     /// </summary>
-    bool closingTooDeep(TypeSymbol template , UnitInfo unit , SourcePos pos)
+    bool closingEnds(TypeSymbol template , UnitInfo unit , SourcePos pos)
     {
         if (template.Closed!.Values.Count(x => x.Resolving) < MaxInstanceNesting)
             return true;
@@ -995,6 +996,8 @@ sealed partial class Checker
     BExpr bindUserMember(BExpr target , TypeSymbol t , string name , bool nullConditional , Ctx c , SourcePos pos , IReadOnlyList<TypeSyntax>? typeArgs = null)
     {
         ensureResolved(t);
+        if ((t.FieldMap.ContainsKey(name) || t.Properties.ContainsKey(name)) && !noTypeArgs(typeArgs , name , c , pos))
+            return bad(new NameExpr { Name = name , Pos = pos });
         if (t.FieldMap.TryGetValue(name , out var f))
             return checkAccess(f , c , pos) ? field(target , f , nullConditional , pos) : bad(new NameExpr { Name = name , Pos = pos });
         if (t.Methods.TryGetValue(name , out var m))
@@ -1210,7 +1213,7 @@ sealed partial class Checker
     }
 
     /// <summary><c>base.Name</c>: 필드는 this의 필드, 메서드는 부모의 것을 바로 부름</summary>
-    BExpr bindBaseMember(string name , IReadOnlyList<Expr>? args , Ctx c , SourcePos pos)
+    BExpr bindBaseMember(string name , IReadOnlyList<Expr>? args , Ctx c , SourcePos pos , IReadOnlyList<TypeSyntax>? typeArgs = null)
     {
         var self = thisRead(c , pos , quiet: true);
         var parent = c.Owner?.Base;
@@ -1222,6 +1225,8 @@ sealed partial class Checker
                     bindExpr(a , c);
             return bad(new NameExpr { Name = name , Pos = pos });
         }
+        if ((parent.FieldMap.ContainsKey(name) || parent.Properties.ContainsKey(name)) && !noTypeArgs(typeArgs , name , c , pos))
+            return bindAll(args ?? Array.Empty<Expr>() , c , pos , name);
         if (parent.FieldMap.TryGetValue(name , out var f))
         {
             if (!checkAccess(f , c , pos))
@@ -1238,7 +1243,7 @@ sealed partial class Checker
                         bindExpr(a , c);
                 return bad(new NameExpr { Name = name , Pos = pos });
             }
-            return callMethod(self , m , args ?? Array.Empty<Expr>() , c , pos , direct: true);
+            return callMethod(self , m , args ?? Array.Empty<Expr>() , c , pos , direct: true , typeArgs: typeArgs);
         }
         if (parent.Properties.TryGetValue(name , out var p))
         {

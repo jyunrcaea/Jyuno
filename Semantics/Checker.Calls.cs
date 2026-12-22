@@ -11,7 +11,7 @@ sealed partial class Checker
     BExpr bindCall(CallExpr call , Ctx c , JType? expected)
     {
         if (call.Callee is MemberExpr { Target: BaseExpr } bm)
-            return bindBaseMember(bm.Name , call.Args , c , bm.Pos);
+            return bindBaseMember(bm.Name , call.Args , c , bm.Pos , bm.TypeArgs);
         Symbol? sym = call.Callee is NameExpr or MemberExpr ? tryResolveSymbol(call.Callee , c) : null;
         if (resolveFailed)
         {
@@ -25,7 +25,7 @@ sealed partial class Checker
         if (typeArgs is not null && sym is not null && sym is not (FunctionSymbol { TypeParams: not null } or TypeSymbol { IsTemplate: true }))
         {
             string name = call.Callee is NameExpr ne ? ne.Name : ((MemberExpr)call.Callee).Name;
-            error(c , call.Callee.Pos , $"'{name}'은(는) 제네릭 함수나 타입이 아니라서 타입 인자를 쓸수 없습니다.");
+            noTypeArgs(typeArgs , name , c , call.Callee.Pos);
             return bindAll(call.Args , c , call.Pos , name);
         }
         switch (sym)
@@ -96,6 +96,8 @@ sealed partial class Checker
                 settle(target.Type);
                 if (Unifier.UserOf(target.Type) is TypeSymbol ut)
                     return callUserMember(target , ut , m , call.Args , c , call.Pos);
+                if (!noTypeArgs(m.TypeArgs , m.Name , c , m.Pos))
+                    return bindAll(call.Args , c , call.Pos , m.Name);
                 if (extension(target , m.Name) is LibraryFunctionSymbol ext)
                     return callLibrary(ext , withReceiver(target , call.Args) , c , call.Pos , expected);
                 var callee = bindMember(target , m.Name , false , c , m.Pos);
@@ -125,6 +127,8 @@ sealed partial class Checker
             if (checkAccess(method , c , m.Pos))
                 return callMethod(target , method , args , c , pos , typeArgs: m.TypeArgs);
         }
+        else if ((t.FieldMap.ContainsKey(m.Name) || t.Properties.ContainsKey(m.Name)) && !noTypeArgs(m.TypeArgs , m.Name , c , m.Pos))
+            return bindAll(args , c , pos , m.Name);
         else if (t.FieldMap.TryGetValue(m.Name , out var fs))
         {
             if (checkAccess(fs , c , m.Pos))
@@ -608,6 +612,9 @@ sealed partial class Checker
             error(c , fr.Pos , "':' 뒤에는 함수 이름이나 함수가 담긴 변수가 필요합니다.");
             return bad(fr);
         }
+        if (sym is not FunctionSymbol { Owner: not null } and not FunctionSymbol { TypeParams: not null } and not TypeSymbol
+            && !noTypeArgs(typeArgsOf(fr.Target) , sym.Name , c , fr.Pos))
+            return bad(fr);
         switch (sym)
         {
             case FunctionSymbol { Owner: not null } method:
@@ -691,6 +698,8 @@ sealed partial class Checker
             return bad(new NameExpr { Name = name , Pos = pos });
         }
         ensureResolved(t);
+        if (t.FieldMap.ContainsKey(name) && !noTypeArgs(typeArgs , name , c , pos))
+            return bad(new NameExpr { Name = name , Pos = pos });
         if (t.FieldMap.TryGetValue(name , out var f))
         {
             // 함수가 담긴 필드는 그 값
@@ -709,6 +718,15 @@ sealed partial class Checker
             return bad(new NameExpr { Name = name , Pos = pos });
         }
         return checkAccess(m , c , pos) ? methodValue(receiver , m , c , eft , pos , typeArgs) : bad(new NameExpr { Name = name , Pos = pos });
+    }
+
+    /// <summary>제네릭이 아닌 이름(필드, 변수, 라이브러리 함수 등)에 타입 인자를 적었으면 오류 (적지 않았으면 true)</summary>
+    bool noTypeArgs(IReadOnlyList<TypeSyntax>? typeArgs , string name , Ctx c , SourcePos pos)
+    {
+        if (typeArgs is null)
+            return true;
+        error(c , pos , $"'{name}'은(는) 제네릭 함수나 타입이 아니라서 타입 인자를 쓸수 없습니다.");
+        return false;
     }
 
     /// <summary>이름 뒤에 적은 타입 인자 <c>Max&lt;int&gt;</c>, <c>b.Map&lt;string&gt;</c> (없으면 null)</summary>

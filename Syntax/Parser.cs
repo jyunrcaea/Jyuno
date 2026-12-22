@@ -526,12 +526,21 @@ public sealed class Parser
                 if (after is TokenKind.NewLine or TokenKind.End or TokenKind.RBrace && known)
                     return true;
             }
+            // 'Geo.Box<int> b = ...': 점으로 이은 제네릭 타입. '=' 말고는 이 파일이 선언한 타입일 때만 ('b.Map<int> f'는 메서드 호출)
+            if (i > 0)
+                return peek(i + 1).Kind == TokenKind.Less && !peek(i + 1).SpaceBefore && typedDeclarationAhead(assignOnly: !dottedTypeNames.Contains(path));
         }
         // 제네릭(<), 배열([]), null 가능(?) 표시가 있는 타입만 (그냥 'Foo bar'는 함수 호출)
         var second = peek(1);
         if (second.Kind != TokenKind.Less && second.Kind != TokenKind.Question
             && !(second.Kind == TokenKind.LBracket && !second.SpaceBefore && peek(2).Kind == TokenKind.RBracket))
             return false;
+        return typedDeclarationAhead(assignOnly: false);
+    }
+
+    /// <summary>타입 표기 뒤에 선언하는 이름이 오는지 (미리보기, 위치를 바꾸지 않음). <paramref name="assignOnly"/>: '타입 이름 =' 만</summary>
+    bool typedDeclarationAhead(bool assignOnly)
+    {
         var save = mark();
         int diags = diagnostics.Count;
         try
@@ -543,6 +552,8 @@ public sealed class Parser
             if (!at(TokenKind.Identifier))
                 return false;
             var after = peek(1).Kind;
+            if (assignOnly)
+                return after == TokenKind.Assign;
             // 'List<U> Map<T, U> { ... }'
             if (after == TokenKind.Less && !peek(1).SpaceBefore && typeParametersThenBrace(1))
                 return true;

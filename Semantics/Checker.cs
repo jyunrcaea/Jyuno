@@ -63,6 +63,7 @@ sealed partial class Checker
     public void CheckUnit(UnitInfo unit , bool interactive = false)
     {
         unit.Checking = true;
+        runaway.Clear();
         var top = new BodyInfo { IsTopLevel = true , Unit = unit , Return = PrimType.Object , Name = unit.File ?? "(코드)" };
         unit.TopLevel = top;
         var scope = new Scope(null , top);
@@ -78,6 +79,7 @@ sealed partial class Checker
         }
         declareTypes(unit , unit.Syntax.Statements , program.Root , topLevel: true);
         declare(unit , unit.Syntax.Statements , program.Root , topLevel: true);
+        checkPendingConstraints(unit);
         collectGlobals(unit , unit.Syntax.Statements , c);
         bindNamespaceConsts(unit , unit.Syntax.Statements , program.Root);
         resolveUsings(unit);
