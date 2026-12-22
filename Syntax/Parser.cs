@@ -526,12 +526,21 @@ public sealed class Parser
                 if (after is TokenKind.NewLine or TokenKind.End or TokenKind.RBrace && known)
                     return true;
             }
+            // 'Geo.Box<int> b = ...': 점으로 이은 제네릭 타입. '=' 말고는 이 파일이 선언한 타입일 때만 ('b.Map<int> f'는 메서드 호출)
+            if (i > 0)
+                return peek(i + 1).Kind == TokenKind.Less && !peek(i + 1).SpaceBefore && typedDeclarationAhead(assignOnly: !dottedTypeNames.Contains(path));
         }
         // 제네릭(<), 배열([]), null 가능(?) 표시가 있는 타입만 (그냥 'Foo bar'는 함수 호출)
         var second = peek(1);
         if (second.Kind != TokenKind.Less && second.Kind != TokenKind.Question
             && !(second.Kind == TokenKind.LBracket && !second.SpaceBefore && peek(2).Kind == TokenKind.RBracket))
             return false;
+        return typedDeclarationAhead(assignOnly: false);
+    }
+
+    /// <summary>타입 표기 뒤에 선언하는 이름이 오는지 (미리보기, 위치를 바꾸지 않음). <paramref name="assignOnly"/>: '타입 이름 =' 만</summary>
+    bool typedDeclarationAhead(bool assignOnly)
+    {
         var save = mark();
         int diags = diagnostics.Count;
         try
@@ -543,6 +552,8 @@ public sealed class Parser
             if (!at(TokenKind.Identifier))
                 return false;
             var after = peek(1).Kind;
+            if (assignOnly)
+                return after == TokenKind.Assign;
             // 'List<U> Map<T, U> { ... }'
             if (after == TokenKind.Less && !peek(1).SpaceBefore && typeParametersThenBrace(1))
                 return true;
@@ -780,15 +791,11 @@ public sealed class Parser
         string name = identifier($"{what} 이름");
         IReadOnlyList<TypeParamDecl> typeParams = Array.Empty<TypeParamDecl>();
         if (at(TokenKind.Less))
-        {
-            if (kind == TypeDeclKind.Interface)
-                throw error(peek().Pos , "인터페이스는 아직 제네릭으로 선언할수 없습니다.");
             typeParams = typeParameters(what);
-        }
         if (!at(TokenKind.LBrace))
             throw error(peek().Pos , $"{what} 본문의 여는 중괄호({{)가 필요합니다.");
         if (kind == TypeDeclKind.Interface)
-            return interfaceBody(name , pos);
+            return withTypeParams(typeParams , () => interfaceBody(name , typeParams , pos));
         // 본문은 람다처럼 '{ 매개변수 =>'로 시작할수 있음 (본문이 곧 생성자)
         LambdaExpr body;
         enterTypeBody = true;
@@ -803,7 +810,7 @@ public sealed class Parser
         return new TypeDecl { Kind = kind , Name = name , TypeParams = typeParams , Params = body.Params , Body = body.Body , Pos = pos };
     }
 
-    Stmt interfaceBody(string name , SourcePos pos)
+    Stmt interfaceBody(string name , IReadOnlyList<TypeParamDecl> typeParams , SourcePos pos)
     {
         var open = next();
         var sigs = new List<MethodSig>();
@@ -833,7 +840,7 @@ public sealed class Parser
         if (!accept(TokenKind.RBrace))
             throw error(open.Pos , "인터페이스의 닫는 중괄호(})가 없습니다.");
         return new TypeDecl {
-            Kind = TypeDeclKind.Interface , Name = name , Signatures = sigs , Bases = bases , Pos = pos ,
+            Kind = TypeDeclKind.Interface , Name = name , TypeParams = typeParams , Signatures = sigs , Bases = bases , Pos = pos ,
             Body = new BlockStmt { Statements = Array.Empty<Stmt>() , Pos = open.Pos , End = close.Pos }
         };
     }
@@ -848,6 +855,8 @@ public sealed class Parser
         if (atIndexerName(0))
             throw error(pos , "인터페이스에는 인덱서를 선언할수 없습니다.");
         string name = identifier("메서드 이름");
+        if (at(TokenKind.Less) && !peek().SpaceBefore)
+            throw error(peek().Pos , "인터페이스 안에는 제네릭 메서드를 선언할수 없습니다. 인터페이스를 제네릭으로 선언하세요. ('interface IName<T> { ... }')");
         var ps = new List<Param>();
         if (at(TokenKind.Comma) && (peek(1).IsKeyword("private") || peek(1) is { Kind: TokenKind.Identifier , Text: "get" or "set" }))
             return interfaceProperty(ret , name , pos);
@@ -1002,14 +1011,19 @@ public sealed class Parser
         }
     }
 
-    // this IPlayable IShow
+    // this IPlayable IShow<int>
     ImplementsStmt implementsStatement()
     {
         var pos = next().Pos;
-        var names = new List<IReadOnlyList<string>>();
+        var types = new List<TypeSyntax>();
         while (at(TokenKind.Identifier))
-            names.Add(qualifiedName());
-        return new ImplementsStmt { Names = names , Pos = pos };
+        {
+            var tpos = peek().Pos;
+            if (!tryType(out var ty) || ty.Nullable || ty.ArrayRank > 0)
+                throw error(tpos , "this 뒤에는 구현할 인터페이스의 이름을 씁니다. ('this IShow', 'this IBox<int>')");
+            types.Add(ty);
+        }
+        return new ImplementsStmt { Types = types , Pos = pos };
     }
 
     List<string> qualifiedName()

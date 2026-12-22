@@ -676,7 +676,7 @@ Console.WriteLine c                  // Cat { Sound = meow, Lives = 9 }
 | 상속 | 클래스 하나 (`base =`) | 구조체 하나 (`base =`) | 인터페이스 여러개 (`this IA IB`) |
 | 메서드 다시 정의 | 됨 (모든 메서드가 가상 함수) | 안 됨 | 선언만 (본문 없음) |
 | 바꾸기 | 업캐스팅은 암묵적, 다운캐스팅은 `x -> T` | 업캐스팅만 (부모 필드만 복사) | 업캐스팅은 암묵적, `x -> T` |
-| 인터페이스 구현 | `this IA IB` | 안 됨 | |
+| 인터페이스 구현 | `this IA IB` | `this IA IB` | |
 
 **선언과 생성자**
 - 클래스, 구조체, 인터페이스는 파일 최상위나 네임스페이스에 선언하고, 선언 위치와 관계없이 씁니다. `import`한 파일의 타입도 씁니다.
@@ -867,14 +867,49 @@ struct Pair<A, B> { A a, B b =>
 - 제네릭 함수의 매개변수에는 타입을 모두 적습니다. 반환 타입은 `auto`로 둘 수 있습니다.
 - 닫힌 타입 `Box<int>`와 `Box<long>`은 다른 타입입니다. 타입 표기에는 타입 인자를 적어야 하고 (`Box<int> b`, `List<Box<int>>`, `Node<T>? Next`), 그냥 `Box`는 오류입니다.
 - 타입 인자마다 본문을 따로 검사합니다 (`auto` 함수처럼, C++의 템플릿과 비슷함). 그래서 `T Twice<T> { T x => x + x }`는 숫자면 더하기, `string`이면 잇기입니다. 제네릭 함수와 타입은 쓰기 전에는 검사하지 않습니다.
+- 멤버의 타입이 닫을 때마다 더 큰 타입 인자로 자기 자신을 다시 닫으면 (`class V<T> { V<List<T>> Wrap { ... } }`) 끝나지 않으므로 컴파일 오류입니다.
 - 실행: Interpret와 JIT는 타입 인자마다 검사한 코드를 실행하고, AOT(Native C#)는 타입 인자마다 C# 메서드와 클래스를 하나씩 만듭니다. Native JS는 타입을 지워서 타입 인자만 다르고 코드가 같은 인스턴스는 함수 하나를 같이 씁니다.
+
+**제네릭 인터페이스**
+
+```
+interface ISource<T> { T Next }
+interface IOrder<T> { int Cmp { T other } }
+
+class Counter<T> { T start, T step =>
+    Cur = start
+    Step = step
+    this ISource<T>                       // 닫을 때 같이 닫음: Counter<int>는 ISource<int>
+    T Next {
+        r = Cur
+        Cur = Cur + Step
+        return r
+    }
+}
+class Ver { int n =>
+    N = n
+    this IOrder<Ver>                      // 닫은 인터페이스를 구현
+    int Cmp { Ver o => N - o.N }
+}
+T Take2<T> { ISource<T> s => s.Next + s.Next }
+Console.WriteLine (Take2 (Counter 1 2))    // 4: T = long (Counter<long>이 ISource<long>을 구현)
+T Biggest<IOrder<T> T> { List<T> xs => ... }   // 제약에 자기 자신을 씀
+```
+
+- 인터페이스도 `interface 이름<T> { ... }`로 제네릭으로 선언합니다. 클래스처럼 타입 인자마다 닫은 인터페이스를 만들고, `ISource<int>`와 `ISource<string>`은 다른 인터페이스입니다. 쓸 때는 타입 인자를 적습니다 (`this ISource<int>`, `ISource<int> s`, `-> ISource<int>`).
+- 부모 인터페이스에도 타입 인자를 씁니다 (`interface IPair<A, B> { this IGet<A> ... }`).
+- 제네릭 타입이 `this ISource<T>`로 구현하면, 타입을 닫을 때 그 인터페이스도 같은 타입 인자로 닫습니다.
+- 타입 인자를 추론할 때 `ISource<T>` 매개변수에 그 인터페이스를 구현한 타입을 넘기면, 구현한 인터페이스의 타입 인자를 씁니다 (같은 틀을 두번 구현했으면 추론하지 않음).
+- 메서드는 이름마다 하나라서, 한 타입이 같은 틀의 인터페이스 둘(`this IShow<int> IShow<string>`)을 같은 이름의 메서드로 구현할 수는 없습니다.
+- 인터페이스 안에는 제네릭 메서드(`U Map<U> { ... }`)를 선언할 수 없습니다. 인터페이스를 제네릭으로 선언합니다. 변성(`in`, `out`)은 없습니다: `ISource<Cat>`은 `ISource<Animal>`이 아닙니다.
+- 스크립트의 클래스와 구조체는 .NET의 제네릭 인터페이스(`IComparable<T>` 등)를 구현할 수 없습니다.
 
 **제약**
 
 ```
 T Sum<INumber T> { T[] xs => ... }            // 숫자
 int Count<IEnumerable T> { T xs => ... }      // .NET 인터페이스 (string, 배열, List, ...)
-string ShowAll<IShow T> { List<T> xs => ... } // 스크립트의 인터페이스
+string ShowAll<IShow T> { List<T> xs => ... } // 스크립트의 인터페이스 (제네릭 인터페이스는 IOrder<T> T처럼)
 T Id<struct T> { T x => x }                   // 값 타입 (숫자, char, bool, 구조체, DateTime 등)
 string Name<class T> { T x => ... }           // 참조 타입 (string, 클래스, 인터페이스, List, 배열 등)
 K Pick<IComparable INumber K, class V> { ... } // 한 매개변수에 제약 여럿, 매개변수마다 따로
@@ -886,7 +921,7 @@ K Pick<IComparable INumber K, class V> { ... } // 한 매개변수에 제약 여
 - 그 밖의 .NET 인터페이스(`IEnumerable`, `IEnumerable<T>`, `ICollection`, `IList`, `IReadOnlyList<T>`, `IComparable`, `IComparable<T>`, `IEquatable<T>`, `IFormattable`, `IConvertible`, `IDisposable`, 호스트가 등록한 인터페이스)는 .NET 타입이 그 인터페이스를 구현하는지로 봅니다. 스크립트의 클래스와 구조체는 스크립트의 인터페이스만 구현합니다.
 - 제약은 타입 인자를 고르는 조건입니다. 본문은 타입 인자마다 검사하므로 제약이 없어도 그 타입으로 성립하는 코드는 됩니다.
 
-**아직 안 되는 것**: 제네릭 인터페이스, 제네릭 메서드(타입의 메서드에 `<T>`), 제네릭 타입을 부모로 상속 (`base = Box<int> 1`), 제네릭 타입 안의 연산자 오버로드, 네임스페이스를 붙인 이름에 타입 인자 적기 (`Geo.Max<int> 1 2`, `:Geo.Max<int>`는 `<`를 비교로 읽음: `using Geo` 뒤에 `Max<int>`로 씀. 타입 표기의 `Geo.Box<int>`는 됨).
+**아직 안 되는 것**: 제네릭 메서드(타입의 메서드에 `<T>`), 제네릭 타입을 부모로 상속 (`base = Box<int> 1`), 제네릭 타입 안의 연산자 오버로드, 네임스페이스를 붙인 이름에 타입 인자 적기 (`Geo.Max<int> 1 2`, `:Geo.Max<int>`는 `<`를 비교로 읽음: `using Geo` 뒤에 `Max<int>`로 씀. 타입 표기의 `Geo.Box<int>`는 됨).
 
 ## 13. 아직 없는 것
 

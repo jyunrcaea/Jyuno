@@ -403,10 +403,6 @@ public class GenericTests
             using Jyuno
             class C { T Get<T> { T x => x } }
             """ , "메서드는 아직 제네릭으로 선언할수 없습니다");
-        J.CompileErrorContains("""
-            using Jyuno
-            interface I<T> { T Get }
-            """ , "인터페이스는 아직 제네릭으로 선언할수 없습니다");
     }
 
     [Fact]

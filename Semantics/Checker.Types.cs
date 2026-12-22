@@ -74,7 +74,8 @@ sealed partial class Checker
             sym.Closed = new();
             sym.Index = -1;
             sym.Resolve = null;
-            checkTypeParams(d.TypeParams , unit , ns);
+            // 제약은 파일의 선언을 모두 모은 뒤에 확인 (뒤에 선언한 인터페이스, using과 import로 온 인터페이스)
+            pendingConstraints.Add((unit, d.TypeParams, ns));
             return;
         }
         program.Types.Add(sym);
@@ -147,8 +148,8 @@ sealed partial class Checker
         if (t.IsInterface)
         {
             foreach (var line in d.Bases)
-                foreach (var name in line.Names)
-                    addInterface(t , name , line.Pos);
+                foreach (var ty in line.Types)
+                    addInterface(t , ty , line.Pos);
             foreach (var parent in t.Interfaces)
                 foreach (var m in parent.Slots)
                 {
@@ -237,8 +238,8 @@ sealed partial class Checker
         {
             if (s is not ImplementsStmt im)
                 continue;
-            foreach (var name in im.Names)
-                addInterface(t , name , im.Pos);
+            foreach (var ty in im.Types)
+                addInterface(t , ty , im.Pos);
         }
         // 프로퍼티와 인덱서 (필드보다 먼저: 생성자의 'Day = 1'은 필드를 만들지 않고 프로퍼티에 대입)
         foreach (var s in statements)
@@ -272,18 +273,30 @@ sealed partial class Checker
         program.Functions.Add(ctor);
     }
 
-    void addInterface(TypeSymbol t , IReadOnlyList<string> name , SourcePos pos)
+    void addInterface(TypeSymbol t , TypeSyntax ty , SourcePos pos)
     {
-        var itf = findType(name , t.Unit , t.Namespace);
+        var itf = findType(ty.Name.Split('.') , t.Unit , t.Namespace);
         if (itf is null)
         {
-            error(t.Unit , pos , $"인터페이스 '{string.Join("." , name)}'이(가) 없습니다.");
+            error(t.Unit , pos , $"인터페이스 '{ty.Name}'이(가) 없습니다.");
             return;
         }
         if (!itf.IsInterface)
         {
             error(t.Unit , pos , $"'{itf.FullName}'은(는) 인터페이스가 아닙니다." + (t.IsClass && itf.IsClass ? " 클래스는 'base = 부모'로 상속합니다." : ""));
             return;
+        }
+        if (itf.IsTemplate || ty.Args.Count > 0)
+        {
+            // 제네릭 인터페이스: 타입 인자마다 닫은 인터페이스 (IBox<int>)
+            if (!itf.IsTemplate)
+            {
+                error(t.Unit , ty.Pos , $"'{itf.FullName}'은(는) 제네릭 인터페이스가 아니라서 타입 인자를 쓸수 없습니다.");
+                return;
+            }
+            if (!closingEnds(itf , t.Unit , pos) || resolveType(ty , t.Unit , t.Namespace) is not UserType { Symbol: var closed })
+                return;
+            itf = closed;
         }
         ensureResolved(itf);
         if (itf == t || itf.AllInterfaces.Contains(t) || itf.Resolving)
@@ -296,6 +309,18 @@ sealed partial class Checker
         t.Interfaces.Add(itf);
         t.AllInterfaces.Add(itf);
         t.AllInterfaces.UnionWith(itf.AllInterfaces);
+    }
+
+    /// <summary>
+    /// 부모로 쓰는 제네릭 타입을 닫다가 끝나지 않는지 (<c>interface IA&lt;T&gt; { this IA&lt;List&lt;T&gt;&gt; }</c>): 같은 틀의 닫힌 타입을 정하는 중첩이 너무 깊으면 오류.
+    /// 괜찮으면 true
+    /// </summary>
+    bool closingEnds(TypeSymbol template , UnitInfo unit , SourcePos pos)
+    {
+        if (template.Closed!.Values.Count(x => x.Resolving) < MaxInstanceNesting)
+            return true;
+        error(unit , pos , $"'{template.Name}'의 타입 인자가 상속할 때마다 바뀌어서 끝나지 않습니다.");
+        return false;
     }
 
     // 생성자 본문에서 대입하거나 선언한 이름 (매개변수, for와 catch의 변수 빼고)

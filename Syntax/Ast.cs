@@ -303,10 +303,13 @@ public sealed class BaseStmt : Stmt
     public required IReadOnlyList<Expr> Args { get; init; }
 }
 
-/// <summary><c>this IPlayable IShow</c>: 구현하는 인터페이스 (인터페이스 안에서는 부모 인터페이스)</summary>
+/// <summary><c>this IPlayable IShow&lt;int&gt;</c>: 구현하는 인터페이스 (인터페이스 안에서는 부모 인터페이스)</summary>
 public sealed class ImplementsStmt : Stmt
 {
-    public required IReadOnlyList<IReadOnlyList<string>> Names { get; init; }
+    /// <summary>인터페이스마다 타입 표기 (제네릭 인터페이스는 타입 인자를 적음)</summary>
+    public required IReadOnlyList<TypeSyntax> Types { get; init; }
+    /// <summary>인터페이스마다 점으로 나눈 이름 (타입 인자 빼고)</summary>
+    public IReadOnlyList<IReadOnlyList<string>> Names => Types.Select(t => (IReadOnlyList<string>)t.Name.Split('.')).ToList();
 }
 
 public sealed class NamespaceDecl : Stmt

@@ -75,6 +75,16 @@ sealed partial class Checker
         }
     }
 
+    /// <summary>선언을 모두 모은 뒤에 제약을 확인할 타입 매개변수 목록</summary>
+    readonly List<(UnitInfo unit, IReadOnlyList<TypeParamDecl> tps, NamespaceSymbol ns)> pendingConstraints = new();
+
+    void checkPendingConstraints(UnitInfo unit)
+    {
+        foreach (var (u, tps, ns) in pendingConstraints.Where(p => p.unit == unit).ToList())
+            checkTypeParams(tps , u , ns);
+        pendingConstraints.RemoveAll(p => p.unit == unit);
+    }
+
     static bool mentionsVoid(TypeSyntax t) => t.Name == "void" || t.Args.Any(mentionsVoid);
 
     bool knownConstraint(TypeSyntax c , UnitInfo unit , NamespaceSymbol ns , IReadOnlyList<TypeParamDecl> tps)
@@ -83,8 +93,8 @@ sealed partial class Checker
             return false;
         if (GenericMath.IsName(c.Name))
             return c.Args.Count == 0 || c.Args.Count == 1 && c.Args[0].Args.Count == 0;
-        if (c.Args.Count == 0 && findType(c.Name.Split('.') , unit , ns) is { IsInterface: true })
-            return true;
+        if (findType(c.Name.Split('.') , unit , ns) is { IsInterface: true } itf)
+            return (itf.TypeParams?.Count ?? 0) == c.Args.Count;
         return clrInterface(c.Name , c.Args.Count) is not null;
     }
 
@@ -149,8 +159,19 @@ sealed partial class Checker
     {
         if (GenericMath.IsName(c.Name))
             return arg is PrimType p && GenericMath.Satisfies(p.Clr , c.Name);
-        if (c.Args.Count == 0 && findType(c.Name.Split('.') , unit , ns) is { IsInterface: true } itf)
-            return arg is UserType u && u.Symbol.IsA(itf);
+        if (findType(c.Name.Split('.') , unit , ns) is { IsInterface: true } itf)
+        {
+            if (arg is not UserType u)
+                return false;
+            // 제네릭 인터페이스 (IBox<T>, 자기 참조 IComparer<T> T): 타입 매개변수에 타입 인자를 넣어 닫은 인터페이스
+            if (itf.IsTemplate)
+            {
+                if (withEnv(env , () => resolveType(c , unit , ns)) is not UserType { Symbol: var closed })
+                    return false;
+                itf = closed;
+            }
+            return u.Symbol.IsA(itf);
+        }
         var clr = clrInterface(c.Name , c.Args.Count);
         if (clr is null || arg is UserType or TypeVar)
             return false;
@@ -165,6 +186,36 @@ sealed partial class Checker
     }
 
     // ================= 제네릭 타입 =================
+
+    /// <summary>닫는 타입 인자의 크기(타입 이름의 개수)와 틀 하나를 닫은 타입 수의 한도: 끝나지 않는 닫기를 오류로 알림</summary>
+    const int MaxTypeSize = 64, MaxClosedTypes = 1000;
+    /// <summary>한도를 넘은 틀 (오류는 한 번만)</summary>
+    readonly HashSet<TypeSymbol> runaway = new();
+
+    /// <summary>실패한 컴파일(REPL 조각)이 되돌린 닫힌 타입이 아닌지</summary>
+    bool isLive(TypeSymbol closed) => closed.Index < program.Types.Count && program.Types[closed.Index] == closed;
+
+    /// <summary>타입에 들어 있는 타입 이름의 개수 (<paramref name="limit"/>을 넘으면 더 세지 않음)</summary>
+    static int typeSize(JType t , int limit)
+    {
+        int size = 1;
+        void add(IEnumerable<JType> parts)
+        {
+            foreach (var p in parts)
+                if (size <= limit)
+                    size += typeSize(p , limit - size);
+        }
+        switch (t.Find())
+        {
+            case NullableType n: add(new[] { n.Inner }); break;
+            case ListType l: add(new[] { l.Element }); break;
+            case ArrayType a: add(new[] { a.Element }); break;
+            case FuncType f: add(f.Params.Append(f.Return)); break;
+            case ClrType c: add(c.Args); break;
+            case UserType { Symbol.TypeArgs: JType[] args }: add(args); break;
+        }
+        return size;
+    }
 
     /// <summary>제네릭 타입의 틀에 타입 인자를 넣은 닫힌 타입 <c>Box&lt;int&gt;</c> (타입 인자마다 하나)</summary>
     JType close(TypeSymbol template , IReadOnlyList<JType> args , UnitInfo unit , SourcePos pos)
@@ -183,8 +234,17 @@ sealed partial class Checker
                 Unifier.Resolve(a);
         }
         string key = showArgs(args);
-        if (template.Closed!.TryGetValue(key , out var closed) && closed.Index < program.Types.Count && program.Types[closed.Index] == closed)
+        if (template.Closed!.TryGetValue(key , out var closed) && isLive(closed))
             return closed.Type;
+        // 멤버가 닫을 때마다 더 큰 타입 인자로 자기 틀을 다시 닫으면 (class V<T> { V<List<T>> Wrap { ... } }) 끝나지 않음
+        if (runaway.Contains(template))
+            return PrimType.Object;
+        if (args.Sum(a => typeSize(a , MaxTypeSize)) > MaxTypeSize || template.Closed.Count >= MaxClosedTypes && template.Closed.Values.Count(isLive) >= MaxClosedTypes)
+        {
+            runaway.Add(template);
+            error(template.Unit , template.Decl.Pos , $"'{template.Name}'을(를) 닫을 때마다 새로운 타입 인자로 다시 닫아서 끝나지 않습니다. (멤버의 타입에 '{template.Name}<List<T>>'처럼 더 큰 타입 인자를 쓰는 곳을 확인하세요)");
+            return PrimType.Object;
+        }
         if (!satisfies(tps , args , template.Unit , template.Namespace , null , $"'{template.Name}'" , unit , pos))
             return PrimType.Object;
         var arr = args.Select(a => a.Find()).ToArray();
@@ -397,7 +457,7 @@ sealed partial class Checker
         }
         if (findType(s.Name.Split('.') , unit , ns) is { IsTemplate: true } template)
         {
-            if (actual is UserType { Symbol: { Template: var tmpl , TypeArgs: var targs } } && tmpl == template && targs!.Length == s.Args.Count)
+            if (actual is UserType ua && closedAs(ua.Symbol , template) is { TypeArgs: var targs } && targs!.Length == s.Args.Count)
                 for (int i = 0 ; i < targs.Length ; i++)
                     match(s.Args[i] , targs[i] , vars , unit , ns);
             return;
@@ -405,6 +465,30 @@ sealed partial class Checker
         if (actual is ClrType ct && program.Runtime.Registry.Names.TryGetValue(s.Name , out var lib) && ct.Definition == lib && ct.Args.Count == s.Args.Count)
             for (int i = 0 ; i < ct.Args.Count ; i++)
                 match(s.Args[i] , ct.Args[i] , vars , unit , ns);
+    }
+
+    /// <summary>
+    /// <paramref name="t"/>가 틀 <paramref name="template"/>을 닫은 타입이거나, 그것을 부모로 두거나 구현하면 그 닫힌 타입 (C#처럼 하나일 때만).
+    /// <c>ISource&lt;T&gt;</c> 매개변수에 <c>Counter&lt;int&gt;</c>를 넘기면 T = int
+    /// </summary>
+    static TypeSymbol? closedAs(TypeSymbol t , TypeSymbol template)
+    {
+        if (t.Template == template)
+            return t;
+        if (!t.Resolved)
+            t.Resolve?.Invoke(t);
+        for (var b = t.Base ; b is not null ; b = b.Base)
+            if (b.Template == template)
+                return b;
+        TypeSymbol? found = null;
+        foreach (var itf in t.AllInterfaces)
+            if (itf.Template == template)
+            {
+                if (found is not null)
+                    return null;
+                found = itf;
+            }
+        return found;
     }
 
     void matchLeaf(TypeVar v , JType actual)
