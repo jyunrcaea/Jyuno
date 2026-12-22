@@ -154,4 +154,80 @@ public class GenericMethodTests
             }
             """ , "매개변수가 다릅니다");
     }
+
+    [Fact]
+    public void BaseAndInheritedGenericMethods()
+    {
+        J.Lines("""
+            using Jyuno
+            class A { U Id<U> { U x => x } }
+            class B { base = A
+                string Both { return (base.Id<string> "b") + (Id<string> "c") + (base.Id "d") }
+            }
+            struct P { int x =>
+                X = x
+                void Add<INumber U> { U d => X += (int)d }
+            }
+            struct Q { int x => base = P x
+                Y = 1
+            }
+            b = B
+            Console.WriteLine b.Both
+            q = Q 1
+            q.Add 4
+            Console.WriteLine (q.X + q.Y)
+            class E { int None<U> {
+                List<U> r = List.New
+                return r.Count
+            } }
+            e = E
+            Console.WriteLine e.None<string>
+            """ , "bcd" , "6" , "0");
+        J.CompileErrorContains("""
+            class A { U Id<U> { U x => x } }
+            class B { base = A
+                string T { return base.Id<int, int> "b" }
+            }
+            """ , "타입 인자 1개가 필요합니다");
+    }
+
+    [Fact]
+    public void MethodConstraintMayNameInterfaceDeclaredLater()
+    {
+        J.Lines("""
+            using Jyuno
+            class C { string S<IShow T> { T x => x.Show } }
+            interface IShow { string Show }
+            class A { this IShow
+                string Show { return "a" }
+            }
+            c = C
+            Console.WriteLine (c.S A)
+            """ , "a");
+    }
+
+    [Theory]
+    [InlineData("y = c.F<int>")]
+    [InlineData("y = c.G<int> 3")]
+    [InlineData("y = c.P<int>")]
+    [InlineData("y = :c.G<int>")]
+    [InlineData("List<int> xs = [1]\nxs.Add<string> 3")]
+    [InlineData("s = \"a\"\ny = s.Length<int>")]
+    [InlineData("n = 1\ny = n<int>")]
+    [InlineData("int Plain { int x => x }\ny = :Plain<int>")]
+    [InlineData("class D { base = C\n int T { return base.F<int> }\n}")]
+    public void TypeArgumentsOnNonGenericNamesAreErrors(string use)
+    {
+        // 적은 타입 인자를 조용히 무시하지 않음
+        J.CompileErrorContains("""
+            using Jyuno
+            class C {
+                F = 1
+                Func<int, int> G = { x => x }
+                int P, get { return 1 }
+            }
+            c = C
+
+            """ + use , "제네릭 함수나 타입이 아니라서 타입 인자를 쓸수 없습니다");
+    }
 }

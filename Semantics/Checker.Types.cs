@@ -63,7 +63,7 @@ sealed partial class Checker
             foreach (var p in f.Params)
                 if (p.Type is null)
                     error(unit , p.Pos , $"제네릭 메서드의 매개변수에는 타입을 적어야 합니다. (예: 'T {p.Name}')");
-            checkTypeParams(f.TypeParams , unit , ns);
+            pendingConstraints.Add((unit, f.TypeParams, ns));
         }
     }
 
@@ -996,6 +996,8 @@ sealed partial class Checker
     BExpr bindUserMember(BExpr target , TypeSymbol t , string name , bool nullConditional , Ctx c , SourcePos pos , IReadOnlyList<TypeSyntax>? typeArgs = null)
     {
         ensureResolved(t);
+        if ((t.FieldMap.ContainsKey(name) || t.Properties.ContainsKey(name)) && !noTypeArgs(typeArgs , name , c , pos))
+            return bad(new NameExpr { Name = name , Pos = pos });
         if (t.FieldMap.TryGetValue(name , out var f))
             return checkAccess(f , c , pos) ? field(target , f , nullConditional , pos) : bad(new NameExpr { Name = name , Pos = pos });
         if (t.Methods.TryGetValue(name , out var m))
@@ -1211,7 +1213,7 @@ sealed partial class Checker
     }
 
     /// <summary><c>base.Name</c>: 필드는 this의 필드, 메서드는 부모의 것을 바로 부름</summary>
-    BExpr bindBaseMember(string name , IReadOnlyList<Expr>? args , Ctx c , SourcePos pos)
+    BExpr bindBaseMember(string name , IReadOnlyList<Expr>? args , Ctx c , SourcePos pos , IReadOnlyList<TypeSyntax>? typeArgs = null)
     {
         var self = thisRead(c , pos , quiet: true);
         var parent = c.Owner?.Base;
@@ -1223,6 +1225,8 @@ sealed partial class Checker
                     bindExpr(a , c);
             return bad(new NameExpr { Name = name , Pos = pos });
         }
+        if ((parent.FieldMap.ContainsKey(name) || parent.Properties.ContainsKey(name)) && !noTypeArgs(typeArgs , name , c , pos))
+            return bindAll(args ?? Array.Empty<Expr>() , c , pos , name);
         if (parent.FieldMap.TryGetValue(name , out var f))
         {
             if (!checkAccess(f , c , pos))
@@ -1239,7 +1243,7 @@ sealed partial class Checker
                         bindExpr(a , c);
                 return bad(new NameExpr { Name = name , Pos = pos });
             }
-            return callMethod(self , m , args ?? Array.Empty<Expr>() , c , pos , direct: true);
+            return callMethod(self , m , args ?? Array.Empty<Expr>() , c , pos , direct: true , typeArgs: typeArgs);
         }
         if (parent.Properties.TryGetValue(name , out var p))
         {
