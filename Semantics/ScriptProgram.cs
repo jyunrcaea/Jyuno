@@ -205,6 +205,10 @@ sealed class ScriptProgram
                 f.Instances.RemoveAll(i => i.Index >= instances);
             p.Instances.RemoveRange(instances , p.Instances.Count - instances);
             p.Functions.RemoveRange(functions , p.Functions.Count - functions);
+            // 연산자 오버로드 (선언한 것과 제네릭 타입을 닫으며 등록한 것)
+            var alive = new HashSet<FunctionSymbol>(p.Functions);
+            foreach (var list in p.Operators.Values)
+                list.RemoveAll(f => !alive.Contains(f));
             p.Types.RemoveRange(types , p.Types.Count - types);
             p.Globals.RemoveRange(globals , p.Globals.Count - globals);
             p.Consts.RemoveRange(consts , p.Consts.Count - consts);
