@@ -201,7 +201,7 @@ sealed partial class Checker
                     error(unit , b.Type.Pos , $"'{parent.Name}'은(는) 제네릭 타입이라서 부모로 쓸 때 타입 인자를 적어야 합니다. (예: base = {parent.Name}<{string.Join(", " , parent.TypeParams!.Select(tp => typeEnv?.ContainsKey(tp.Name) == true ? tp.Name : "int"))}> ...)");
                     continue;
                 }
-                if (!closingTooDeep(parent , unit , b.Pos))
+                if (!closingEnds(parent , unit , b.Pos))
                     continue;
                 var closedParent = close(parent , typeArgs.Select(a => resolveType(a , unit , ns)).ToArray() , unit , b.Type.Pos);
                 if (closedParent is not UserType { Symbol: var cp })
