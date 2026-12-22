@@ -74,7 +74,8 @@ sealed partial class Checker
             sym.Closed = new();
             sym.Index = -1;
             sym.Resolve = null;
-            checkTypeParams(d.TypeParams , unit , ns);
+            // 제약은 파일의 선언을 모두 모은 뒤에 확인 (뒤에 선언한 인터페이스, using과 import로 온 인터페이스)
+            pendingConstraints.Add((unit, d.TypeParams, ns));
             return;
         }
         program.Types.Add(sym);
@@ -293,7 +294,7 @@ sealed partial class Checker
                 error(t.Unit , ty.Pos , $"'{itf.FullName}'은(는) 제네릭 인터페이스가 아니라서 타입 인자를 쓸수 없습니다.");
                 return;
             }
-            if (!closingTooDeep(itf , t.Unit , pos) || resolveType(ty , t.Unit , t.Namespace) is not UserType { Symbol: var closed })
+            if (!closingEnds(itf , t.Unit , pos) || resolveType(ty , t.Unit , t.Namespace) is not UserType { Symbol: var closed })
                 return;
             itf = closed;
         }
@@ -314,7 +315,7 @@ sealed partial class Checker
     /// 부모로 쓰는 제네릭 타입을 닫다가 끝나지 않는지 (<c>interface IA&lt;T&gt; { this IA&lt;List&lt;T&gt;&gt; }</c>): 같은 틀의 닫힌 타입을 정하는 중첩이 너무 깊으면 오류.
     /// 괜찮으면 true
     /// </summary>
-    bool closingTooDeep(TypeSymbol template , UnitInfo unit , SourcePos pos)
+    bool closingEnds(TypeSymbol template , UnitInfo unit , SourcePos pos)
     {
         if (template.Closed!.Values.Count(x => x.Resolving) < MaxInstanceNesting)
             return true;
