@@ -211,4 +211,70 @@ public class GenericInterfaceTests
             class C { this IA<int> }
             """ , "끝나지 않습니다");
     }
+
+    [Fact]
+    public void ConstraintsMayNameInterfacesDeclaredLater()
+    {
+        J.Lines("""
+            using Jyuno
+            using Geo
+            class Keep<IShow T> { T x => X = x }
+            class Area<IShape<T> T> { T x => X = x }
+            interface IShow { string Show }
+            class A { this IShow
+                string Show { return "a" }
+            }
+            namespace Geo { interface IShape<T> { int Size } }
+            class Sq { this IShape<Sq>
+                int Size { return 9 }
+            }
+            k = Keep A
+            Console.WriteLine k.X.Show
+            s = Area Sq
+            Console.WriteLine s.X.Size
+            """ , "a" , "9");
+        J.CompileErrorContains("class C<INope T> { T x => X = x }" , "제약 'INope'을(를) 알수 없습니다");
+    }
+
+    [Fact]
+    public void NamespacedGenericTypeDeclarations()
+    {
+        J.Lines("""
+            using Jyuno
+            namespace Geo {
+                interface IGet<T> { T Get }
+                class Box<T> { T v => V = v }
+            }
+            class Four { this Geo.IGet<int>
+                int Get { return 4 }
+            }
+            Geo.IGet<int> g = Four
+            Geo.Box<string> b = Geo.Box "x"
+            Geo.Box<int> Make { int n => return Geo.Box n }
+            Console.WriteLine g.Get
+            Console.WriteLine b.V
+            Console.WriteLine (Make 3).V
+            """ , "4" , "x" , "3");
+    }
+
+    [Theory]
+    [InlineData("V<List<T>> Wrap { return V [X] }")]
+    [InlineData("V<Func<T, T>> Wrap { return default }")]
+    [InlineData("V<List<T>>? Next = null")]
+    [InlineData("""
+        V<List<T>> A { return V [X] }
+            V<T[]> B { return V [X] }
+        """)]
+    public void ClosingThatNeverEndsIsAnError(string member)
+    {
+        // 닫을 때마다 더 큰 타입으로 자기 자신을 다시 닫음: 멈추지 않는 대신 오류 하나
+        var e = J.CompileError($$"""
+            class V<T> { T x =>
+                X = x
+                {{member}}
+            }
+            v = V 1
+            """);
+        Assert.Single(e.Errors , d => d.Message.Contains("끝나지 않습니다"));
+    }
 }
