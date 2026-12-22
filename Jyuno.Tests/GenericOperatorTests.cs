@@ -86,4 +86,49 @@ public class GenericOperatorTests
             }
             """ , "그 타입 자신(Pair<A, B>)이어야 합니다");
     }
+
+    [Fact]
+    public void OperatorThatNeverStopsClosingIsAnError()
+    {
+        // V<int>를 닫으면 V<List<int>>, V<List<List<int>>>, ...: 스택이 넘치는 대신 오류 하나
+        var e = J.CompileError("""
+            struct V<T> { T x =>
+                X = x
+                V<List<T>> operator+ { V<T> a, V<T> b => V [a.X, b.X] }
+            }
+            v = (V 1) + (V 2)
+            """);
+        Assert.Single(e.Errors , d => d.Message.Contains("끝나지 않습니다"));
+    }
+
+    [Fact]
+    public void ChildUsesClosedParentOperatorAndPrivateMembers()
+    {
+        J.Lines("""
+            using Jyuno
+            class V<T> { T x =>
+                private X = x
+                T Get { return X }
+                V<T> operator+ { V<T> a, V<T> b => V (a.X + b.X) }
+            }
+            class W { int x => base = V<int> x }
+            Console.WriteLine ((W 1) + (W 2)).Get
+            T Sum<T> { V<T> a, V<T> b => (a + b).Get }
+            Console.WriteLine (Sum (V 1.5) (V 2.5))
+            """ , "3" , "4");
+    }
+
+    [Fact]
+    public void FailedReplFragmentLeavesNoOperators()
+    {
+        var repl = new Runtime().CreateRepl();
+        repl.Execute("struct V<T> { T x =>\n X = x\n V<T> operator+ { V<T> a, V<T> b => V (a.X + b.X) }\n}");
+        Assert.Throws<JyunoCompileException>(() => repl.Execute("(V<int> 1) + (V<int> 2) + nope"));
+        Assert.Equal(3 , repl.Execute("((V<int> 1) + (V<int> 2)).X"));
+        // 실패한 조각이 선언한 연산자도 되돌려서 다시 선언할수 있음
+        const string plain = "struct P { int x => X = x }\nP operator+ { P a, P b => P (a.X + b.X) }\n";
+        Assert.Throws<JyunoCompileException>(() => repl.Execute(plain + "nope"));
+        repl.Execute(plain);
+        Assert.Equal(5 , repl.Execute("((P 2) + (P 3)).X"));
+    }
 }
