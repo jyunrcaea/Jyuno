@@ -311,8 +311,10 @@ sealed partial class Checker
     }
 
     /// <summary>제네릭 함수 호출 <c>Max 1 2</c>, <c>Max&lt;long&gt; 1 2</c></summary>
-    BExpr callGeneric(FunctionSymbol f , IReadOnlyList<Expr> args , IReadOnlyList<TypeSyntax>? explicitArgs , Ctx c , SourcePos pos)
+    BExpr callGeneric(FunctionSymbol f , IReadOnlyList<Expr> args , IReadOnlyList<TypeSyntax>? explicitArgs , Ctx c , SourcePos pos , BExpr? receiver = null)
     {
+        // 제네릭 메서드는 인스턴스의 첫 매개변수가 this
+        int self = receiver is null ? 0 : 1;
         var ps = f.Decl.Params;
         var tps = f.TypeParams!;
         if (args.Count != ps.Count)
@@ -338,10 +340,10 @@ sealed partial class Checker
             bound = new BExpr[ps.Count];
             for (int i = 0 ; i < ps.Count ; i++)
                 if (!deferred(args[i]))
-                    bound[i] = bindExpr(args[i] , c , expected: inst.ParamTypes[i]);
+                    bound[i] = bindExpr(args[i] , c , expected: inst.ParamTypes[i + self]);
             for (int i = 0 ; i < ps.Count ; i++)
                 if (deferred(args[i]))
-                    bound[i] = bindExpr(args[i] , c , expected: inst.ParamTypes[i]);
+                    bound[i] = bindExpr(args[i] , c , expected: inst.ParamTypes[i + self]);
         }
         else
         {
@@ -353,8 +355,11 @@ sealed partial class Checker
                 return bad(new NameExpr { Name = f.Name , Pos = pos });
         }
         for (int i = 0 ; i < ps.Count ; i++)
-            bound[i] = coerce(bound[i] , inst.ParamTypes[i] , c , args[i].Pos , $"'{f.Name}'의 {i + 1}번째 인자");
-        return new BCall { Kind = CallKind.Script , Function = inst , Args = bound.ToList() , Type = inst.ReturnType , Pos = pos };
+            bound[i] = coerce(bound[i] , inst.ParamTypes[i + self] , c , args[i].Pos , $"'{f.Name}'의 {i + 1}번째 인자");
+        var all = bound.ToList();
+        if (receiver is not null)
+            all.Insert(0 , receiver);
+        return new BCall { Kind = CallKind.Script , Function = inst , Args = all , Receiver = receiver is not null , Type = inst.ReturnType , Pos = pos };
     }
 
     /// <summary>
@@ -523,7 +528,9 @@ sealed partial class Checker
             Symbol = f , TypeArgs = typeArgs.Select(a => a.Find()).ToArray() , TypeEnv = env , Index = program.Instances.Count
         };
         withEnv(env , () => {
-            created.ParamTypes = f.Decl.Params.Select(p => resolveType(p.Type! , f.Unit , f.Namespace)).ToArray();
+            var ps = f.Decl.Params.Select(p => resolveType(p.Type! , f.Unit , f.Namespace));
+            // 제네릭 메서드: 첫 매개변수는 this
+            created.ParamTypes = (f.Owner is TypeSymbol owner ? ps.Prepend(owner.Type) : ps).ToArray();
             created.ReturnType = f.Decl.ReturnType is null ? new TypeVar() : resolveType(f.Decl.ReturnType , f.Unit , f.Namespace);
             return 0;
         });
@@ -538,6 +545,9 @@ sealed partial class Checker
     {
         var tps = f.TypeParams!;
         var ps = f.Decl.Params;
+        // 제네릭 메서드의 함수 값은 this를 뺀 인자 타입
+        if (f.Owner is not null && argTypes.Count == ps.Count + 1)
+            argTypes = argTypes.Skip(1).ToList();
         if (argTypes.Count != ps.Count || ps.Any(p => p.Type is null))
             return null;
         var vars = new Dictionary<string , JType>();

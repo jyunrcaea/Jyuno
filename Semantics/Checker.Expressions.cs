@@ -43,7 +43,7 @@ sealed partial class Checker
             case AsExpr a:
                 return bindAs(a , c);
             case MemberExpr { Target: BaseExpr } bm:
-                return bindBaseMember(bm.Name , null , c , bm.Pos);
+                return bindBaseMember(bm.Name , null , c , bm.Pos , bm.TypeArgs);
             case MemberExpr m:
             {
                 var sym = tryResolveSymbol(m , c);
@@ -61,8 +61,10 @@ sealed partial class Checker
                         error(c , m.Pos , $"null일수 있는 값('{target.Type.Find().Show()}')의 멤버는 '?.{m.Name}'로 쓰거나 null을 먼저 확인하세요.");
                         return bad(e);
                     }
-                    return bindUserMember(target , ut , m.Name , m.NullConditional , c , m.Pos);
+                    return bindUserMember(target , ut , m.Name , m.NullConditional , c , m.Pos , m.TypeArgs);
                 }
+                if (target is not BError && !noTypeArgs(m.TypeArgs , m.Name , c , m.Pos))
+                    return bad(e);
                 // 값의 멤버가 먼저, 없으면 멤버 호출 (x.F는 F x)
                 if (!m.NullConditional && memberType(target.Type.Find() , m.Name) is null && extension(target , m.Name) is LibraryFunctionSymbol ext)
                     return callLibrary(ext , withReceiver(target , Array.Empty<Expr>()) , c , m.Pos , expected);
@@ -246,6 +248,9 @@ sealed partial class Checker
     /// <summary>이름을 값 자리에 씀: 변수는 값, 함수는 인자 없는 호출 (함수가 담긴 변수도 호출)</summary>
     BExpr useSymbol(Symbol sym , Expr e , Ctx c , string name , JType? expected = null)
     {
+        if (sym is not FunctionSymbol { Owner: not null } and not FunctionSymbol { TypeParams: not null } and not TypeSymbol { IsTemplate: true }
+            && !noTypeArgs(typeArgsOf(e) , name , c , e.Pos))
+            return bad(e);
         switch (sym)
         {
             case VariableSymbol v:
@@ -279,7 +284,7 @@ sealed partial class Checker
             case FunctionSymbol { Owner: not null } method:
             {
                 var self = thisRead(c , e.Pos);
-                return self is null || !checkAccess(method , c , e.Pos) ? bad(e) : callMethod(self , method , Array.Empty<Expr>() , c , e.Pos);
+                return self is null || !checkAccess(method , c , e.Pos) ? bad(e) : callMethod(self , method , Array.Empty<Expr>() , c , e.Pos , typeArgs: typeArgsOf(e));
             }
             case ScriptPropertySymbol prop:
             {
@@ -290,11 +295,11 @@ sealed partial class Checker
                 return read.Type.Find() is FuncType ? invokeDelegate(read , new List<Expr>() , c , e.Pos) : read;
             }
             case TypeSymbol { IsTemplate: true } gt:
-                return bindGenericNew(gt , (e as NameExpr)?.TypeArgs , Array.Empty<Expr>() , c , e.Pos , expected);
+                return bindGenericNew(gt , typeArgsOf(e) , Array.Empty<Expr>() , c , e.Pos , expected);
             case TypeSymbol t:
                 return bindNew(t , Array.Empty<Expr>() , c , e.Pos);
             case FunctionSymbol { TypeParams: not null } gf:
-                return callGeneric(gf , new List<Expr>() , (e as NameExpr)?.TypeArgs , c , e.Pos);
+                return callGeneric(gf , new List<Expr>() , typeArgsOf(e) , c , e.Pos);
             case FunctionSymbol f:
                 return callScript(f , new List<Expr>() , c , e.Pos , null);
             case LibraryFunctionSymbol lf:

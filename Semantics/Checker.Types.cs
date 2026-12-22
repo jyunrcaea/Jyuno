@@ -52,6 +52,21 @@ sealed partial class Checker
         }
     }
 
+    /// <summary>제네릭 메서드의 선언 확인 (타입을 쓰지 않아도, 닫힌 타입마다가 아니라 한 번): 타입 매개변수 이름과 제약, 매개변수 타입</summary>
+    void checkGenericMethods(UnitInfo unit , TypeDecl d , NamespaceSymbol ns)
+    {
+        foreach (var f in d.Body.Statements.OfType<FuncDecl>().Where(f => f.TypeParams.Count > 0 && f.Operator is null))
+        {
+            foreach (var tp in f.TypeParams)
+                if (d.TypeParams.Any(o => o.Name == tp.Name))
+                    error(unit , tp.Pos , $"메서드 '{f.Name}'의 타입 매개변수 '{tp.Name}'이(가) 타입 '{d.Name}'의 타입 매개변수와 이름이 같습니다. 다른 이름을 쓰세요.");
+            foreach (var p in f.Params)
+                if (p.Type is null)
+                    error(unit , p.Pos , $"제네릭 메서드의 매개변수에는 타입을 적어야 합니다. (예: 'T {p.Name}')");
+            pendingConstraints.Add((unit, f.TypeParams, ns));
+        }
+    }
+
     void declareType(UnitInfo unit , TypeDecl d , NamespaceSymbol ns , bool topLevel)
     {
         var members = topLevel ? unit.Root : ns.Members;
@@ -67,6 +82,7 @@ sealed partial class Checker
         members[d.Name] = sym;
         if (topLevel)
             unit.Exports[d.Name] = sym;
+        checkGenericMethods(unit , d , ns);
         if (d.TypeParams.Count > 0)
         {
             // 제네릭 타입의 틀: 타입 인자마다 닫힌 타입을 만들어서 씀 (틀은 실행 엔진에 넘기지 않음)
@@ -187,7 +203,7 @@ sealed partial class Checker
             }
             var parts = nameParts(b.Type);
             var parent = parts is null ? null : findType(parts , unit , ns);
-            var typeArgs = (b.Type as NameExpr)?.TypeArgs;
+            var typeArgs = typeArgsOf(b.Type);
             if (parent is not null && (parent.IsTemplate || typeArgs is not null))
             {
                 // 제네릭 부모 (base = Box<T> v, base = Box<int> 1): 부모를 먼저 닫음
@@ -463,18 +479,31 @@ sealed partial class Checker
             error(unit , f.Pos , $"메서드의 매개변수는 {DelegateTypes.MaxParams - 1}개까지입니다.");
             return;
         }
-        if (f.TypeParams.Count > 0)
-        {
-            error(unit , f.Pos , $"메서드는 아직 제네릭으로 선언할수 없습니다. 타입을 제네릭으로 선언하거나 ('class {t.Template?.Name ?? t.Name}<T>') 바깥의 제네릭 함수를 쓰세요.");
-            return;
-        }
         var seen = new HashSet<string>();
         foreach (var p in f.Params)
             if (!seen.Add(p.Name))
                 error(unit , p.Pos , $"매개변수 '{p.Name}'이(가) 두번 있습니다.");
+        if (f.TypeParams.Count > 0)
+        {
+            declareGenericMethod(t , f);
+            return;
+        }
         var declaredParams = new JType?[] { t.Type }.Concat(f.Params.Select(p => p.Type is null ? null : resolveType(p.Type , unit , t.Namespace))).ToArray();
         var declaredReturn = f.ReturnType is null ? null : resolveType(f.ReturnType , unit , t.Namespace);
         addMethod(t , f , declaredParams , declaredReturn , f.Private , null , false);
+    }
+
+    /// <summary>
+    /// 제네릭 메서드 <c>U Map&lt;U&gt; { Func&lt;T, U&gt; f =&gt; ... }</c>: 닫힌 타입과 메서드의 타입 인자마다 인스턴스를 만듦 (바깥의 제네릭 함수와 같음).
+    /// 가상 함수가 아니라서 자식이 다시 정의하거나 인터페이스의 메서드가 될수 없음
+    /// </summary>
+    void declareGenericMethod(TypeSymbol t , FuncDecl f)
+    {
+        var m = addMethod(t , f , new JType?[] { t.Type }.Concat(f.Params.Select(_ => (JType?)null)).ToArray() , null , f.Private , null , false);
+        if (m is null)
+            return;
+        m.TypeParams = f.TypeParams;
+        m.SignaturePending = false;
     }
 
     /// <summary>
@@ -489,13 +518,18 @@ sealed partial class Checker
             DeclaredReturn = declaredReturn , DeclaredParams = declaredParams , Private = isPrivate , Property = property , IsSetter = setter ,
         };
         // 반환 타입은 auto여도 됨 (매개변수 타입이 모두 있으면 인스턴스가 하나)
-        m.Generic = m.DeclaredParams.Any(p => p is null);
+        m.Generic = f.TypeParams.Count > 0 || m.DeclaredParams.Any(p => p is null);
         string title = m.Title;
         if (t.Methods.TryGetValue(f.Name , out var inherited) && !inherited.Private)
         {
             if (isPrivate)
             {
                 error(unit , f.Pos , $"{title}은(는) 부모 '{inherited.Owner!.FullName}'에 있는 public {(property is null ? "메서드" : "접근자")}라서 private으로 다시 정의할수 없습니다.");
+                return null;
+            }
+            if (f.TypeParams.Count > 0 || inherited.TypeParams is not null)
+            {
+                error(unit , f.Pos , $"'{f.Name}'은(는) 부모 '{inherited.Owner!.FullName}'에 있는 메서드입니다. 제네릭 메서드는 가상 함수가 아니라서 다시 정의할수 없습니다. 다른 이름을 쓰세요.");
                 return null;
             }
             if (t.IsStruct)
@@ -895,11 +929,23 @@ sealed partial class Checker
     /// 메서드 호출. 클래스의 메서드는 가상 함수(실행할 때의 타입의 것), 구조체와 base.M은 그 메서드를 바로 부름.
     /// 구조체 값이 변수나 필드가 아니면 복사본에서 부름
     /// </summary>
-    BExpr callMethod(BExpr receiver , FunctionSymbol m , IReadOnlyList<Expr> args , Ctx c , SourcePos pos , bool direct = false)
+    BExpr callMethod(BExpr receiver , FunctionSymbol m , IReadOnlyList<Expr> args , Ctx c , SourcePos pos , bool direct = false , IReadOnlyList<TypeSyntax>? typeArgs = null)
     {
         if (c.Constexpr)
             error(c , pos , "constexpr 함수에서는 메서드를 부를수 없습니다.");
         var owner = m.Owner!;
+        if (typeArgs is not null && m.TypeParams is null)
+        {
+            error(c , pos , $"'{m.Name}'은(는) 제네릭 메서드가 아니라서 타입 인자를 쓸수 없습니다.");
+            return bindAll(args , c , pos , m.Name);
+        }
+        if (m.TypeParams is not null)
+        {
+            // 제네릭 메서드: 닫힌 타입과 메서드의 타입 인자마다 인스턴스 (가상 함수가 아님)
+            if (Unifier.StructOf(receiver.Type) is not null && !isPlace(receiver) && !isFresh(receiver))
+                receiver = new BCopy { Operand = receiver , Type = receiver.Type , Pos = receiver.Pos };
+            return callGeneric(m , args , typeArgs , c , pos , receiver);
+        }
         var bound = bindArgs(m , args , c , pos , m.Title);
         if (bound is null)
             return bad(new NameExpr { Name = m.Name , Pos = pos });
@@ -947,9 +993,11 @@ sealed partial class Checker
     };
 
     /// <summary>값의 멤버 <c>x.Name</c> (필드, 아니면 인자 없는 메서드 호출)</summary>
-    BExpr bindUserMember(BExpr target , TypeSymbol t , string name , bool nullConditional , Ctx c , SourcePos pos)
+    BExpr bindUserMember(BExpr target , TypeSymbol t , string name , bool nullConditional , Ctx c , SourcePos pos , IReadOnlyList<TypeSyntax>? typeArgs = null)
     {
         ensureResolved(t);
+        if ((t.FieldMap.ContainsKey(name) || t.Properties.ContainsKey(name)) && !noTypeArgs(typeArgs , name , c , pos))
+            return bad(new NameExpr { Name = name , Pos = pos });
         if (t.FieldMap.TryGetValue(name , out var f))
             return checkAccess(f , c , pos) ? field(target , f , nullConditional , pos) : bad(new NameExpr { Name = name , Pos = pos });
         if (t.Methods.TryGetValue(name , out var m))
@@ -961,7 +1009,7 @@ sealed partial class Checker
             }
             if (!checkAccess(m , c , pos))
                 return bad(new NameExpr { Name = name , Pos = pos });
-            return callMethod(target , m , Array.Empty<Expr>() , c , pos);
+            return callMethod(target , m , Array.Empty<Expr>() , c , pos , typeArgs: typeArgs);
         }
         if (t.Properties.TryGetValue(name , out var p))
             return nullConditional ? nullConditionalProperty(target , name , c , pos) : readProperty(target , p , Array.Empty<Expr>() , c , pos);
@@ -1165,7 +1213,7 @@ sealed partial class Checker
     }
 
     /// <summary><c>base.Name</c>: 필드는 this의 필드, 메서드는 부모의 것을 바로 부름</summary>
-    BExpr bindBaseMember(string name , IReadOnlyList<Expr>? args , Ctx c , SourcePos pos)
+    BExpr bindBaseMember(string name , IReadOnlyList<Expr>? args , Ctx c , SourcePos pos , IReadOnlyList<TypeSyntax>? typeArgs = null)
     {
         var self = thisRead(c , pos , quiet: true);
         var parent = c.Owner?.Base;
@@ -1177,6 +1225,8 @@ sealed partial class Checker
                     bindExpr(a , c);
             return bad(new NameExpr { Name = name , Pos = pos });
         }
+        if ((parent.FieldMap.ContainsKey(name) || parent.Properties.ContainsKey(name)) && !noTypeArgs(typeArgs , name , c , pos))
+            return bindAll(args ?? Array.Empty<Expr>() , c , pos , name);
         if (parent.FieldMap.TryGetValue(name , out var f))
         {
             if (!checkAccess(f , c , pos))
@@ -1193,7 +1243,7 @@ sealed partial class Checker
                         bindExpr(a , c);
                 return bad(new NameExpr { Name = name , Pos = pos });
             }
-            return callMethod(self , m , args ?? Array.Empty<Expr>() , c , pos , direct: true);
+            return callMethod(self , m , args ?? Array.Empty<Expr>() , c , pos , direct: true , typeArgs: typeArgs);
         }
         if (parent.Properties.TryGetValue(name , out var p))
         {

@@ -11,7 +11,7 @@ sealed partial class Checker
     BExpr bindCall(CallExpr call , Ctx c , JType? expected)
     {
         if (call.Callee is MemberExpr { Target: BaseExpr } bm)
-            return bindBaseMember(bm.Name , call.Args , c , bm.Pos);
+            return bindBaseMember(bm.Name , call.Args , c , bm.Pos , bm.TypeArgs);
         Symbol? sym = call.Callee is NameExpr or MemberExpr ? tryResolveSymbol(call.Callee , c) : null;
         if (resolveFailed)
         {
@@ -20,11 +20,13 @@ sealed partial class Checker
                 bindExpr(a , c);
             return bad(call);
         }
-        var typeArgs = (call.Callee as NameExpr)?.TypeArgs;
-        if (typeArgs is not null && sym is not (FunctionSymbol { TypeParams: not null } or TypeSymbol { IsTemplate: true }))
+        var typeArgs = typeArgsOf(call.Callee);
+        // 값의 메서드 (sym이 null)는 메서드를 찾은 뒤에 확인
+        if (typeArgs is not null && sym is not null && sym is not (FunctionSymbol { TypeParams: not null } or TypeSymbol { IsTemplate: true }))
         {
-            error(c , call.Callee.Pos , $"'{((NameExpr)call.Callee).Name}'은(는) 제네릭 함수나 타입이 아니라서 타입 인자를 쓸수 없습니다.");
-            return bindAll(call.Args , c , call.Pos , ((NameExpr)call.Callee).Name);
+            string name = call.Callee is NameExpr ne ? ne.Name : ((MemberExpr)call.Callee).Name;
+            noTypeArgs(typeArgs , name , c , call.Callee.Pos);
+            return bindAll(call.Args , c , call.Pos , name);
         }
         switch (sym)
         {
@@ -37,7 +39,7 @@ sealed partial class Checker
                         bindExpr(a , c);
                     return bad(call);
                 }
-                return callMethod(self , method , call.Args , c , call.Pos);
+                return callMethod(self , method , call.Args , c , call.Pos , typeArgs: typeArgs);
             }
             case TypeSymbol { IsTemplate: true } gt:
                 return bindGenericNew(gt , typeArgs , call.Args , c , call.Pos , expected);
@@ -94,6 +96,8 @@ sealed partial class Checker
                 settle(target.Type);
                 if (Unifier.UserOf(target.Type) is TypeSymbol ut)
                     return callUserMember(target , ut , m , call.Args , c , call.Pos);
+                if (!noTypeArgs(m.TypeArgs , m.Name , c , m.Pos))
+                    return bindAll(call.Args , c , call.Pos , m.Name);
                 if (extension(target , m.Name) is LibraryFunctionSymbol ext)
                     return callLibrary(ext , withReceiver(target , call.Args) , c , call.Pos , expected);
                 var callee = bindMember(target , m.Name , false , c , m.Pos);
@@ -121,8 +125,10 @@ sealed partial class Checker
         if (t.Methods.TryGetValue(m.Name , out var method))
         {
             if (checkAccess(method , c , m.Pos))
-                return callMethod(target , method , args , c , pos);
+                return callMethod(target , method , args , c , pos , typeArgs: m.TypeArgs);
         }
+        else if ((t.FieldMap.ContainsKey(m.Name) || t.Properties.ContainsKey(m.Name)) && !noTypeArgs(m.TypeArgs , m.Name , c , m.Pos))
+            return bindAll(args , c , pos , m.Name);
         else if (t.FieldMap.TryGetValue(m.Name , out var fs))
         {
             if (checkAccess(fs , c , m.Pos))
@@ -596,7 +602,7 @@ sealed partial class Checker
                 return bad(fr);
             }
             if (targetSym is not (NamespaceSymbol or TypeSymbol))
-                return boundMethodValue(member.Target , member.Name , c , eft , fr.Pos);
+                return boundMethodValue(member.Target , member.Name , c , eft , fr.Pos , member.TypeArgs);
         }
         var sym = tryResolveSymbol(fr.Target , c);
         if (resolveFailed)
@@ -606,13 +612,16 @@ sealed partial class Checker
             error(c , fr.Pos , "':' 뒤에는 함수 이름이나 함수가 담긴 변수가 필요합니다.");
             return bad(fr);
         }
+        if (sym is not FunctionSymbol { Owner: not null } and not FunctionSymbol { TypeParams: not null } and not TypeSymbol
+            && !noTypeArgs(typeArgsOf(fr.Target) , sym.Name , c , fr.Pos))
+            return bad(fr);
         switch (sym)
         {
             case FunctionSymbol { Owner: not null } method:
             {
                 // 메서드 안의 :Move 는 :this.Move
                 var self = thisRead(c , fr.Pos);
-                return self is null ? bad(fr) : methodValue(self , method , c , eft , fr.Pos);
+                return self is null ? bad(fr) : methodValue(self , method , c , eft , fr.Pos , typeArgsOf(fr.Target));
             }
             case TypeSymbol t:
                 error(c , fr.Pos , $"'{t.FullName}'은(는) 타입이라서 함수 값으로 쓸수 없습니다. 람다를 쓰세요.");
@@ -628,7 +637,7 @@ sealed partial class Checker
                 return self is null ? bad(fr) : readProperty(self , prop , Array.Empty<Expr>() , c , fr.Pos);
             }
             case FunctionSymbol { TypeParams: not null } gf:
-                return genericFuncValue(gf , (fr.Target as NameExpr)?.TypeArgs , eft , c , fr.Pos);
+                return genericFuncValue(gf , typeArgsOf(fr.Target) , eft , c , fr.Pos);
             case FunctionSymbol f:
             {
                 ensureSignature(f);
@@ -676,7 +685,7 @@ sealed partial class Checker
     }
 
     /// <summary><c>:p.Move</c>: p를 지금 계산해서 붙잡은 함수 값</summary>
-    BExpr boundMethodValue(Expr target , string name , Ctx c , FuncType? eft , SourcePos pos)
+    BExpr boundMethodValue(Expr target , string name , Ctx c , FuncType? eft , SourcePos pos , IReadOnlyList<TypeSyntax>? typeArgs = null)
     {
         var receiver = bindExpr(target , c);
         if (receiver is BError)
@@ -689,6 +698,8 @@ sealed partial class Checker
             return bad(new NameExpr { Name = name , Pos = pos });
         }
         ensureResolved(t);
+        if (t.FieldMap.ContainsKey(name) && !noTypeArgs(typeArgs , name , c , pos))
+            return bad(new NameExpr { Name = name , Pos = pos });
         if (t.FieldMap.TryGetValue(name , out var f))
         {
             // 함수가 담긴 필드는 그 값
@@ -706,20 +717,53 @@ sealed partial class Checker
             error(c , pos , $"'{t.FullName}'에 메서드 '{name}'이(가) 없습니다.");
             return bad(new NameExpr { Name = name , Pos = pos });
         }
-        return checkAccess(m , c , pos) ? methodValue(receiver , m , c , eft , pos) : bad(new NameExpr { Name = name , Pos = pos });
+        return checkAccess(m , c , pos) ? methodValue(receiver , m , c , eft , pos , typeArgs) : bad(new NameExpr { Name = name , Pos = pos });
     }
+
+    /// <summary>제네릭이 아닌 이름(필드, 변수, 라이브러리 함수 등)에 타입 인자를 적었으면 오류 (적지 않았으면 true)</summary>
+    bool noTypeArgs(IReadOnlyList<TypeSyntax>? typeArgs , string name , Ctx c , SourcePos pos)
+    {
+        if (typeArgs is null)
+            return true;
+        error(c , pos , $"'{name}'은(는) 제네릭 함수나 타입이 아니라서 타입 인자를 쓸수 없습니다.");
+        return false;
+    }
+
+    /// <summary>이름 뒤에 적은 타입 인자 <c>Max&lt;int&gt;</c>, <c>b.Map&lt;string&gt;</c> (없으면 null)</summary>
+    static IReadOnlyList<TypeSyntax>? typeArgsOf(Expr e) => e switch {
+        NameExpr n => n.TypeArgs,
+        MemberExpr m => m.TypeArgs,
+        _ => null
+    };
 
     /// <summary>
     /// 메서드를 함수 값으로: <c>({ $self => { a, b => $self.M a b } }) receiver</c>.
     /// 받는 값은 만든 순간의 것이고 (인자로 넘기므로 구조체는 복사본), 클래스와 인터페이스는 가상 함수로 부름
     /// </summary>
-    BExpr methodValue(BExpr receiver , FunctionSymbol m , Ctx c , FuncType? eft , SourcePos pos)
+    BExpr methodValue(BExpr receiver , FunctionSymbol m , Ctx c , FuncType? eft , SourcePos pos , IReadOnlyList<TypeSyntax>? typeArgs = null)
     {
         if (c.Constexpr)
             error(c , pos , "constexpr 함수에서는 함수 값을 쓸수 없습니다.");
         int n = m.DeclaredParams.Length - 1;
         FuncType inner;
-        if (eft is not null && eft.Params.Count == n)
+        if (typeArgs is not null && m.TypeParams is null)
+        {
+            error(c , pos , $"'{m.Name}'은(는) 제네릭 메서드가 아니라서 타입 인자를 쓸수 없습니다.");
+            return bad(new NameExpr { Name = m.Name , Pos = pos });
+        }
+        if (typeArgs is not null)
+        {
+            // :b.Map<string>: 타입 인자를 넣은 인스턴스의 타입
+            if (typeArgs.Count != m.TypeParams!.Count)
+            {
+                error(c , pos , $"'{m.Name}'에는 타입 인자 {m.TypeParams.Count}개가 필요합니다.");
+                return bad(new NameExpr { Name = m.Name , Pos = pos });
+            }
+            if (genericInstance(m , typeArgs.Select(a => resolveType(a , c.Unit , c.Namespace)).ToArray() , c , pos) is not FunctionInstance gi)
+                return bad(new NameExpr { Name = m.Name , Pos = pos });
+            inner = new FuncType(gi.ParamTypes.Skip(1).ToList() , gi.ReturnType);
+        }
+        else if (eft is not null && eft.Params.Count == n)
             inner = eft;
         else if (m.DeclaredParams.Skip(1).All(p => p is not null))
             inner = new FuncType(m.DeclaredParams.Skip(1).Select(p => p!).ToList() , m.DeclaredReturn ?? new TypeVar());
@@ -727,13 +771,15 @@ sealed partial class Checker
         {
             error(c , pos , eft is not null
                 ? $"'{m.Name}'은(는) 인자 {n}개를 받는데 함수 값은 {eft.Params.Count}개로 쓰였습니다."
+                : m.TypeParams is not null
+                ? $"제네릭 메서드 '{m.Name}'의 함수 값은 타입 인자를 적거나 (:x.{m.Name}<int>) 넘기는 자리에 함수 타입이 있어야 합니다."
                 : $"'{m.Name}'의 매개변수에 타입이 없어서 함수 값의 타입을 정할수 없습니다. 넘기는 자리에 타입을 적거나 람다를 쓰세요.");
             return bad(new NameExpr { Name = m.Name , Pos = pos });
         }
         const string self = "$self";
         var names = Enumerable.Range(0 , n).Select(i => "$arg" + i).ToList();
         var call = new CallExpr {
-            Callee = new MemberExpr { Target = new NameExpr { Name = self , Pos = pos } , Name = m.Name , Pos = pos } ,
+            Callee = new MemberExpr { Target = new NameExpr { Name = self , Pos = pos } , Name = m.Name , TypeArgs = typeArgs , Pos = pos } ,
             Args = names.Select(a => (Expr)new NameExpr { Name = a , Pos = pos }).ToList() , Pos = pos
         };
         var innerLambda = new LambdaExpr {

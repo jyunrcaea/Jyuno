@@ -1314,7 +1314,11 @@ public sealed class Parser
             if (t.Kind == TokenKind.Dot)
             {
                 next();
-                e = new MemberExpr { Target = e , Name = identifier("멤버 이름") , Pos = t.Pos };
+                string member = identifier("멤버 이름");
+                // 'b.Map<string> f', 'Geo.Max<int> 1 2': 멤버 이름에 바로 붙은 타입 인자
+                e = at(TokenKind.Less) && !peek().SpaceBefore && !peek(1).SpaceBefore && tryTypeArguments(out var memberTypeArgs)
+                    ? new MemberExpr { Target = e , Name = member , TypeArgs = memberTypeArgs , Pos = t.Pos }
+                    : new MemberExpr { Target = e , Name = member , Pos = t.Pos };
             }
             else if (t.Kind == TokenKind.QuestionDot)
             {
@@ -1559,7 +1563,10 @@ public sealed class Parser
         while (at(TokenKind.Dot))
         {
             var d = next();
-            e = new MemberExpr { Target = e , Name = identifier("멤버 이름") , Pos = d.Pos };
+            string member = identifier("멤버 이름");
+            e = at(TokenKind.Less) && !peek().SpaceBefore && !peek(1).SpaceBefore && tryTypeArguments(out var memberTypeArgs)
+                ? new MemberExpr { Target = e , Name = member , TypeArgs = memberTypeArgs , Pos = d.Pos }
+                : new MemberExpr { Target = e , Name = member , Pos = d.Pos };
         }
         return e;
     }

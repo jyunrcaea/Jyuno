@@ -70,6 +70,8 @@ public sealed class MemberExpr : Expr
     public required string Name { get; init; }
     /// <summary><c>?.</c></summary>
     public bool NullConditional { get; init; }
+    /// <summary>제네릭 메서드나 네임스페이스의 제네릭 함수의 타입 인자 <c>b.Map&lt;string&gt;</c>, <c>Geo.Max&lt;int&gt;</c> (없으면 null)</summary>
+    public IReadOnlyList<TypeSyntax>? TypeArgs { get; init; }
 }
 
 /// <summary>
