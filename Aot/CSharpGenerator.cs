@@ -24,6 +24,8 @@ sealed class CSharpGenerator
     readonly Dictionary<FunctionInstance , string> functions = new();
     readonly Dictionary<VariableSymbol , string> names = new();
     readonly HashSet<VariableSymbol> globals = new();
+    /// <summary>최상위 코드만 쓰는 전역 변수 (그 메서드의 지역 변수로 둠)</summary>
+    HashSet<VariableSymbol> topLocals = new();
     // 호스트가 넣은 것 (델리게이트 필드와 감싸는 메서드)
     readonly Dictionary<LibraryOverload , string> hostCalls = new();
     readonly Dictionary<(LibraryOverload, Type) , string> hostValues = new();
@@ -82,6 +84,11 @@ sealed class CSharpGenerator
         foreach (var t in program.Types)
             classOf(t);
 
+        // import한 파일까지 모두 앎 (AOT의 import는 만들 때 정해짐)
+        foreach (var g in program.Globals)
+            if (g.Unit is UnitInfo gu)
+                addUnit(gu);
+        topLocals = BoundTree.PrivateGlobals(program , units);
         var body = new Code();
         for (int i = 0 ; i < units.Count ; i++)
             unitMethod(body , units[i] , i);
@@ -106,7 +113,8 @@ sealed class CSharpGenerator
         file.Line("static readonly string[] __files = { " + string.Join(", " , units.Select(u => literal(fileName(u) , typeof(string)))) + " };");
         file.Line("static readonly int[] __bases = { " + string.Join(", " , units.Select(u => u.Base)) + " };");
         foreach (var g in program.Globals)
-            file.Line($"{type(g.Type.Find().Clr)} {names[g]};");
+            if (!topLocals.Contains(g))
+                file.Line($"{type(g.Type.Find().Clr)} {names[g]};");
         foreach (var f in fields)
             file.Line(f);
         file.Line();
@@ -117,7 +125,8 @@ sealed class CSharpGenerator
         foreach (var line in init)
             file.Line(line);
         foreach (var g in program.Globals)
-            file.Line($"{names[g]} = {defaultValue(g.Type.Find().Clr)};");
+            if (!topLocals.Contains(g))
+                file.Line($"{names[g]} = {defaultValue(g.Type.Find().Clr)};");
         file.Close();
         file.Line();
         file.Line("/// <summary>스크립트를 처음부터 실행하고 최상위의 return 값을 돌려줌. 호스트 함수는 <paramref name=\"runtime\"/>에서 찾음</summary>");
@@ -222,6 +231,9 @@ sealed class CSharpGenerator
         foreach (var v in unit.TopLevel.Locals)
             if (!v.BlockScoped)
                 c.Line($"{type(v.Type.Find().Clr)} {newLocal(v)} = default;");
+        foreach (var g in program.Globals)
+            if (topLocals.Contains(g) && g.Unit == unit)
+                c.Line($"{type(g.Type.Find().Clr)} {names[g]} = {defaultValue(g.Type.Find().Clr)};");
         c.Line($"object {body.Result} = null;");
         body.DepthVar = fresh("depth");
         c.Line($"int {body.DepthVar} = {body.Ctx}.Depth;");
