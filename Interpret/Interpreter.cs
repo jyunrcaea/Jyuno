@@ -385,6 +385,8 @@ sealed class Interpreter : Backend
             case BShape sh:
                 return new Const<Library.TypeShape>(Library.TypeShape.From(sh.Of , program.RuntimeClass));
             case BVar v:
+                if (v.Symbol.ConstList is ConstantList constants)
+                    return make(typeof(ConstCopy<>) , new[] { t } , constants);
                 if (v.Symbol.Const && v.Symbol.ConstReady)
                     return make(typeof(Const<>) , new[] { t } , v.Symbol.ConstValue);
                 // 검사 중의 미리 계산: 아직 검사하지 않은 const (아래에 선언)를 빈 전역 변수(null)로 읽지 않음
@@ -410,6 +412,14 @@ sealed class Interpreter : Backend
                 return binary(b , body);
             case BConditional c:
                 return make(typeof(Conditional<>) , new[] { t } , expr(c.Condition , body) , expr(c.WhenTrue , body) , expr(c.WhenFalse , body));
+            case BConstList cl:
+                return make(typeof(Const<>) , new[] { t } , cl.Value.Shared(cl.Clr));
+            case BSwitchValue sv:
+                return expr(sv.Operand , body);
+            case BThrowValue th:
+                return make(typeof(ThrowValue<>) , new[] { t } , expr(th.Value , body));
+            case BLet l:
+                return make(typeof(Let<,>) , new[] { l.Value.Clr , t } , body.Slots[l.Symbol] , expr(l.Value , body) , expr(l.Body , body));
             case BConvert cv:
                 return convert(cv , body);
             case BCall call:

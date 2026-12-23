@@ -114,6 +114,8 @@ sealed partial class Checker
                 return bindDict(dict , c , expected);
             case LambdaExpr lambda:
                 return bindLambda(lambda , c , expected);
+            case SwitchExpr s:
+                return bindSwitchValue(s , c , expected , out _ , statement: false);
             default:
                 error(c , e.Pos , "알수 없는 식입니다.");
                 return bad(e);
@@ -256,10 +258,10 @@ sealed partial class Checker
             case VariableSymbol v:
             {
                 if (c.Constexpr && v.Scope == VarScope.Global && !v.Const)
-                    error(c , e.Pos , "constexpr 함수에서는 전역 변수를 쓸수 없습니다.");
+                    error(c , e.Pos , $"{constantPlace(c)}에서는 전역 변수를 쓸수 없습니다.");
                 checkLambdaHoist(v , c , e.Pos);
                 if (v.Const)
-                    return new BVar { Symbol = v , Type = v.Type , Pos = e.Pos };
+                    return readConst(v , c , e.Pos);
                 BExpr read = new BVar { Symbol = v , Type = v.Type , Pos = e.Pos };
                 if (c.Narrowed is not null && c.Narrowed.TryGetValue(v , out var narrowed))
                     read = new BConvert { Operand = read , Type = narrowed , Explicit = true , Pos = e.Pos };
@@ -271,7 +273,7 @@ sealed partial class Checker
             }
             case PropertySymbol p:
                 if (c.Constexpr && !p.IsConstant)
-                    error(c , e.Pos , $"constexpr 함수에서는 '{p.FullName}'을(를) 쓸수 없습니다.");
+                    error(c , e.Pos , $"{constantPlace(c)}에서는 '{p.FullName}'을(를) 쓸수 없습니다.");
                 return new BProperty { Symbol = p , Type = p.Type , Pos = e.Pos };
             case FieldSymbol fs:
             {
@@ -305,7 +307,9 @@ sealed partial class Checker
             case LibraryFunctionSymbol lf:
                 return callLibrary(lf , new List<Expr>() , c , e.Pos , null);
             case NamespaceSymbol ns:
-                error(c , e.Pos , $"'{ns.FullName}'은(는) 네임스페이스라서 값으로 쓸수 없습니다.");
+                error(c , e.Pos , ns.Enum is not null
+                    ? $"'{ns.FullName}'은(는) enum이라서 값으로 쓸수 없습니다. '{ns.FullName}.이름'으로 쓰세요."
+                    : $"'{ns.FullName}'은(는) 네임스페이스라서 값으로 쓸수 없습니다.");
                 return bad(e);
             default:
                 error(c , e.Pos , $"'{name}'을(를) 쓸수 없습니다.");
@@ -667,8 +671,8 @@ sealed partial class Checker
         return arithmetic(value , target , c , pos);
     }
 
-    // 조건 연산자의 두 값의 타입
-    JType commonType(BExpr a , BExpr b , Ctx c , SourcePos pos , out BExpr ca , out BExpr cb)
+    // 조건 연산자의 두 값의 타입 (switch의 케이스들의 값도)
+    JType commonType(BExpr a , BExpr b , Ctx c , SourcePos pos , out BExpr ca , out BExpr cb , string what = "조건 연산자")
     {
         var ta = a.Type.Find();
         var tb = b.Type.Find();
@@ -693,7 +697,7 @@ sealed partial class Checker
                 tb = settle(vb , pa);
             else
             {
-                cb = coerce(b , ta , c , pos , "조건 연산자의 값");
+                cb = coerce(b , ta , c , pos , $"{what}의 값");
                 return ta;
             }
         }
@@ -701,31 +705,31 @@ sealed partial class Checker
             return ta;
         if (implicitConversion(tb , ta))
         {
-            cb = coerce(b , ta , c , pos , "조건 연산자의 값");
+            cb = coerce(b , ta , c , pos , $"{what}의 값");
             return ta;
         }
         if (implicitConversion(ta , tb))
         {
-            ca = coerce(a , tb , c , pos , "조건 연산자의 값");
+            ca = coerce(a , tb , c , pos , $"{what}의 값");
             return tb;
         }
         // 숫자끼리는 C처럼 승격 (c ? 1UL : -1L 은 ulong, 관대)
         if (lenient && Unifier.Underlying(ta) is PrimType ua && Unifier.Underlying(tb) is PrimType ub && Unifier.Promote(ua , ub) is PrimType common)
         {
             JType ct = ta is NullableType || tb is NullableType ? new NullableType(common) : common;
-            ca = coerce(a , ct , c , pos , "조건 연산자의 값");
-            cb = coerce(b , ct , c , pos , "조건 연산자의 값");
+            ca = coerce(a , ct , c , pos , $"{what}의 값");
+            cb = coerce(b , ct , c , pos , $"{what}의 값");
             return ct;
         }
-        error(c , pos , $"조건 연산자의 두 값의 타입 '{ta.Show()}'와(과) '{tb.Show()}'이(가) 맞지 않습니다."
+        error(c , pos , $"{what}의 두 값의 타입 '{ta.Show()}'와(과) '{tb.Show()}'이(가) 맞지 않습니다."
             + (Unifier.Underlying(ta) is PrimType pa2 && Unifier.Underlying(tb) is PrimType pb2 && Unifier.Promote(pa2 , pb2) is not null ? promoteHint(pa2 , pb2) : ""));
         return ta;
 
         JType withNull(BExpr value , JType type , BExpr nul , out BExpr cvalue , out BExpr cnull)
         {
             var common = Unifier.AcceptsNull(type) ? type : new NullableType(type);
-            cvalue = coerce(value , common , c , pos , "조건 연산자의 값");
-            cnull = coerce(nul , common , c , pos , "조건 연산자의 값");
+            cvalue = coerce(value , common , c , pos , $"{what}의 값");
+            cnull = coerce(nul , common , c , pos , $"{what}의 값");
             return common;
         }
     }

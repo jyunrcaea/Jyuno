@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Numerics;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using Jyuno.Execution;
 using Jyuno.Syntax;
 
@@ -56,11 +57,14 @@ sealed class Finalizer
                     c.Type = f.rt(c.Type);
                     c.ConstInit = f.X(c.ConstInit);
                 }
-            // 2단계: 미리 계산
-            foreach (var c in program.Consts)
+            // 2단계: 미리 계산 (상수가 constexpr 함수를 부르면 그 함수부터)
+            program.PendingFolds.UnionWith(instances);
+            foreach (var c in program.Consts.ToList())
                 f.constValue(c);
             foreach (var inst in instances)
             {
+                if (!program.PendingFolds.Remove(inst))
+                    continue;
                 f.unit = inst.Symbol.Unit;
                 f.foldBlock(inst.Block);
             }
@@ -85,6 +89,10 @@ sealed class Finalizer
         f.foldBlock(inst.Block);
     }
 
+    /// <summary>1단계는 끝난 함수의 상수 부분을 미리 계산 (constexpr 함수를 컴파일하는 중에 부를 때)</summary>
+    public static void FoldInstance(ScriptProgram program , FunctionInstance inst) =>
+        new Finalizer(program) { unit = inst.Symbol.Unit }.foldBlock(inst.Block);
+
     /// <summary>import 경로처럼 컴파일할 때 값이 정해져야 하는 식 (정해지지 않으면 null)</summary>
     public static object? TryConstant(ScriptProgram program , BExpr expr)
     {
@@ -96,6 +104,18 @@ sealed class Finalizer
         if (program.Errors.Count > errors)
             return null;
         return x is BLiteral lit ? lit.Value : null;
+    }
+
+    /// <summary>
+    /// 검사 중에 상수가 필요한 식 (constexpr 매개변수에 넘긴 값, enum의 값): 계산한 <see cref="BLiteral"/>이나 <see cref="BConstList"/>.
+    /// 상수가 아니면 null (계산하다 난 오류는 넣음)
+    /// </summary>
+    public static BExpr? Constant(ScriptProgram program , BExpr expr , UnitInfo? unit)
+    {
+        var f = new Finalizer(program) { unit = unit };
+        int errors = program.Errors.Count;
+        var x = f.constant(f.X(expr));
+        return program.Errors.Count > errors ? null : x;
     }
 
     // ================= 1단계 =================
@@ -281,6 +301,9 @@ sealed class Finalizer
 
     BExpr xcore(BExpr e)
     {
+        // 아래에 선언한 상수: 타입을 정하기 전에 값을 검사
+        if (e is BVar { Symbol: { Const: true , ConstReady: false , ConstInit: null } late })
+            program.BindConst?.Invoke(late);
         e.Type = e.Type is null ? PrimType.Object : rt(e.Type);
         switch (e)
         {
@@ -383,6 +406,22 @@ sealed class Finalizer
                 a.Operand = conv(X(a.Operand) , PrimType.Object);
                 a.Clr = typeof(ScriptObject);
                 return a;
+            case BLet l:
+                l.Symbol.Type = rt(l.Symbol.Type);
+                l.Value = store(l.Value , l.Symbol.Type);
+                l.Body = conv(X(l.Body) , l.Type);
+                l.Clr = l.Type.Clr;
+                return l;
+            case BThrowValue th:
+                th.Value = conv(X(th.Value) , PrimType.Object);
+                th.Clr = th.Type.Clr;
+                return th;
+            case BSwitchValue sv:
+                sv.Operand = X(sv.Operand);
+                for (int i = 0 ; i < sv.Cases.Count ; i++)
+                    sv.Cases[i] = X(sv.Cases[i]);
+                sv.Clr = sv.Operand.Clr;
+                return sv;
             default:
                 e.Clr = typeof(object);
                 return e;
@@ -465,18 +504,7 @@ sealed class Finalizer
 
     object integer(BigInteger v , PrimType p , SourcePos pos)
     {
-        bool fits = p.Kind switch {
-            Prim.SByte => v >= sbyte.MinValue && v <= sbyte.MaxValue,
-            Prim.Byte => v >= byte.MinValue && v <= byte.MaxValue,
-            Prim.Short => v >= short.MinValue && v <= short.MaxValue,
-            Prim.UShort => v >= ushort.MinValue && v <= ushort.MaxValue,
-            Prim.Int => v >= int.MinValue && v <= int.MaxValue,
-            Prim.UInt => v >= uint.MinValue && v <= uint.MaxValue,
-            Prim.Long => v >= long.MinValue && v <= long.MaxValue,
-            Prim.ULong => v >= ulong.MinValue && v <= ulong.MaxValue,
-            _ => true
-        };
-        if (!fits)
+        if (!Checker.inRange(v , p))
         {
             error(pos , $"상수 {v}이(가) '{p.Show()}'의 범위를 벗어났습니다.");
             v = 0;
@@ -520,6 +548,8 @@ sealed class Finalizer
         BLiteral { Kind: LiteralKind.Null } => true,
         BConvert cv => fresh(cv.Operand),
         BConditional cd => fresh(cd.WhenTrue) && fresh(cd.WhenFalse),
+        BLet l => fresh(l.Body),
+        BThrowValue => true,
         _ => false
     };
 
@@ -871,14 +901,19 @@ sealed class Finalizer
             }
             run.Items.Add(item);
         }
-        var bound = X(parts);
-        bool isList = rt(list.Type) is ListType;
+        return spreadCall(X(parts) , list.Element , rt(list.Type) , list.Pos);
+    }
+
+    // 부분들의 object 배열을 이어붙인 새 리스트나 배열
+    BCall spreadCall(BExpr parts , JType element , JType type , SourcePos pos)
+    {
+        bool isList = type is ListType;
         var definition = typeof(Library.RangeLibrary).GetMethod(isList ? nameof(Library.RangeLibrary.SpreadList) : nameof(Library.RangeLibrary.Spread))!;
         var overload = new LibraryOverload { Method = definition };
-        var m = definition.MakeGenericMethod(clr(list.Element));
+        var m = definition.MakeGenericMethod(clr(element));
         return new BCall {
-            Kind = CallKind.Library , Library = spreadSymbol , Overload = overload , Method = m , TypeArgs = new[] { list.Element } ,
-            Args = new List<BExpr> { bound } , Type = rt(list.Type) , Clr = m.ReturnType , Pos = list.Pos
+            Kind = CallKind.Library , Library = spreadSymbol , Overload = overload , Method = m , TypeArgs = new[] { element } ,
+            Args = new List<BExpr> { parts } , Type = type , Clr = m.ReturnType , Pos = pos
         };
     }
 
@@ -1005,12 +1040,24 @@ sealed class Finalizer
 
     void constValue(VariableSymbol c)
     {
-        if (c.ConstReady || c.ConstInit is null)
+        if (c.ConstReady)
             return;
+        if (c.ConstInit is null)
+            program.BindConst?.Invoke(c);
+        if (c.ConstInit is null)
+            return;
+        string keyword = c.Constexpr ? "constexpr" : "const";
         if (computing.Contains(c))
         {
             unit = c.Unit;
-            error(c.Pos , $"const '{c.Name}'의 값이 자기 자신을 씁니다.");
+            error(c.Pos , $"{keyword} '{c.Name}'의 값이 자기 자신을 씁니다.");
+            c.ConstReady = true;
+            return;
+        }
+        if (!RuntimeHelpers.TryEnsureSufficientExecutionStack())
+        {
+            unit = c.Unit;
+            error(c.Pos , Checker.tooDeep(c.Name));
             c.ConstReady = true;
             return;
         }
@@ -1021,24 +1068,190 @@ sealed class Finalizer
         // 이미 채운 식은 그대로 돌려주므로 두번 해도 됨
         c.Type = rt(c.Type);
         c.ConstInit = X(c.ConstInit);
-        var x = F(c.ConstInit);
+        int errors = program.Errors.Count;
+        var x = constant(c.ConstInit);
         computing.Remove(c);
         if (x is BLiteral lit)
             c.ConstValue = lit.Value;
-        else
-            error(c.Pos , $"const '{c.Name}'의 값은 컴파일할 때 계산할수 있어야 합니다. (상수, 연산자, constexpr 함수만)");
+        else if (x is BConstList list && c.Constexpr)
+        {
+            c.ConstList = list.Value;
+            list.Value.Name ??= c.Name;
+        }
+        else if (x is BConstList)
+            error(c.Pos , $"const '{c.Name}'에는 값 하나만 넣을수 있습니다. 컬렉션은 constexpr로 선언하세요. ('constexpr {c.Name} = [...]')");
+        else if (program.Errors.Count == errors)
+            error(c.Pos , c.Type.Find() is ListType or ArrayType && !Checker.constantType(c.Type)
+                ? $"{keyword} '{c.Name}'의 원소는 숫자, char, bool, string이나 그 컬렉션이어야 합니다. ('{c.Type.Show()}')"
+                : $"{keyword} '{c.Name}'의 값은 컴파일할 때 계산할수 있어야 합니다. (상수, 연산자, constexpr 함수만)");
         c.ConstReady = true;
         unit = saved;
+    }
+
+    // ---------- 상수 컬렉션 ----------
+
+    const int MaxConstantItems = 65536;
+
+    /// <summary>미리 계산한 값이 상수면 <see cref="BLiteral"/>이나 <see cref="BConstList"/>, 아니면 null</summary>
+    BExpr? constant(BExpr e) => asConstant(Fc(e));
+
+    BExpr? asConstant(BExpr x)
+    {
+        if (x is BTrack t)
+            return asConstant(t.Operand);
+        if (x is BLiteral or BConstList)
+            return x;
+        if (x.Type is not (ListType or ArrayType) || !Checker.constantType(x.Type))
+            return null;
+        if (x is BList list)
+        {
+            var items = new BExpr[list.Items.Count];
+            for (int i = 0 ; i < items.Length ; i++)
+            {
+                if (asConstant(list.Items[i]) is not BExpr item)
+                    return null;
+                items[i] = item;
+            }
+            return constList(items , list.Element.Find() , x);
+        }
+        // 상수 컬렉션으로 만든 컬렉션 (펼치기 [...xs, 1], 범위 xs[1..3], 순수 함수): 계산해서 그 원소를 상수로
+        if (!constantTree(x))
+            return null;
+        object? value;
+        try
+        {
+            value = Interpret.Interpreter.Evaluate(program , x);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            error(x.Pos , $"상수를 컴파일할 때 계산하다 오류가 났습니다: {Errors.Describe(ex)}");
+            return null;
+        }
+        return value is System.Collections.IList made ? constList(made , x.Type , x) : null;
+    }
+
+    static BConstList constList(BExpr[] items , JType element , BExpr like) => new() {
+        Value = new ConstantList { Element = element , Items = items } , Type = like.Type , Clr = like.Clr , Pos = like.Pos , Done = true
+    };
+
+    BExpr? constList(System.Collections.IList values , JType type , BExpr like)
+    {
+        if (values.Count > MaxConstantItems)
+        {
+            error(like.Pos , $"constexpr 컬렉션의 원소는 {MaxConstantItems}개까지입니다. ({values.Count}개)");
+            return null;
+        }
+        var element = rt(type is ListType l ? l.Element : ((ArrayType)type).Element);
+        var items = new BExpr[values.Count];
+        for (int i = 0 ; i < items.Length ; i++)
+        {
+            var shape = new BLiteral { Type = element , Clr = element.Clr , Pos = like.Pos };
+            if (values[i] is System.Collections.IList inner)
+            {
+                if (constList(inner , element , shape) is not BExpr made)
+                    return null;
+                items[i] = made;
+            }
+            else
+                items[i] = lit(values[i] , shape);
+        }
+        return constList(items , element , new BLiteral { Type = type , Clr = type.Clr , Pos = like.Pos });
+    }
+
+    static bool constantTree(BExpr x) => x switch {
+        BLiteral or BConstList or BShape => true,
+        BTrack t => constantTree(t.Operand),
+        BConvert cv => constantTree(cv.Operand),
+        BList l => l.Items.All(constantTree),
+        BIndex ix => constantTree(ix.Target) && constantTree(ix.Index),
+        BCall { Kind: CallKind.Library , Overload: { Variadic: false , NeedsContext: false } o } c => (o.Pure || c.Library == spreadSymbol) && c.Args.All(constantTree),
+        _ => false
+    };
+
+    /// <summary>constexpr 컬렉션을 복사하지 않고 읽는 식인지 (바뀔수 있는 곳에 넣으려면 <see cref="own"/>)</summary>
+    static bool shared(BExpr e) => e switch {
+        BConstList => true,
+        BIndex ix => !immutable(ix.Clr) && shared(ix.Target),
+        BConvert { Kind: ConvKind.Reference } cv => shared(cv.Operand),
+        _ => false
+    };
+
+    /// <summary>constexpr 컬렉션을 값으로 읽음: 복사본을 만듦</summary>
+    BExpr own(BExpr e)
+    {
+        if (!shared(e))
+            return e;
+        switch (e)
+        {
+            case BConstList list:
+                return track(new BList {
+                    Element = list.Value.Element , Items = list.Value.Items.Select(own).ToList() , Type = list.Type , Clr = list.Clr , Pos = list.Pos , Done = true
+                });
+            case BConvert cv:
+                return new BConvert { Operand = own(cv.Operand) , Kind = cv.Kind , Explicit = cv.Explicit , Type = cv.Type , Clr = cv.Clr , Pos = cv.Pos , Done = true };
+            default:
+            {
+                // 컬렉션의 컬렉션에서 실행할 때 고른 줄: 그 줄만 복사 (줄 안에 또 컬렉션이 있으면 전체를 복사한 뒤 고름)
+                var ix = (BIndex)e;
+                var element = rt(ix.Type is ListType l ? l.Element : ((ArrayType)ix.Type).Element);
+                if (!Checker.Immutable(element))
+                    return new BIndex { Target = own(ix.Target) , Index = ix.Index , Type = ix.Type , Clr = ix.Clr , Pos = ix.Pos , Done = true };
+                var parts = new BList {
+                    Element = PrimType.Object , Items = new List<BExpr> { node(ix , typeof(object) , ConvKind.Reference , ix.Pos) } ,
+                    Type = new ArrayType(PrimType.Object) , Clr = typeof(object[]) , Pos = ix.Pos , Done = true
+                };
+                return track(withClr(spreadCall(parts , element , ix.Type , ix.Pos)));
+            }
+        }
+    }
+
+    // ---------- switch ----------
+
+    /// <summary>switch의 케이스가 모두 서로 다른 상수인지 확인하고 값을 돌려줌</summary>
+    BExpr switchValue(BSwitchValue sv)
+    {
+        var seen = new HashSet<object>();
+        foreach (var k in sv.Cases)
+        {
+            int errors = program.Errors.Count;
+            var x = constant(k);
+            if (x is BLiteral l)
+            {
+                if (!seen.Add(caseKey(l.Value)))
+                    error(k.Pos , $"switch에 케이스 {(l.Value is string s ? $"\"{s}\"" : l.Value is null ? "null" : Values.Show(l.Value))}이(가) 두번 있습니다.");
+            }
+            else if (program.Errors.Count == errors)
+                error(k.Pos , "switch의 케이스는 컴파일할 때 정해지는 상수여야 합니다. (상수, const, constexpr, enum의 멤버, 상수로 계산한 식)");
+        }
+        return F(sv.Operand);
+    }
+
+    static object caseKey(object? value) => value switch {
+        null => DBNull.Value,
+        sbyte or byte or short or ushort or int or long => new BigInteger(Convert.ToInt64(value , CultureInfo.InvariantCulture)),
+        uint or ulong => new BigInteger(Convert.ToUInt64(value , CultureInfo.InvariantCulture)),
+        float f => (double)f,
+        _ => value
+    };
+
+    /// <summary>값이 상수인 임시 변수 (switch의 값): 읽는 곳마다 그 상수</summary>
+    static void fix(VariableSymbol v , BLiteral value)
+    {
+        v.Const = true;
+        v.ConstReady = true;
+        v.ConstInit = value;
+        v.ConstValue = value.Value;
     }
     readonly HashSet<VariableSymbol> computing = new();
 
     void foldBlock(BBlock b)
     {
-        foreach (var s in b.Statements)
-            foldStmt(s);
+        for (int i = 0 ; i < b.Statements.Count ; i++)
+            b.Statements[i] = foldStmt(b.Statements[i]);
     }
 
-    void foldStmt(BStmt s)
+    /// <summary>문장의 식을 미리 계산. 조건이 상수인 if는 고른 쪽만 남김</summary>
+    BStmt foldStmt(BStmt s)
     {
         switch (s)
         {
@@ -1048,6 +1261,12 @@ sealed class Finalizer
             case BExprStmt e:
                 e.Expr = F(e.Expr);
                 break;
+            case BAssign { Target: BVar { Symbol: var tmp } , Value: BSwitchValue sv } a:
+                a.Value = switchValue(sv);
+                if (a.Value is not BLiteral known)
+                    break;
+                fix(tmp , known);
+                return new BBlock { Line = a.Line };
             case BAssign a:
                 if (a.Target is BIndex ix)
                 {
@@ -1060,9 +1279,11 @@ sealed class Finalizer
                 break;
             case BIf i:
                 i.Condition = F(i.Condition);
+                if (i.Condition is BLiteral { Value: bool cond })
+                    return cond ? foldStmt(i.Then) : i.Else is null ? new BBlock { Line = i.Line } : foldStmt(i.Else);
                 foldBlock(i.Then);
                 if (i.Else is not null)
-                    foldStmt(i.Else);
+                    i.Else = foldStmt(i.Else);
                 break;
             case BWhile w:
                 w.Condition = F(w.Condition);
@@ -1073,7 +1294,10 @@ sealed class Finalizer
                 foldBlock(r.Body);
                 break;
             case BFor f:
-                f.Source = F(f.Source);
+                // 원소가 바뀌지 않는 값이면 constexpr 컬렉션을 복사하지 않고 돎
+                f.Source = Fc(f.Source);
+                if (!Checker.Immutable(f.Variable.Type))
+                    f.Source = own(f.Source);
                 foldBlock(f.Body);
                 break;
             case BReturn ret:
@@ -1108,9 +1332,17 @@ sealed class Finalizer
                     imp.Path = F(imp.Path);
                 break;
         }
+        return s;
     }
 
     static bool isConst(BExpr e) => e is BLiteral;
+
+    /// <summary>constexpr 함수에 넘기는 상수 (컬렉션은 함수가 바꿀수 있으므로 복사본)</summary>
+    static object? constantValue(BExpr e) => e switch {
+        BConstList list => list.Value.Copy(list.Clr),
+        BConvert cv => constantValue(cv.Operand),
+        _ => ((BLiteral)e).Value
+    };
 
     BLiteral lit(object? value , BExpr like) => new() {
         Value = value , Type = like.Type , Clr = like.Clr , Pos = like.Pos , Done = true ,
@@ -1120,8 +1352,11 @@ sealed class Finalizer
         }
     };
 
-    /// <summary>식의 상수 부분을 미리 계산 (계산한 노드는 상수로 바뀜)</summary>
-    BExpr F(BExpr e)
+    /// <summary>식의 상수 부분을 미리 계산 (계산한 노드는 상수로 바뀜). constexpr 컬렉션은 복사본</summary>
+    BExpr F(BExpr e) => own(Fc(e));
+
+    /// <summary><see cref="F"/>와 같지만 constexpr 컬렉션을 복사하지 않고 그대로 (<see cref="shared"/>). 읽기만 하는 곳에서 씀</summary>
+    BExpr Fc(BExpr e)
     {
         if (folded.TryGetValue(e , out var r))
             return r;
@@ -1141,6 +1376,8 @@ sealed class Finalizer
                 constValue(c);
                 if (!c.ConstReady || c.ConstInit is null)
                     return e;
+                if (c.ConstList is ConstantList items)
+                    return new BConstList { Value = items , Type = v.Type , Clr = v.Clr , Pos = v.Pos , Done = true };
                 return lit(c.ConstValue , v);
             }
             case BProperty { Symbol.IsConstant: true } p:
@@ -1150,54 +1387,94 @@ sealed class Finalizer
                 return isConst(u.Operand) ? tryEval(u) : u;
             case BBinary b:
                 b.Left = F(b.Left);
-                b.Right = F(b.Right);
+                // 왼쪽으로 정해지면 오른쪽은 계산하지 않음
                 if (b.Op == BinaryOp.AndAlso && b.Left is BLiteral { Value: false } || b.Op == BinaryOp.OrElse && b.Left is BLiteral { Value: true })
                     return lit(b.Op == BinaryOp.OrElse , b);
+                b.Right = F(b.Right);
+                if (b.Op is BinaryOp.AndAlso or BinaryOp.OrElse && b.Left is BLiteral { Value: bool })
+                    return b.Right;
                 return isConst(b.Left) && isConst(b.Right) ? track(tryEval(b) , b) : track(b);
             case BConditional c:
                 c.Condition = F(c.Condition);
+                if (c.Condition is BLiteral { Value: bool cond })
+                    return Fc(cond ? c.WhenTrue : c.WhenFalse);
                 c.WhenTrue = F(c.WhenTrue);
                 c.WhenFalse = F(c.WhenFalse);
-                if (c.Condition is BLiteral { Value: bool cond })
-                    return cond ? c.WhenTrue : c.WhenFalse;
                 return c;
             case BConvert cv:
-                cv.Operand = F(cv.Operand);
+                cv.Operand = Fc(cv.Operand);
+                if (cv.Kind != ConvKind.Reference)
+                    cv.Operand = own(cv.Operand);
                 return isConst(cv.Operand) ? tryEval(cv) : cv;
+            case BLet l:
+                l.Value = F(l.Value);
+                if (l.Value is BLiteral known)
+                {
+                    fix(l.Symbol , known);
+                    return Fc(l.Body);
+                }
+                l.Body = F(l.Body);
+                return l;
+            case BSwitchValue sv:
+                return switchValue(sv);
+            case BThrowValue th:
+                th.Value = F(th.Value);
+                return th;
             case BCall call:
             {
                 if (call.Target is not null)
                     call.Target = F(call.Target);
+                bool constexpr = call.Kind == CallKind.Script && call.Function!.Symbol.Constexpr;
+                bool pure = call.Kind == CallKind.Library && call.Overload is { Pure: true , Variadic: false , NeedsContext: false } && immutable(call.Clr);
                 for (int i = 0 ; i < call.Args.Count ; i++)
-                    call.Args[i] = F(call.Args[i]);
-                if (!call.Args.All(isConst))
+                    call.Args[i] = Fc(call.Args[i]);
+                bool fixedArgs = call.Args.All(a => a is BLiteral or BConstList or BConvert { Kind: ConvKind.Reference , Operand: BConstList });
+                // 순수 함수는 constexpr 컬렉션을 복사하지 않고 읽음
+                if (!pure && !(constexpr && fixedArgs))
+                    for (int i = 0 ; i < call.Args.Count ; i++)
+                        call.Args[i] = own(call.Args[i]);
+                if (!fixedArgs)
                     return track(call);
-                if (call.Kind == CallKind.Script && call.Function!.Symbol.Constexpr)
+                if (constexpr)
                 {
                     // constexpr 함수를 상수로 부름: 반드시 컴파일할 때 계산
                     try
                     {
-                        var value = Interpret.Interpreter.Fold(program , call.Function , call.Args.Select(a => ((BLiteral)a).Value).ToArray());
+                        var value = Interpret.Interpreter.Fold(program , call.Function! , call.Args.Select(constantValue).ToArray());
                         return lit(value , call);
                     }
                     catch (Exception ex) when (ex is not OutOfMemoryException)
                     {
-                        error(call.Pos , $"constexpr 함수 '{call.Function.Symbol.Name}'을(를) 컴파일할 때 계산하다 오류가 났습니다: {Errors.Describe(ex)}");
+                        error(call.Pos , $"constexpr 함수 '{call.Function!.Symbol.Name}'을(를) 컴파일할 때 계산하다 오류가 났습니다: {Errors.Describe(ex)}");
                         return call;
                     }
                 }
-                if (call.Kind == CallKind.Library && call.Overload is { Pure: true , Variadic: false , NeedsContext: false } && immutable(call.Clr))
-                    return track(tryEval(call) , call);
-                return track(call);
+                return pure ? track(tryEval(call) , call) : track(call);
             }
             case BMember m:
-                m.Target = F(m.Target);
+                m.Target = Fc(m.Target);
+                if (m.Target is BConstList { Value: var counted } && m.Name is "Length" or "Count")
+                    return lit(counted.Items.Length , m);
                 if (isConst(m.Target) && m.Target.Clr == typeof(string) && m.Name == "Length" && m.Target is BLiteral { Value: string s })
                     return lit(s.Length , m);
                 return m;
             case BIndex ix:
-                ix.Target = F(ix.Target);
+                ix.Target = Fc(ix.Target);
                 ix.Index = F(ix.Index);
+                if (ix.Index is BLiteral { Value: int at })
+                {
+                    // 상수 인덱스: 원소를 그대로 적은 것과 같음
+                    if (ix.Target is BConstList { Value: var all })
+                    {
+                        if ((uint)at < (uint)all.Items.Length)
+                            return all.Items[at] is BConstList inner
+                                ? new BConstList { Value = inner.Value , Type = ix.Type , Clr = ix.Clr , Pos = ix.Pos , Done = true }
+                                : lit(((BLiteral)all.Items[at]).Value , ix);
+                        error(ix.Pos , $"인덱스 {at}이(가) constexpr 컬렉션{(all.Name is null ? "" : $" '{all.Name}'")}의 범위를 벗어났습니다. (원소 {all.Items.Length}개)");
+                    }
+                    else if (ix.Target is BLiteral { Value: string text } && (uint)at < (uint)text.Length)
+                        return lit(text[at] , ix);
+                }
                 return ix;
             case BList list:
                 for (int i = 0 ; i < list.Items.Count ; i++)

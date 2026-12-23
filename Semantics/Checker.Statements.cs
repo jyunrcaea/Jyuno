@@ -47,6 +47,12 @@ sealed partial class Checker
                 if (!topLevel)
                     error(c , stmt.Pos , "클래스, 구조체, 인터페이스는 파일 최상위나 네임스페이스에만 선언할수 있습니다.");
                 return null;
+            case EnumDecl e:
+                if (!topLevel)
+                    error(c , stmt.Pos , "enum은 파일 최상위나 네임스페이스에만 선언할수 있습니다.");
+                else if (c.Unit.Root.TryGetValue(e.Name , out var es) && es is NamespaceSymbol { Enum: EnumDecl decl } sym && decl == e)
+                    bindEnum(sym , c.Unit);
+                return null;
             case PropertyDecl:
                 error(c , stmt.Pos , "프로퍼티와 인덱서는 클래스와 구조체 본문에만 선언할수 있습니다.");
                 return null;
@@ -64,6 +70,14 @@ sealed partial class Checker
                 return bindVarDecl(d , c , topLevel);
             case AssignStmt a:
                 return bindAssign(a , c);
+            case ExprStmt { Expr: SwitchExpr s }:
+            {
+                // 대화형: 케이스가 모두 값이면 그 값을 보여줌
+                if (!c.Interactive || !valueShaped(s))
+                    return bindSwitch(s , c);
+                var value = bindSwitchValue(s , c , null , out var chain);
+                return chain ?? new BExprStmt { Expr = value };
+            }
             case ExprStmt e:
             {
                 int before = errors.Count;
@@ -94,18 +108,18 @@ sealed partial class Checker
             case TtlStmt t:
             {
                 if (c.Constexpr)
-                    error(c , t.Pos , "constexpr 함수에서는 ttl을 쓸수 없습니다.");
+                    error(c , t.Pos , $"{constantPlace(c)}에서는 ttl을 쓸수 없습니다.");
                 var secs = coerce(bindExpr(t.Seconds , c) , PrimType.Double , c , t.Seconds.Pos , "ttl의 시간(초)");
                 return new BTtl { Seconds = secs , Body = bindBlock(t.Body , c) };
             }
             case YieldStmt y:
                 if (c.Constexpr)
-                    error(c , y.Pos , "constexpr 함수에서는 yield를 쓸수 없습니다.");
+                    error(c , y.Pos , $"{constantPlace(c)}에서는 yield를 쓸수 없습니다.");
                 return new BYield { Body = bindBlock(y.Body , c) };
             case LockStmt l:
             {
                 if (c.Constexpr)
-                    error(c , l.Pos , "constexpr 함수에서는 lock을 쓸수 없습니다.");
+                    error(c , l.Pos , $"{constantPlace(c)}에서는 lock을 쓸수 없습니다.");
                 BExpr? target = null;
                 if (l.Target is not null)
                 {
@@ -317,6 +331,7 @@ sealed partial class Checker
         AsExpr ae => lambdaAssigns(ae.Operand , name),
         ListExpr le => le.Items.Any(x => lambdaAssigns(x , name)),
         DictExpr de => de.Keys.Any(x => lambdaAssigns(x , name)) || de.Values.Any(x => lambdaAssigns(x , name)),
+        SwitchExpr sw => lambdaAssigns(sw.Value , name) || sw.Cases.Any(k => lambdaAssigns(k.Constant , name) || k.Body is not null && assigns(k.Body , name)),
         _ => false
     };
 
@@ -456,10 +471,12 @@ sealed partial class Checker
     {
         if (c.Constexpr)
         {
-            error(c , imp.Pos , "constexpr 함수에서는 import를 쓸수 없습니다.");
+            error(c , imp.Pos , $"{constantPlace(c)}에서는 import를 쓸수 없습니다.");
             return null;
         }
+        bindingPath = true;
         var path = coerce(bindExpr(imp.Path , c) , PrimType.String , c , imp.Path.Pos , "import의 경로");
+        bindingPath = false;
         string? constant = program.TryConstantString(path);
         if (constant is null)
             return new BImport { Path = path , Importer = c.Unit };
@@ -535,6 +552,16 @@ sealed partial class Checker
             v = declareLocal(d.Name , d.Type is null ? new TypeVar() : resolveType(d.Type , c.Unit , c.Namespace) , c , d.Pos);
             v.Const = d.Const;
         }
+        if (d.Const)
+        {
+            // 상수는 쓰이는 곳에 값이 들어감
+            pendingConsts.Remove(v);
+            if (d.Init is null)
+                error(c , d.Pos , $"{(d.Constexpr ? "constexpr" : "const")} '{d.Name}'에는 값이 필요합니다.");
+            else
+                bindConst(v , d , c);
+            return null;
+        }
         if (d.Init is null)
             return new BAssign { Target = new BVar { Symbol = v , Type = v.Type , Pos = d.Pos } , Value = new BDefault { Type = v.Type , Pos = d.Pos } };
         var expected = d.Type is null ? null : v.Type;
@@ -544,19 +571,12 @@ sealed partial class Checker
             error(c , d.Init.Pos , "반환값이 없는 함수의 결과는 대입할수 없습니다.");
             return null;
         }
-        if (d.Auto && !d.Const)
+        if (d.Auto)
         {
             // auto는 오른쪽 값의 타입으로 바로 정함
             Unifier.Resolve(value.Type);
         }
         value = coerce(value , v.Type , c , d.Init.Pos , $"'{d.Name}'의 값");
-        if (d.Const)
-        {
-            v.Const = true;
-            v.ConstInit = value;
-            program.Consts.Add(v);
-            return null; // 상수는 쓰이는 곳에 값이 들어감
-        }
         return new BAssign { Target = new BVar { Symbol = v , Type = v.Type , Pos = d.Pos } , Value = value };
     }
 
@@ -590,7 +610,7 @@ sealed partial class Checker
                         return null;
                     }
                     if (c.Constexpr && v.Scope == VarScope.Global)
-                        error(c , a.Pos , "constexpr 함수에서는 전역 변수를 쓸수 없습니다.");
+                        error(c , a.Pos , $"{constantPlace(c)}에서는 전역 변수를 쓸수 없습니다.");
                     target = new BVar { Symbol = v , Type = v.Type , Pos = n.Pos };
                     break;
                 case PropertySymbol p:
@@ -673,6 +693,11 @@ sealed partial class Checker
             }
             else if (sym is VariableSymbol v && !v.Const)
                 target = new BVar { Symbol = v , Type = v.Type , Pos = m.Pos };
+            else if (sym is VariableSymbol)
+            {
+                error(c , m.Pos , $"상수 '{dottedText(m)}'에는 대입할수 없습니다.");
+                return null;
+            }
             else
             {
                 error(c , m.Pos , sym is null
@@ -687,6 +712,11 @@ sealed partial class Checker
             if (obj is not BError)
             {
                 settle(obj.Type);
+                if (constantTarget(obj) is VariableSymbol constant)
+                {
+                    error(c , ix.Pos , $"constexpr 컬렉션 '{constant.Name}'의 원소는 바꿀수 없습니다. 변수에 넣으면 복사본이 됩니다. (xs = {constant.Name})");
+                    return null;
+                }
                 // 클래스와 구조체의 인덱서: set 메서드
                 if (Unifier.UserOf(obj.Type) is TypeSymbol ut)
                 {

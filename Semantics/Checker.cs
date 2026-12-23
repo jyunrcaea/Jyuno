@@ -37,7 +37,9 @@ sealed partial class Checker
         public UnitInfo Unit = null!;
         public int Loops;
         public bool InFinally;
+        /// <summary>컴파일할 때 계산하는 곳: constexpr 함수의 본문, 네임스페이스의 상수와 enum의 값 (<see cref="ConstantOnly"/>)</summary>
         public bool Constexpr;
+        public bool ConstantOnly;
         public bool HasValueReturn;
         public VariableSymbol? CatchVariable;
         /// <summary>null 검사 뒤의 좁힌 타입</summary>
@@ -77,10 +79,13 @@ sealed partial class Checker
                 unit.Root[name] = sym;
             unit.Usings.AddRange(prev.Usings);
         }
+        declaring = true;
         declareTypes(unit , unit.Syntax.Statements , program.Root , topLevel: true);
         declare(unit , unit.Syntax.Statements , program.Root , topLevel: true);
         checkPendingConstraints(unit);
         collectGlobals(unit , unit.Syntax.Statements , c);
+        declaring = false;
+        deferConsts(unit , c);
         bindNamespaceConsts(unit , unit.Syntax.Statements , program.Root);
         resolveUsings(unit);
         collectLambdaDefinitions(unit , c);
@@ -156,7 +161,7 @@ sealed partial class Checker
                         }
                         if (inner.Members.TryGetValue(part , out var existing))
                         {
-                            if (existing is NamespaceSymbol nsym)
+                            if (existing is NamespaceSymbol { Enum: null } nsym)
                             {
                                 inner = nsym;
                                 continue;
@@ -183,24 +188,21 @@ sealed partial class Checker
                     if (ns.Members.ContainsKey(((VarDeclStmt)stmt).Name))
                         error(unit , stmt.Pos , $"'{((VarDeclStmt)stmt).Name}'이(가) 이미 있습니다.");
                     else
-                    {
-                        var d = (VarDeclStmt)stmt;
-                        ns.Members[d.Name] = new VariableSymbol {
-                            Name = d.Name , Scope = VarScope.Global , Const = true , Pos = d.Pos , Unit = unit ,
-                            Type = d.Type is null ? new TypeVar() : resolveType(d.Type , unit , ns)
-                        };
-                    }
+                        declareNamespaceConst(unit , (VarDeclStmt)stmt , ns);
+                    break;
+                case EnumDecl e:
+                    declareEnum(unit , e , ns , topLevel);
                     break;
                 default:
                     if (!topLevel)
-                        error(unit , stmt.Pos , "네임스페이스 안에는 함수, 네임스페이스, const만 쓸수 있습니다.");
+                        error(unit , stmt.Pos , "네임스페이스 안에는 함수, 타입, enum, 네임스페이스, const, constexpr만 쓸수 있습니다.");
                     break;
             }
             usingsAllowed = false;
         }
     }
 
-    // 네임스페이스의 const 값 (상수만 쓸수 있으므로 constexpr 함수처럼 검사)
+    // 네임스페이스의 const와 enum의 값 (상수만 쓸수 있으므로 constexpr 함수처럼 검사)
     void bindNamespaceConsts(UnitInfo unit , IReadOnlyList<Stmt> statements , NamespaceSymbol ns)
     {
         foreach (var stmt in statements)
@@ -213,23 +215,11 @@ sealed partial class Checker
                 if (inner is not null)
                     bindNamespaceConsts(unit , n.Body.Statements , inner);
             }
-            else if (stmt is VarDeclStmt { Const: true } d && ns != program.Root
-                && ns.Members.TryGetValue(d.Name , out var s) && s is VariableSymbol v && v.Pos == d.Pos && v.ConstInit is null)
-            {
-                var body = new BodyInfo { Unit = unit , Return = PrimType.Object , Constexpr = true , Name = ns.FullName };
-                var scope = new Scope(null , body);
-                var c = new Ctx { Body = body , Scope = scope , BodyScope = scope , Namespace = ns , Unit = unit , Constexpr = true };
-                if (d.Init is null)
-                {
-                    error(unit , d.Pos , $"const '{d.Name}'에는 값이 필요합니다.");
-                    continue;
-                }
-                var value = bindExpr(d.Init , c , expected: d.Type is null ? null : v.Type);
-                if (d.Type is null && !d.Auto)
-                    Unifier.Resolve(value.Type);
-                v.ConstInit = coerce(value , v.Type , c , d.Init.Pos , $"'{d.Name}'의 값");
-                program.Consts.Add(v);
-            }
+            else if (stmt is VarDeclStmt { Const: true } d && ns != program.Root && ns.Members.TryGetValue(d.Name , out var s) && s is VariableSymbol v)
+                ensureConst(v);
+            // 최상위의 enum은 선언한 곳에서 (위에서 import한 이름도 쓸수 있게)
+            else if (stmt is EnumDecl e && ns != program.Root && ns.Members.TryGetValue(e.Name , out var es) && es is NamespaceSymbol { Enum: EnumDecl decl } sym && decl == e)
+                bindEnum(sym , unit);
         }
     }
 
@@ -295,7 +285,8 @@ sealed partial class Checker
         foreach (var p in f.Params)
             if (!seen.Add(p.Name))
                 error(unit , p.Pos , $"매개변수 '{p.Name}'이(가) 두번 있습니다.");
-        sym.Generic = f.ReturnType is null || f.Params.Any(p => p.Type is null);
+        sym.ConstParams = f.Params.Any(p => p.Constexpr);
+        sym.Generic = f.ReturnType is null || sym.ConstParams || f.Params.Any(p => p.Type is null);
         members[f.Name] = sym;
         if (topLevel)
             unit.Exports[f.Name] = sym;
@@ -355,6 +346,7 @@ sealed partial class Checker
             error(unit , f.Params[1].Pos , $"매개변수 '{f.Params[1].Name}'이(가) 두번 있습니다.");
             return;
         }
+        rejectConstParams(unit , f.Params , "연산자 오버로드");
         var sym = new FunctionSymbol { Name = "operator" + op , Decl = f , Namespace = ns , Unit = unit , AccessType = access };
         bool known = f.Params.All(p => tryResolveType(p.Type! , unit , ns) is not null)
             && (f.ReturnType is null || tryResolveType(f.ReturnType , unit , ns) is not null);
@@ -428,6 +420,8 @@ sealed partial class Checker
     {
         f.DeclaredParams = f.Decl.Params.Select(p => p.Type is null ? null : resolveType(p.Type , f.Unit , f.Namespace)).ToArray();
         f.DeclaredReturn = f.Decl.ReturnType is null ? null : resolveType(f.Decl.ReturnType , f.Unit , f.Namespace);
+        if (f.ConstParams)
+            checkConstParams(f , f.DeclaredParams , 0);
     }
 
     /// <summary>매개변수 타입을 아직 정하지 않은 함수면 지금 정함</summary>
@@ -487,6 +481,10 @@ sealed partial class Checker
                 case BlockStmt b:
                     collectGlobals(unit , b.Statements , c , hidden);
                     break;
+                case ExprStmt { Expr: SwitchExpr s }:
+                    foreach (var body in switchBodies(s))
+                        collectGlobals(unit , body , c , hidden);
+                    break;
             }
         }
     }
@@ -531,8 +529,11 @@ sealed partial class Checker
 
     bool knownTypeNames(TypeSyntax t , UnitInfo unit , NamespaceSymbol ns)
     {
-        if (PrimType.FromName(t.Name) is null && t.Name is not ("List" or "Func" or "Action" or "Error") && typeEnv?.ContainsKey(t.Name) != true && findType(t.Name.Split('.') , unit , ns) is null
+        if (PrimType.FromName(t.Name) is null && t.Name is not ("List" or "Func" or "Action" or "Error") && typeEnv?.ContainsKey(t.Name) != true && findSymbol(t.Name.Split('.') , unit , ns) is not (TypeSymbol or NamespaceSymbol { Enum: not null })
             && !program.Runtime.Registry.Names.ContainsKey(t.Name))
+            return false;
+        // 선언을 모으는 중에는 base를 적지 않은 enum의 타입(값의 타입)을 아직 모름
+        if (declaring && findSymbol(t.Name.Split('.') , unit , ns) is NamespaceSymbol { Enum.Base: null , EnumType: null })
             return false;
         return t.Args.All(a => knownTypeNames(a , unit , ns));
     }
@@ -566,6 +567,11 @@ sealed partial class Checker
                     result = ErrorType.Instance;
                     break;
                 default:
+                    if (enumTypeName(t , unit , ns) is JType enumValue)
+                    {
+                        result = enumValue;
+                        break;
+                    }
                     if (findType(t.Name.Split('.') , unit , ns) is TypeSymbol user && (t.Args.Count == 0 || user.IsTemplate))
                     {
                         if (user.IsTemplate)
@@ -622,7 +628,8 @@ sealed partial class Checker
     const int MaxInstanceNesting = 32;
 
     /// <summary>인자 타입에 맞는 함수 인스턴스 (없으면 만들고 검사)</summary>
-    FunctionInstance getInstance(FunctionSymbol f , IReadOnlyList<JType> argTypes , Ctx caller , SourcePos pos)
+    /// <param name="consts">constexpr 매개변수에 넘긴 상수 (선언한 매개변수마다, constexpr 매개변수가 없는 함수면 null)</param>
+    FunctionInstance getInstance(FunctionSymbol f , IReadOnlyList<JType> argTypes , Ctx caller , SourcePos pos , ConstArg?[]? consts = null)
     {
         ensureSignature(f);
         if (f.TypeParams is not null)
@@ -634,30 +641,36 @@ sealed partial class Checker
             return f.Instances[0];
         }
         var keyTypes = new JType[f.DeclaredParams.Length];
+        int first = f.Owner is null ? 0 : 1; // 메서드와 생성자의 this
         for (int i = 0 ; i < keyTypes.Length ; i++)
             keyTypes[i] = f.DeclaredParams[i] ?? argTypes[i];
         foreach (var inst in f.Instances)
         {
             bool same = true;
             for (int i = 0 ; i < keyTypes.Length && same ; i++)
-                if (f.DeclaredParams[i] is null && !Unifier.SameType(inst.ParamTypes[i] , keyTypes[i]))
+                if (i >= first && consts?[i - first] is ConstArg constant)
+                    same = inst.ConstArgs![i - first]!.Key == constant.Key;
+                else if (f.DeclaredParams[i] is null && !Unifier.SameType(inst.AllParamTypes[i] , keyTypes[i]))
                     same = false;
             if (same)
                 return inst;
         }
         if (f.Instances.Count(i => i.Checking) >= MaxInstanceNesting)
         {
-            error(caller , pos , $"'{f.Name}'의 타입을 정할수 없습니다. (재귀 호출마다 인자 타입이 바뀜) 매개변수와 반환 타입을 적어 주세요.");
+            error(caller , pos , consts is not null
+                ? endlessConstants(f)
+                : $"'{f.Name}'의 타입을 정할수 없습니다. (재귀 호출마다 인자 타입이 바뀜) 매개변수와 반환 타입을 적어 주세요.");
             return f.Instances.First(i => i.Checking);
         }
-        return createInstance(f , keyTypes , caller , pos);
+        return createInstance(f , keyTypes , caller , pos , consts);
     }
 
     /// <summary>호스트가 정한 함수 타입으로 인스턴스를 만듦</summary>
     public FunctionInstance? Instantiate(FunctionSymbol f , FuncType type)
     {
         ensureSignature(f);
-        if (type.Params.Count != f.DeclaredParams.Length)
+        // constexpr 매개변수의 상수는 컴파일할 때 정해져야 해서 호스트가 넘길수 없음
+        if (type.Params.Count != f.DeclaredParams.Length || f.ConstParams)
             return null;
         var body = new BodyInfo { Unit = f.Unit , Return = PrimType.Object , Name = "(host)" };
         var scope = new Scope(null , body);
@@ -679,11 +692,12 @@ sealed partial class Checker
         return inst;
     }
 
-    FunctionInstance createInstance(FunctionSymbol f , JType[] paramTypes , Ctx caller , SourcePos pos)
+    FunctionInstance createInstance(FunctionSymbol f , JType[] paramTypes , Ctx caller , SourcePos pos , ConstArg?[]? consts = null)
     {
         var inst = new FunctionInstance {
             Symbol = f , ParamTypes = paramTypes , ReturnType = f.DeclaredReturn ?? new TypeVar() , Index = program.Instances.Count
         };
+        setConstArgs(inst , consts);
         f.Instances.Add(inst);
         program.Instances.Add(inst);
         checkInstance(inst);
@@ -730,7 +744,13 @@ sealed partial class Checker
         for (int i = 0 ; i < f.Decl.Params.Count ; i++)
         {
             var p = f.Decl.Params[i];
-            var v = new VariableSymbol { Name = p.Name , Scope = VarScope.Param , Type = inst.ParamTypes[i + first] , Owner = body , Pos = p.Pos , Unit = f.Unit };
+            if (inst.ConstArgs?[i] is ConstArg constant)
+            {
+                // constexpr 매개변수: 실행할 때 받는 변수가 아니라 상수의 이름
+                scope.Vars[p.Name] = constant.Symbol;
+                continue;
+            }
+            var v = new VariableSymbol { Name = p.Name , Scope = VarScope.Param , Type = inst.AllParamTypes[i + first] , Owner = body , Pos = p.Pos , Unit = f.Unit };
             scope.Vars[p.Name] = v;
             body.Locals.Add(v);
             inst.Params.Add(v);
@@ -761,8 +781,8 @@ sealed partial class Checker
         program.PendingInstances.Add(inst);
     }
 
-    /// <summary>본문이 식 문장 하나뿐이면 그 문장 (그 값을 return 없이 반환)</summary>
-    static ExprStmt? expressionBody(BlockStmt body) => body.Statements is [ExprStmt es] ? es : null;
+    /// <summary>본문이 식 문장 하나뿐이면 그 문장 (그 값을 return 없이 반환). switch는 케이스가 모두 식이고 기본값이 있을 때만</summary>
+    static ExprStmt? expressionBody(BlockStmt body) => body.Statements is [ExprStmt es] && (es.Expr is not SwitchExpr s || valueShaped(s)) ? es : null;
 
     /// <summary>
     /// 식 하나인 본문: 값이 있으면 반환하고, 값이 없는 호출(void)이면 그냥 문장 (반환 타입이 auto면 void가 됨).
@@ -772,13 +792,16 @@ sealed partial class Checker
     {
         var ret = c.Body.Return;
         var known = ret.Find();
-        var x = bindExpr(es.Expr , c , expected: known is TypeVar || Unifier.IsVoid(known) ? null : known);
-        BStmt stmt;
-        if (Unifier.IsVoid(x.Type) || Unifier.IsVoid(known))
+        BStmt? stmt = null;
+        // 케이스에 값이 없는 호출이 있는 switch는 그냥 문장
+        var x = es.Expr is SwitchExpr s && (known is TypeVar || Unifier.IsVoid(known))
+            ? bindSwitchValue(s , c , null , out stmt)
+            : bindExpr(es.Expr , c , expected: known is TypeVar || Unifier.IsVoid(known) ? null : known);
+        if (stmt is not null || Unifier.IsVoid(x.Type) || Unifier.IsVoid(known))
         {
             if (!Unifier.IsVoid(known) && !Unifier.Unify(ret , PrimType.Void))
                 error(c , es.Pos , $"{(what == "람다" ? "람다가" : what + "이(가)")} 값을 반환해야 합니다. (반환 타입 {known.Show()})");
-            stmt = new BExprStmt { Expr = x };
+            stmt ??= new BExprStmt { Expr = x };
         }
         else
         {
@@ -822,6 +845,7 @@ sealed partial class Checker
     static bool exits(Stmt s) => s switch {
         ReturnStmt or ThrowStmt => true,
         IfStmt i => i.Else is not null && alwaysExits(i.Then.Statements) && exits(i.Else),
+        ExprStmt { Expr: SwitchExpr sw } => hasDefault(sw) && switchBodies(sw).All(alwaysExits),
         BlockStmt b => alwaysExits(b.Statements),
         YieldStmt y => alwaysExits(y.Body.Statements),
         LockStmt l => alwaysExits(l.Body.Statements),
@@ -863,6 +887,10 @@ sealed partial class Checker
                     if (hasBreak(ls.Body.Statements))
                         return true;
                     break;
+                case ExprStmt { Expr: SwitchExpr sw }:
+                    if (switchBodies(sw).Any(hasBreak))
+                        return true;
+                    break;
             }
         }
         return false;
@@ -882,7 +910,7 @@ sealed partial class Checker
             {
                 if (s.Vars.TryGetValue(name , out var v))
                 {
-                    if (s.Body != c.Body)
+                    if (s.Body != c.Body && !v.Const)
                         capture(v , c.Body , s.Body);
                     return v;
                 }

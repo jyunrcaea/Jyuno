@@ -197,6 +197,8 @@ sealed partial class Checker
             var sym = lookup(parts[0] , c , e is NameExpr { Global: true } , e.Pos , quiet: true);
             if (sym is TypeSymbol ts)
                 return ts.Type;
+            if (sym is NamespaceSymbol { Enum: not null })
+                return resolveType(new TypeSyntax { Name = parts[0] , Pos = e.Pos } , c.Unit , c.Namespace);
             if (sym is not null)
                 return null;
             if (program.Runtime.Registry.Names.TryGetValue(parts[0] , out var lib) && !lib.IsGenericTypeDefinition)
@@ -205,7 +207,11 @@ sealed partial class Checker
         }
         if (leftmostName((MemberExpr)e) is NameExpr head && lookup(head.Name , c , head.Global , head.Pos , quiet: true) is not (NamespaceSymbol or null))
             return null;
-        return findType(parts , c.Unit , c.Namespace) is TypeSymbol t ? t.Type : null;
+        return findSymbol(parts , c.Unit , c.Namespace) switch {
+            TypeSymbol t => t.Type,
+            NamespaceSymbol { Enum: not null } => resolveType(new TypeSyntax { Name = string.Join("." , parts) , Pos = e.Pos } , c.Unit , c.Namespace),
+            _ => null
+        };
     }
 
     // ---------- 인덱스 ----------
@@ -305,10 +311,11 @@ sealed partial class Checker
         }
     }
 
-    /// <summary>다시 읽어도 결과와 부작용이 같은 값 (변수, this)</summary>
-    static bool rereadable(BExpr e) => e is BVar;
+    /// <summary>다시 읽어도 결과와 부작용이 같은 값 (변수, this, 상수)</summary>
+    static bool rereadable(BExpr e) => e is BVar or BLiteral;
 
     static BExpr reread(BExpr e) => e switch {
+        BLiteral l => copyLiteral(l , l.Pos),
         BVar v => new BVar { Symbol = v.Symbol , Type = v.Type , Pos = v.Pos },
         _ => e
     };

@@ -534,6 +534,12 @@ sealed class JitCompiler : Backend
                 return binary(b , body);
             case BConditional c:
                 return E.Condition(expr(c.Condition , body) , expr(c.WhenTrue , body) , expr(c.WhenFalse , body) , c.Clr);
+            case BConstList cl:
+                return E.Constant(cl.Value.Shared(cl.Clr) , cl.Clr);
+            case BThrowValue th:
+                return E.Throw(E.Call(body.Ctx , typeof(ExecContext).GetMethod(nameof(ExecContext.Throw))! , expr(th.Value , body)) , th.Clr);
+            case BLet l:
+                return E.Block(l.Clr , E.Assign(variable(l.Symbol , body) , expr(l.Value , body)) , expr(l.Body , body));
             case BConvert cv:
                 return convert(cv , body);
             case BCall call:

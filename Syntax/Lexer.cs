@@ -7,6 +7,7 @@ namespace Jyuno.Syntax;
 /// 소스를 토큰으로 나눕니다.
 /// 줄바꿈은 문장을 나누는 <see cref="TokenKind.NewLine"/>이 되지만, 괄호(<c>( )</c>, <c>[ ]</c>) 안이거나
 /// 줄이 연산자, 쉼표, 여는 괄호로 끝나면 다음 줄에 이어진 것으로 봅니다. <c>;</c>도 문장 구분입니다.
+/// <c>switch 값 [ ... ]</c>의 대괄호 안에서는 줄바꿈이 케이스를 나눕니다.
 /// </summary>
 public sealed class Lexer
 {
@@ -14,7 +15,7 @@ public sealed class Lexer
         "if", "else", "while", "repeat", "for", "in", "break", "continue", "return", "throw",
         "try", "catch", "finally", "ttl", "yield", "lock", "using", "import", "namespace", "const", "constexpr",
         "auto", "void", "true", "false", "null",
-        "class", "struct", "interface", "base", "this", "operator", "private",
+        "class", "struct", "interface", "base", "this", "operator", "private", "enum", "switch",
         "sbyte", "byte", "short", "ushort", "int", "uint", "long", "ulong",
         "float", "double", "decimal", "char", "bool", "string", "object", "bigint",
     };
@@ -24,8 +25,10 @@ public sealed class Lexer
     readonly List<Diagnostic> diagnostics;
     readonly string? file;
     int pos, line = 1, col = 1;
-    // ( [ { 중첩 (괄호 안의 줄바꿈은 무시, 중괄호 안은 문장 구분)
+    // ( [ { 중첩 (괄호 안의 줄바꿈은 무시, 중괄호 안은 문장 구분). 's'는 switch의 케이스를 여는 대괄호 (줄바꿈이 케이스를 나눔)
     readonly Stack<char> nesting = new();
+    // 아직 케이스의 대괄호가 나오지 않은 switch들의 중첩 깊이
+    readonly Stack<int> switches = new();
 
     Lexer(string source , string? file , List<Diagnostic> diagnostics)
     {
@@ -140,17 +143,25 @@ public sealed class Lexer
             typeArgs = Math.Max(0 , typeArgs - (kind == TokenKind.Greater ? 1 : 2));
             closedTypeArgs = true;
         }
-        tokens.Add(new Token(kind , text , at , space) { Suffix = suffix });
+        // 'switch x [': 같은 깊이에서 띄어 쓴 첫 대괄호가 케이스 목록 (switch 바로 뒤의 대괄호는 값인 컬렉션)
+        bool cases = kind == TokenKind.LBracket && space && switches.Count > 0 && switches.Peek() == nesting.Count && !tokens[^1].IsKeyword("switch");
+        if (cases)
+            switches.Pop();
+        else if (kind == TokenKind.Keyword && text == "switch")
+            switches.Push(nesting.Count);
+        tokens.Add(new Token(kind , text , at , space) { Suffix = suffix , SwitchCases = cases });
         switch (kind)
         {
             case TokenKind.LParen: nesting.Push('('); break;
-            case TokenKind.LBracket: nesting.Push('['); break;
+            case TokenKind.LBracket: nesting.Push(cases ? 's' : '['); break;
             case TokenKind.LBrace: nesting.Push('{'); break;
             case TokenKind.RParen:
             case TokenKind.RBracket:
             case TokenKind.RBrace:
                 if (nesting.Count > 0)
                     nesting.Pop();
+                while (switches.Count > 0 && switches.Peek() > nesting.Count)
+                    switches.Pop();
                 break;
         }
     }
@@ -158,7 +169,7 @@ public sealed class Lexer
     void newline()
     {
         // 괄호 안이면 무시
-        if (nesting.Count > 0 && nesting.Peek() != '{')
+        if (nesting.Count > 0 && nesting.Peek() is not ('{' or 's'))
             return;
         if (tokens.Count == 0)
             return;
@@ -168,6 +179,9 @@ public sealed class Lexer
         closedTypeArgs = false;
         if (last.Kind == TokenKind.NewLine || continues(last.Kind) && !closed)
             return;
+        // 문장이 끝날 때까지 케이스 목록이 나오지 않은 switch (구문 오류)
+        while (switches.Count > 0 && switches.Peek() >= nesting.Count)
+            switches.Pop();
         tokens.Add(new Token(TokenKind.NewLine , "\n" , new SourcePos(line - 1 , 0) , true));
     }
 

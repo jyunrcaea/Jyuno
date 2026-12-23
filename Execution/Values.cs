@@ -155,6 +155,12 @@ public static class Values
 
     public static string ConcatStrings(string? left , string? right) => string.Concat(left ?? "null" , right ?? "null");
 
+    /// <summary>변수에 넣은 뒤 계산한 값 (<c>Let(tmp = 값, 식)</c>. C#으로 만든 코드의 값으로 쓰는 switch)</summary>
+    public static T Let<V, T>(V _ , T body) => body;
+
+    /// <summary>값 자리의 throw (C#으로 만든 코드)</summary>
+    public static T Throw<T>(Exception error) => throw error;
+
     /// <summary>T?의 값 (null이면 오류)</summary>
     public static T Unwrap<T>(T? value) where T : struct =>
         value.HasValue ? value.GetValueOrDefault() : throw new JyunoException("null인 값을 썼습니다.");

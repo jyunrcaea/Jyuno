@@ -22,7 +22,7 @@
     <ProjectReference Include="..\Jyuno.csproj" />
     <Compile Remove="Generator/**" />
     <None Remove="Generator/**" />
-    <!-- 기대 출력: 테스트의 예제 12개와 스모크 전용 스크립트 -->
+    <!-- 기대 출력: 테스트의 예제와 스모크 전용 스크립트 -->
     <EmbeddedResource Include="..\Jyuno.Tests\Scripts\*.out;Scripts\*.out" LogicalName="%(Filename).out" />
   </ItemGroup>
 
