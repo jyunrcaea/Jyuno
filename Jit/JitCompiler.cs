@@ -279,7 +279,8 @@ sealed class JitCompiler : Backend
     static readonly MethodInfo tickMethod = method(nameof(ExecContext.TickAt) , typeof(int));
     static readonly MethodInfo ofMethod = method(nameof(ExecContext.Of) , typeof(object));
 
-    E of() => E.Call(ofMethod , E.Constant(program , typeof(object)));
+    // 스레드를 만들수 없는 프로그램은 실행 문맥이 하나뿐이라서 찾지 않음
+    E of() => program.HasThreads ? E.Call(ofMethod , E.Constant(program , typeof(object))) : E.Constant(program.Context);
     static E setPosition(int position , Body b) => E.Assign(E.Field(b.Ctx , positionField) , E.Constant(position));
     static E restoreDepth(Body b) => E.Assign(E.Property(b.Ctx , depthProperty) , b.Depth!);
 

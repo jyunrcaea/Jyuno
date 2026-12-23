@@ -110,7 +110,7 @@ sealed class CSharpGenerator
         file.Line($"{(options.Public ? "public" : "internal")} sealed partial class {cls}");
         file.Open();
         file.Line("readonly global::Jyuno.Aot.NativeProgram __p;");
-        file.Line("readonly object __key;");
+        file.Line(program.HasThreads ? "readonly object __key;" : $"readonly {contextType} __main;");
         file.Line("static readonly string[] __files = { " + string.Join(", " , units.Select(u => literal(fileName(u) , typeof(string)))) + " };");
         file.Line("static readonly int[] __bases = { " + string.Join(", " , units.Select(u => u.Base)) + " };");
         foreach (var g in program.Globals)
@@ -122,7 +122,7 @@ sealed class CSharpGenerator
         file.Line($"{cls}(global::Jyuno.Runtime runtime)");
         file.Open();
         file.Line("__p = new global::Jyuno.Aot.NativeProgram(runtime, __files, __bases);");
-        file.Line("__key = __p.Key;");
+        file.Line(program.HasThreads ? "__key = __p.Key;" : "__main = __p.Context;");
         foreach (var line in init)
             file.Line(line);
         foreach (var g in program.Globals)
@@ -228,7 +228,7 @@ sealed class CSharpGenerator
         c.Line($"// {fileName(unit) ?? "(코드)"}");
         c.Line($"object u{index}()");
         c.Open();
-        c.Line($"var {body.Ctx} = global::Jyuno.Execution.ExecContext.Of(__key);");
+        c.Line($"var {body.Ctx} = {current};");
         foreach (var v in unit.TopLevel.Locals)
             if (!v.BlockScoped)
                 c.Line($"{type(v.Type.Find().Clr)} {newLocal(v)} = default;");
@@ -282,6 +282,9 @@ sealed class CSharpGenerator
 
     const string contextType = "global::Jyuno.Execution.ExecContext";
 
+    /// <summary>지금 스레드의 실행 문맥. 스레드를 만들수 없는 프로그램은 문맥이 하나뿐이라서 찾지 않음</summary>
+    string current => program.HasThreads ? contextType + ".Of(__key)" : "__main";
+
     void locals(Code c , BodyInfo info , List<VariableSymbol> parameters)
     {
         foreach (var v in info.Locals)
@@ -308,7 +311,7 @@ sealed class CSharpGenerator
         helpers.Line();
         helpers.Line($"{type(inst.ReturnType.Clr)} {name}({string.Join(", " , ps.Select(p => p.Type + " " + p.Name))})");
         helpers.Open();
-        helpers.Line($"var {ctx} = {contextType}.Of(__key);");
+        helpers.Line($"var {ctx} = {current};");
         if (leaf && !throws)
             helpers.Line((hasValue ? "return " : "") + call + ";");
         else
@@ -339,7 +342,7 @@ sealed class CSharpGenerator
         var summary = new FunctionSummary(l.Block);
         bool hasValue = ret != typeof(void);
         var body = new Body(fresh("ctx") , l.Body.Unit.Base , hasValue ? fresh("result") : null , fresh("ret"));
-        c.Line($"var {body.Ctx} = {contextType}.Of(__key);");
+        c.Line($"var {body.Ctx} = {current};");
         locals(c , l.Body , l.Params);
         if (summary.Leaf && !summary.Throws)
         {
@@ -1408,7 +1411,7 @@ sealed class CSharpGenerator
         string argsList = string.Join(", " , lambdaParams.Select(p => p.Name));
         string target = o.Host && !accessible(m) ? hostCall(o , m , fv.Library!) : methodName(m);
         if (o.NeedsContext)
-            argsList = "global::Jyuno.Execution.ExecContext.Of(__key)" + (argsList.Length > 0 ? ", " + argsList : "");
+            argsList = current + (argsList.Length > 0 ? ", " + argsList : "");
         string ps2 = string.Join(", " , lambdaParams.Select(p => $"{type(p.Type)} {p.Name}"));
         return $"new {dt}(({ps2}) => {target}({argsList}))";
     }

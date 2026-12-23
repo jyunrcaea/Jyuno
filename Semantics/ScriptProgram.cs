@@ -30,6 +30,7 @@ sealed class ScriptProgram
         TrackMemory = runtime.MemoryLimit > 0;
         Root = runtime.Root.Clone(null);
         Context = new ExecContext(runtime) { Program = this , Mode = mode };
+        HasThreads = Root.Members.TryGetValue("Jyuno" , out var jyuno) && jyuno is NamespaceSymbol ns && (ns.Members.ContainsKey("Thread") || ns.Members.ContainsKey("Threading"));
     }
 
     public readonly Runtime Runtime;
@@ -42,6 +43,8 @@ sealed class ScriptProgram
     public bool Interactive;
     public readonly NamespaceSymbol Root;
     public readonly ExecContext Context;
+    /// <summary>스크립트가 스레드를 만들수 있음 (스레드 라이브러리를 넣음). 아니면 이 프로그램의 실행 문맥은 언제나 <see cref="Context"/> 하나</summary>
+    public readonly bool HasThreads;
     // 검사기는 처음 컴파일할 때 만듦 (AOT로 만든 코드를 실행할 때는 만들지 않음)
     Checker? checkerInstance;
     Checker checker => checkerInstance ??= new Checker(this);

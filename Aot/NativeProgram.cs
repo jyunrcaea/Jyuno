@@ -30,6 +30,9 @@ public sealed class NativeProgram
     /// <summary><see cref="ExecContext.Of"/>에 넘기는 값</summary>
     public object Key => program;
 
+    /// <summary>스레드를 만들지 않는 프로그램의 실행 문맥 (하나뿐)</summary>
+    public ExecContext Context => program.Context;
+
     public Runtime Runtime => program.Runtime;
 
     /// <summary>마지막 실행이 만든 문자열, 배열, 컬렉션, 객체의 어림 크기 합계 (바이트, <see cref="Jyuno.Runtime.MemoryLimit"/>이 꺼져 있으면 0)</summary>
