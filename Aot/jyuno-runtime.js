@@ -8,7 +8,8 @@ const $ = (() => {
     const I64_MIN = -(2n ** 63n);
 
     // ---------- 실행 상태 (Native JS에는 스레드가 없으므로 하나) ----------
-    const c = { line: 0, unit: 0, depth: 0, limit: 1000, checks: 0, files: [], io: null, executed: null, rng: null,
+    // pos: 실행 위치 (파일의 처음 번호 + 줄, 오류가 났을 때만 place로 풀어 봄). limit: 호출 깊이의 한도
+    const c = { pos: 0, depth: 0, limit: 1000, checks: 0, files: [], io: null, executed: null, rng: null,
         maxString: 1 << 26, maxCount: 1 << 26, maxBits: 1 << 18, maxJsonDepth: 64, maxMemory: 0, memory: 0 };
     const ttls = [];
 
@@ -19,9 +20,15 @@ const $ = (() => {
             super(message);
             this.kind = kind || 'error';
             this.value = value;
-            this.jline = c.line;
-            this.junit = c.unit;
+            this.pos = c.pos;
         }
+    }
+    /** 실행 위치 → { file, line } */
+    function place(pos) {
+        let found = { file: null, line: pos };
+        for (const [file, base] of c.files)
+            if (pos >= base) found = { file, line: pos - base };
+        return found;
     }
     const err = (message) => new JyunoFailure(message, 'error');
     const div0 = () => err('0으로 나눌수 없습니다.');
@@ -46,12 +53,16 @@ const $ = (() => {
     function failure(e) {
         if (e instanceof JyunoFailure)
             return e;
-        if (e instanceof RangeError && /call stack/i.test(e.message)) {
-            const f = new JyunoFailure('스택이 부족합니다. (함수 호출이나 식이 너무 깊음)', 'limit');
-            return f;
+        if (e instanceof RangeError && /call stack/i.test(e.message))
+            return new JyunoFailure('스택이 부족합니다. (함수 호출이나 식이 너무 깊음)', 'limit');
+        // 만든 코드가 알린 오류 (JavaScriptGenerator.fail): 까닭은 $why, 0과 -1은 나누는 수
+        if (e instanceof ReferenceError && $why !== undefined) {
+            const why = $why;
+            $why = undefined;
+            return why === 'index' ? index() : why === 'deep' ? tooDeepCall() : why === 'null' ? nullRef() : why === 0 ? div0() : overflow();
         }
         if (e instanceof TypeError)
-            return Object.assign(nullRef(), { jline: c.line, junit: c.unit, native: e });
+            return Object.assign(nullRef(), { native: e });
         return Object.assign(err(e && e.message ? e.message : String(e)), { native: e });
     }
 
@@ -60,38 +71,54 @@ const $ = (() => {
         const f = failure(e);
         if (f.kind !== 'error' && f.kind !== 'thrown')
             throw f;
-        return new ErrorValue(f.kind === 'thrown' ? show(f.value) : f.message, f.kind === 'thrown' ? f.value : f.message, f.jline, f);
+        return new ErrorValue(f.kind === 'thrown' ? show(f.value) : f.message, f.kind === 'thrown' ? f.value : f.message, place(f.pos).line, f);
     }
 
     const thrown = (value) => new JyunoFailure(show(value), 'thrown', value);
+    /** 값 자리의 throw */
+    const raise = (value) => { throw thrown(value); };
 
     // ---------- 함수 호출과 확인 지점 ----------
-    function enter() {
-        if (++c.depth > c.limit) {
-            c.depth--;
-            throw new JyunoFailure(`함수 호출이 너무 깊습니다. (최대 ${c.limit})`, 'limit');
-        }
+    // 호출 깊이는 함수의 마지막 인자로 넘김. 라이브러리가 부르는 함수 값은 c.depth에서 받음 (부르기 전에 씀)
+    const tooDeepCall = () => new JyunoFailure(`함수 호출이 너무 깊습니다. (최대 ${c.limit})`, 'limit');
+    /** 함수 값에 들어갈 때 깊이가 한도를 넘었거나 ttl이 있음 */
+    function enter(depth) {
+        if (depth > c.limit)
+            throw tooDeepCall();
         if (c.checks)
             slowTick();
     }
+    /** 반복문의 확인 지점 */
+    function tick(pos) { c.pos = pos; slowTick(); }
+    /** 값을 계산한 다음 실행 위치나 호출 깊이를 다시 씀 */
+    const back = (v, pos) => { c.pos = pos; return v; };
+    const deep = (v, depth) => { c.depth = depth; return v; };
 
     const now = typeof performance !== 'undefined' ? () => performance.now() : () => Date.now();
 
+    // 시계는 확인 지점마다 보지 않음: 지난번에 본 뒤로 시간이 거의 지나지 않았으면 (0.05ms) 두배씩 덜 자주 봄
+    let quiet = 0, interval = 1, lastLook = 0;
     function slowTick() {
-        if (ttls.length > 0) {
-            const t = now();
-            for (const frame of ttls)
-                if (t >= frame.deadline)
-                    throw new JyunoFailure('ttl의 시간이 지났습니다.', 'ttl', frame);
-        }
+        if (--quiet <= 0) look();
+    }
+    function look() {
+        const t = now(), passed = t - lastLook;
+        lastLook = t;
+        interval = passed < 0.05 ? Math.min(interval * 2, 4096) : passed > 0.2 ? 1 : interval;
+        quiet = interval;
+        for (const frame of ttls)
+            if (t >= frame.deadline)
+                throw new JyunoFailure('ttl의 시간이 지났습니다.', 'ttl', frame);
     }
 
     function pushTtl(seconds) {
         if (Number.isNaN(seconds) || seconds <= 0)
             return null;
         const frame = { deadline: now() + seconds * 1000 };
+        quiet = 0;
+        interval = 1;
         ttls.push(frame);
-        c.checks = 1;
+        c.checks = ttls.length > 0 ? 1 : 0;
         return frame;
     }
 
@@ -124,7 +151,7 @@ const $ = (() => {
         if (ms < 0)
             throw err('기다릴 시간은 0 이상이어야 합니다.');
         if (c.checks)
-            slowTick();
+            look();
         const end = now() + ms;
         while (true) {
             const t = now();
@@ -135,7 +162,7 @@ const $ = (() => {
                 until = Math.min(until, f.deadline);
             sleep(Math.max(1, Math.ceil(until - t)));
             if (c.checks)
-                slowTick();
+                look();
         }
     }
 
@@ -257,70 +284,58 @@ const $ = (() => {
     }
 
     // ---------- 클래스, 구조체, 인터페이스 (.NET의 ScriptClass, ScriptObject) ----------
-    /** 타입 정보. kind: 0 클래스, 1 구조체, 2 인터페이스. defaults: 필드마다 처음 값을 만드는 함수, floats: float 필드 (보일 때) */
+    /**
+     * 타입 정보. kind: 0 클래스, 1 구조체, 2 인터페이스. fields: 필드의 이름, keys: 객체에서의 이름, floats: float 필드 (보일 때),
+     * make: 처음 값으로 만드는 함수, copy: 구조체를 복사하는 함수
+     */
     class JClass {
-        constructor(name, kind, base, fields, defaults, floats, interfaces) {
+        constructor(name, kind, base, fields, keys, floats, interfaces, make, copy) {
             this.name = name;
             this.kind = kind;
             this.base = base;
             this.fields = fields;
-            this.defaults = defaults;
+            this.keys = keys;
             this.floats = floats;
             this.interfaces = new Set(interfaces);
-            this.table = [];
-            this.islots = new Map();
+            this.make = make;
+            this.copy = copy;
         }
-        is(t) {
-            if (t.kind === 2) return this.interfaces.has(t);
-            for (let c = this; c !== null; c = c.base)
-                if (c === t) return true;
-            return false;
-        }
-        make() {
-            const n = this.defaults.length, f = new Array(n);
-            for (let i = 0; i < n; i++) f[i] = this.defaults[i]();
-            return new JObj(this, f);
-        }
-        /** 인터페이스 메서드 (인터페이스 안의 순서) */
-        im(itf, index) { return this.table[this.islots.get(itf)[index]]; }
     }
 
     let showing = null;
+    /** 스크립트의 객체. 타입마다 만든 생성자 함수가 필드를 채움 ($c: 타입 정보, prototype에 있음) */
     class JObj {
-        constructor(cls, f) { this.$c = cls; this.f = f; }
-        copy(cls, count) {
-            const f = new Array(count);
-            for (let i = 0; i < count; i++) {
-                const v = this.f[i];
-                f[i] = v instanceof JObj && v.$c.kind === 1 ? v.copy(v.$c, v.f.length) : v;
-            }
-            return new JObj(cls, f);
-        }
         equals(o) {
             if (this.$c.kind !== 1) return this === o;
             if (!(o instanceof JObj) || o.$c !== this.$c) return false;
-            for (let i = 0; i < this.f.length; i++)
-                if (!fieldEquals(this.f[i], o.f[i])) return false;
+            for (const k of this.$c.keys)
+                if (!fieldEquals(this[k], o[k])) return false;
             return true;
         }
         show() {
             if (showing === null) showing = new Set();
             const seen = showing;
-            const cls = this.$c;
+            const cls = this.$c, keys = cls.keys;
             if (seen.has(this)) return cls.name + ' { ... }';
             seen.add(this);
             try {
                 let s = cls.name + ' {';
-                for (let i = 0; i < this.f.length; i++) {
-                    const v = this.f[i];
+                for (let i = 0; i < keys.length; i++) {
+                    const v = this[keys[i]];
                     s += (i === 0 ? ' ' : ', ') + cls.fields[i] + ' = ' + (cls.floats[i] && typeof v === 'number' ? showFloat(v) : show(v));
                 }
-                return s + (this.f.length === 0 ? '}' : ' }');
+                return s + (keys.length === 0 ? '}' : ' }');
             } finally {
                 seen.delete(this);
             }
         }
         toString() { return this.show(); }
+    }
+    /** 생성자 함수의 prototype: 부모를 잇고 타입 정보와 메서드 (가상 함수 v번호, 인터페이스 함수 i번호_번호, 인터페이스 표시)를 넣음 */
+    function define(create, base, info, methods) {
+        create.prototype = Object.create((base || JObj).prototype);
+        Object.assign(create.prototype, { constructor: create, $c: info }, methods);
+        return info;
     }
     // 구조체의 필드 비교 (ScriptObject.FieldEquals): 실수는 ==, object 필드는 Equals
     function fieldEquals(a, b) {
@@ -330,18 +345,8 @@ const $ = (() => {
         return a === b;
     }
     const nn = (o) => { if (o === null || o === undefined) throw nullRef(); return o; };
-    const copy = (o) => o === null ? null : o.copy(o.$c, o.f.length);
-    const slice = (o, cls) => o === null ? null : o.copy(cls, cls.defaults.length);
-    /** a -> T: T(또는 그 자식)면 그 값 (구조체는 복사본), 아니면 null */
-    function as(o, cls) {
-        if (!(o instanceof JObj) || !o.$c.is(cls)) return null;
-        return cls.kind === 1 ? o.copy(cls, cls.defaults.length) : o;
-    }
-    /** 필드에 대입 (값을 계산한 뒤 null 확인, .NET과 같은 순서) */
-    function fset(o, i, v) {
-        if (o === null || o === undefined) throw nullRef();
-        o.f[i] = v;
-    }
+    /** object 자리의 값을 복사 (구조체면 복사본) */
+    const copyValue = (v) => v instanceof JObj && v.$c.kind === 1 ? v.$c.copy(v) : v;
 
     // ---------- 정수 연산 ----------
     const big = (x) => typeof x === 'bigint' ? x : BigInt(x);
@@ -359,15 +364,15 @@ const $ = (() => {
     };
     const i64 = {
         add(a, b) {
-            if (typeof a === 'number' && typeof b === 'number') { const r = a + b; if (r <= MAX && r >= -MAX) return r; }
+            if (typeof a === 'number' && typeof b === 'number') { const r = a + b; if (Math.abs(r) <= MAX) return r; }
             return lnorm(BigInt.asIntN(64, big(a) + big(b)));
         },
         sub(a, b) {
-            if (typeof a === 'number' && typeof b === 'number') { const r = a - b; if (r <= MAX && r >= -MAX) return r; }
+            if (typeof a === 'number' && typeof b === 'number') { const r = a - b; if (Math.abs(r) <= MAX) return r; }
             return lnorm(BigInt.asIntN(64, big(a) - big(b)));
         },
         mul(a, b) {
-            if (typeof a === 'number' && typeof b === 'number') { const r = a * b; if (r <= MAX && r >= -MAX) return r + 0; }
+            if (typeof a === 'number' && typeof b === 'number') { const r = a * b; if (Math.abs(r) <= MAX) return r + 0; }
             return lnorm(BigInt.asIntN(64, big(a) * big(b)));
         },
         div(a, b) {
@@ -1208,7 +1213,7 @@ const $ = (() => {
         if (k instanceof JBox) return 'x' + k.t.name + ':' + encKey(k.v, inStruct);
         if (k instanceof JObj && k.$c.kind === 1) {
             let s = 'S' + idOf(k.$c) + '(';
-            for (const f of k.f) s += encKey(f, true) + ',';
+            for (const f of k.$c.keys) s += encKey(k[f], true) + ',';
             return s + ')';
         }
         if (k instanceof JVal && k.key) return 'v' + k.key();
@@ -1679,8 +1684,8 @@ const $ = (() => {
             if (v instanceof JObj) {
                 const cls = v.$c;
                 open('{', depth);
-                for (let k = 0; k < v.f.length; k++) member(k, cls.fields[k], v.f[k], depth + 1, !!cls.floats[k]);
-                close('}', v.f.length, depth);
+                for (let k = 0; k < cls.keys.length; k++) member(k, cls.fields[k], v[cls.keys[k]], depth + 1, !!cls.floats[k]);
+                close('}', cls.keys.length, depth);
                 return;
             }
             if (Array.isArray(v)) { items(v, depth, !!v.$f); return; }
@@ -1823,7 +1828,7 @@ const $ = (() => {
                 const shapes = cls.fieldShapes || (cls.fieldShapes = cls.shapes());
                 for (let k = 0; k < j.keys.length; k++) {
                     const f = cls.fields.indexOf(j.keys[k]);
-                    if (f >= 0) o.f[f] = at('.' + j.keys[k], j.v[k], shapes[f]);
+                    if (f >= 0) o[cls.keys[f]] = at('.' + j.keys[k], j.v[k], shapes[f]);
                 }
                 return o;
             }
@@ -3127,15 +3132,13 @@ const $ = (() => {
     }
 
     // ---------- import ----------
-    function importUnit(index, run) {
+    function importUnit(index, run, depth) {
         if (c.executed.has(index))
             return;
         c.executed.add(index);
-        const line = c.line, unit = c.unit;
-        c.unit = index;
-        run();
-        c.line = line;
-        c.unit = unit;
+        const pos = c.pos;
+        run(depth);
+        c.pos = pos;
     }
 
     // ---------- 호스트 함수 (io.host의 함수, 이름은 전체 이름) ----------
@@ -3164,9 +3167,9 @@ const $ = (() => {
     function run(io, files, program, limit, limits) {
         c.io = io;
         c.files = files;
-        c.line = 0;
-        c.unit = 0;
+        c.pos = 0;
         c.depth = 0;
+        $why = undefined;
         // 0도 상한 (함수를 부를수 없음): || 는 0을 버리므로 ??
         c.limit = io.callDepthLimit ?? limit ?? 1000;
         if (limits) [c.maxString, c.maxCount, c.maxBits, c.maxJsonDepth, c.maxMemory] = limits;
@@ -3176,22 +3179,22 @@ const $ = (() => {
         c.memory = 0;
         c.executed = new Set([0]);
         ttls.length = 0;
-        c.checks = 0;
+        c.checks = ttls.length > 0 ? 1 : 0;
         try {
-            const value = program()();
+            const value = program();
             return { status: 'ok', value: plain(value), type: value instanceof JBox ? value.t.name : null, text: show(value), memory: c.memory };
         }
         catch (e) {
             const f = failure(e);
-            const file = c.files[f.junit] ?? null;
+            const { file, line } = place(f.pos);
             const status = f.kind === 'thrown' ? 'throw' : f.kind === 'limit' ? 'limit' : f.kind === 'host' ? 'host' : 'error';
-            return { status, message: f.message, line: f.jline, file, value: plain(f.value), error: f.native || f, memory: c.memory };
+            return { status, message: f.message, line, file, value: plain(f.value), error: f.native || f, memory: c.memory };
         }
     }
 
     return {
         c, L, T, show, showFloat, concat, concatStrings, objectEquals, i32, u32, i64, u64, cv, unwrap, unbox, unboxn, cast, toIndex,
-        at, set, ch, floats, enter, slowTick, pushTtl, popTtl, isTtlOf, thrown, catchValue, box, boxn, plain, err, div0,
-        importUnit, host, run, nullRef, JClass, nn, copy, slice, as, fset, JVal, bi, S, track,
+        floats, enter, slowTick, tick, back, deep, pushTtl, popTtl, isTtlOf, thrown, raise, failure, catchValue, box, boxn, plain, err, div0,
+        importUnit, host, run, nullRef, JClass, define, nn, copyValue, JVal, bi, S, track,
     };
 })();
