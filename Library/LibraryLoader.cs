@@ -1,4 +1,5 @@
-﻿using System.Diagnostics.CodeAnalysis;
+﻿using System.Collections.Concurrent;
+using System.Diagnostics.CodeAnalysis;
 using System.Reflection;
 using Jyuno.Execution;
 using Jyuno.Semantics;
@@ -144,27 +145,15 @@ static class LibraryLoader
         foreach (var named in type.GetCustomAttributes<JyunoTypeAttribute>())
             registry.AddName(named.Name ?? stripArity(named.Type.Name) , named.Type , host);
         bool pureClass = type.GetCustomAttribute<PureAttribute>() is not null;
-        foreach (var m in type.GetMethods(BindingFlags.Public | BindingFlags.Static))
+        foreach (var d in describe(type , host))
         {
-            // 숨긴 함수는 이름 없이 연산자, 인덱서, for로만 쓸수 있음
-            bool hidden = m.GetCustomAttribute<HiddenAttribute>() is not null;
-            if (m.IsSpecialName || hidden && m.GetCustomAttribute<JyunoOperatorAttribute>() is null
-                && m.GetCustomAttribute<JyunoIndexerAttribute>() is null && m.GetCustomAttribute<JyunoForEachAttribute>() is null)
-                continue;
-            if (!supported(m))
-                continue;
             var overload = new LibraryOverload {
-                Method = m , Host = host , Pure = pureClass || m.GetCustomAttribute<PureAttribute>() is not null ,
+                Method = d.Method , Host = host , Pure = pureClass || d.Pure , NeedsContext = d.NeedsContext , Shape = d.Shape ,
             };
-            var ps = m.GetParameters();
-            overload.NeedsContext = ps.Length > 0 && ps[0].ParameterType == typeof(ExecContext);
-            int k = overload.NeedsContext ? 1 : 0;
-            overload.Shape = ps.Length > k && ps[k].ParameterType == typeof(TypeShape);
-            if (overload.Shape && !(m.IsGenericMethodDefinition && m.GetGenericArguments().Length >= 1))
-                throw new ArgumentException($"'{m.Name}'의 TypeShape 매개변수는 제네릭 메서드에서만 쓸수 있습니다. (첫 타입 인자의 모양)");
-            if (!hidden)
-                addOverload(ns , m.Name , overload);
-            register(registry , ns , m , overload);
+            if (!d.Hidden)
+                addOverload(ns , d.Method.Name , overload);
+            if (d.Operators.Length > 0 || d.Indexer || d.ForEach)
+                register(registry , ns , d , overload);
         }
         foreach (var f in type.GetFields(BindingFlags.Public | BindingFlags.Static))
         {
@@ -187,6 +176,38 @@ static class LibraryLoader
         }
     }
 
+    // 메서드의 특성을 읽은 것. 특성은 느리게 읽히므로 Jyuno의 라이브러리는 한번만 읽음 (호스트의 타입은 언로드할수 있게 붙잡지 않음)
+    sealed record Described(MethodInfo Method , bool Hidden , bool Pure , bool NeedsContext , bool Shape , string[] Operators , bool Indexer , bool ForEach);
+
+    static readonly ConcurrentDictionary<Type , Described[]> described = new();
+
+    static Described[] describe([DynamicallyAccessedMembers(Members)] Type type , bool host)
+    {
+        if (described.TryGetValue(type , out var known))
+            return known;
+        var list = new List<Described>();
+        foreach (var m in type.GetMethods(BindingFlags.Public | BindingFlags.Static))
+        {
+            // 숨긴 함수는 이름 없이 연산자, 인덱서, for로만 쓸수 있음
+            bool hidden = m.GetCustomAttribute<HiddenAttribute>() is not null;
+            var operators = m.GetCustomAttributes<JyunoOperatorAttribute>().Select(o => o.Op).ToArray();
+            bool indexer = m.GetCustomAttribute<JyunoIndexerAttribute>() is not null , each = m.GetCustomAttribute<JyunoForEachAttribute>() is not null;
+            if (m.IsSpecialName || hidden && operators.Length == 0 && !indexer && !each || !supported(m))
+                continue;
+            var ps = m.GetParameters();
+            bool context = ps.Length > 0 && ps[0].ParameterType == typeof(ExecContext);
+            int k = context ? 1 : 0;
+            bool shape = ps.Length > k && ps[k].ParameterType == typeof(TypeShape);
+            if (shape && !(m.IsGenericMethodDefinition && m.GetGenericArguments().Length >= 1))
+                throw new ArgumentException($"'{m.Name}'의 TypeShape 매개변수는 제네릭 메서드에서만 쓸수 있습니다. (첫 타입 인자의 모양)");
+            list.Add(new(m , hidden , m.GetCustomAttribute<PureAttribute>() is not null , context , shape , operators , indexer , each));
+        }
+        var array = list.ToArray();
+        if (!host)
+            described.TryAdd(type , array);
+        return array;
+    }
+
     static string stripArity(string name)
     {
         int i = name.IndexOf('`');
@@ -194,20 +215,21 @@ static class LibraryLoader
     }
 
     // 연산자, 인덱서, for로 쓰는 함수
-    static void register(TypeRegistry registry , NamespaceSymbol ns , MethodInfo m , LibraryOverload overload)
+    static void register(TypeRegistry registry , NamespaceSymbol ns , Described d , LibraryOverload overload)
     {
+        var m = d.Method;
         var ps = overload.Parameters;
         string full = ns.FullName + "." + m.Name;
-        foreach (var op in m.GetCustomAttributes<JyunoOperatorAttribute>())
+        foreach (string op in d.Operators)
         {
-            bool unary = op.Op.EndsWith("x");
+            bool unary = op.EndsWith("x");
             if (ps.Length != (unary ? 1 : 2) || m.ReturnType == typeof(void))
                 throw new ArgumentException($"연산자 함수 '{full}'은(는) 매개변수가 {(unary ? 1 : 2)}개이고 값을 돌려주어야 합니다.");
-            registry.AddOperator(op.Op , ps[0].ParameterType , overload , ns.FullName);
+            registry.AddOperator(op , ps[0].ParameterType , overload , ns.FullName);
             if (!unary && ExtensionKey(ps[1].ParameterType) != ExtensionKey(ps[0].ParameterType))
-                registry.AddOperator(op.Op , ps[1].ParameterType , overload , ns.FullName);
+                registry.AddOperator(op , ps[1].ParameterType , overload , ns.FullName);
         }
-        if (m.GetCustomAttribute<JyunoIndexerAttribute>() is not null)
+        if (d.Indexer)
         {
             if (ps.Length == 2 && m.ReturnType != typeof(void))
                 TypeRegistry.AddTo(registry.Getters , ps[0].ParameterType , overload , full);
@@ -216,7 +238,7 @@ static class LibraryLoader
             else
                 throw new ArgumentException($"인덱서 함수 '{full}'은(는) (값, 인덱스) → 원소 또는 (값, 인덱스, 원소) → void여야 합니다.");
         }
-        if (m.GetCustomAttribute<JyunoForEachAttribute>() is not null)
+        if (d.ForEach)
         {
             var rt = m.ReturnType;
             bool list = rt.IsArray || rt.IsGenericType && rt.GetGenericTypeDefinition() == typeof(List<>);
