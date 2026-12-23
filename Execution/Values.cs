@@ -8,6 +8,17 @@ namespace Jyuno.Execution;
 public static class Values
 {
     /// <summary>
+    /// JIT: 타입을 이미 아는 델리게이트 (확인하지 않음)
+    /// </summary>
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    public static T AsDelegate<T>(Delegate value) where T : class =>
+#if NETSTANDARD2_1
+        (T)(object)value;
+#else
+        System.Runtime.CompilerServices.Unsafe.As<T>(value);
+#endif
+
+    /// <summary>
     /// 출력과 문자열 이어붙이기에 쓰는 모양. 문화권과 관계없이 같습니다.
     /// bool은 <c>true</c>/<c>false</c>, null은 <c>null</c>, 리스트와 배열은 <c>[1, 2, 3]</c>.
     /// </summary>

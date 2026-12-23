@@ -60,7 +60,7 @@ sealed class FieldGet<T> : Node<T>
         var o = x.Eval(f);
         if (o is null && nullConditional)
             return default;
-        return (T)o.Fields[index];
+        return (T)(o.Fields is { } fields ? fields[index] : o.GetField(index));
     }
 }
 
@@ -79,7 +79,10 @@ sealed class AssignField<T> : SNode
     {
         var o = target.Eval(f);
         var v = value.Eval(f);
-        o.Fields[index] = v;
+        if (o.Fields is { } fields)
+            fields[index] = v;
+        else
+            o.SetField(index , v);
         return Flow.Normal;
     }
 }

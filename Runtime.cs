@@ -413,7 +413,7 @@ public sealed class ReplSession
 {
     internal ReplSession(Runtime runtime , ExecutionMode mode)
     {
-        program = new ScriptProgram(runtime , mode);
+        program = new ScriptProgram(runtime , mode) { Interactive = true };
         program.Backend = Script.CreateBackend(program);
     }
 

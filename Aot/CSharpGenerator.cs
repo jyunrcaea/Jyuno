@@ -409,18 +409,6 @@ sealed class CSharpGenerator
         return x;
     }
 
-    static bool conditionsThrow(BStmt? s) => s is BIf i && (Effects.Throws(i.Condition) || conditionsThrow(i.Else));
-
-    static bool stmtThrows(BStmt s) => s switch {
-        BExprStmt e => Effects.Throws(e.Expr),
-        BAssign a => Effects.Throws(a.Value) || a.Target is not BVar && (Effects.Throws(a.Target) || Effects.StoreThrows(a.Target)),
-        BIf => conditionsThrow(s),
-        BReturn r => Effects.Throws(r.Value),
-        BRepeat r => Effects.Throws(r.Count),
-        BBlock or BBreak or BContinue or BWhile or BTry => false,
-        _ => true
-    };
-
     // ================= 문장 =================
 
     void block(Code c , BBlock b , Body body)
@@ -429,7 +417,7 @@ sealed class CSharpGenerator
         {
             if (body.Yield > 0)
                 c.Line($"{body.Ctx}.TickAt({body.Base + s.Line});");
-            at(c , body , s.Line , stmtThrows(s));
+            at(c , body , s.Line , Effects.StatementThrows(s));
             stmt(c , s , body);
         }
     }
@@ -461,7 +449,7 @@ sealed class CSharpGenerator
                 break;
             case BIf i:
             {
-                c.Line($"if ({root(i.Condition , body , conditionsThrow(i.Else))})");
+                c.Line($"if ({root(i.Condition , body , Effects.ConditionsThrow(i.Else))})");
                 int before = body.Position;
                 nested(c , i.Then , body);
                 int then = body.Position;
@@ -976,11 +964,7 @@ sealed class CSharpGenerator
             return sub;
         // 이 식을 계산한 다음에 같은 문장에서 오류가 날수 있는지 (부분은 이 식 자신의 오류도 봐야 함)
         bool after = body.After;
-        body.After = e switch {
-            BBinary or BConditional or BLet or BCopy or BSlice or BList => after,
-            BConvert cv => after || Effects.ConvertThrows(cv),
-            _ => true
-        };
+        body.After = Effects.PartsBefore(e , after);
         string text = build(e , body , after);
         body.After = after;
         return text;

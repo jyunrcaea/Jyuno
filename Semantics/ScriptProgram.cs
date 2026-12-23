@@ -38,6 +38,8 @@ sealed class ScriptProgram
     public ConversionMode Conversion;
     /// <summary>값을 만드는 식마다 크기를 셈 (컴파일할 때 <see cref="Runtime.MemoryLimit"/>이 켜져 있었음)</summary>
     public bool TrackMemory;
+    /// <summary>대화형 (조각마다 컴파일해서 앞 조각의 변수를 뒤 조각이 봄)</summary>
+    public bool Interactive;
     public readonly NamespaceSymbol Root;
     public readonly ExecContext Context;
     // 검사기는 처음 컴파일할 때 만듦 (AOT로 만든 코드를 실행할 때는 만들지 않음)
@@ -271,6 +273,9 @@ sealed class ScriptProgram
 
     // ---------- 클래스와 구조체의 실행 정보 ----------
 
+    int selectors;
+    Jit.ObjectTypes? objectTypes;
+
     /// <summary>타입의 실행 정보 (Interpret, JIT). 필드 타입이 정해진 뒤에 부름</summary>
     public Execution.ScriptClass RuntimeClass(TypeSymbol t)
     {
@@ -296,9 +301,19 @@ sealed class ScriptProgram
             if (!t.IsInterface)
             {
                 rc.Table = new Delegate?[t.Slots.Count];
-                rc.Resolver = slot => Backend.GetDelegate(Implementation(t , slot));
+                rc.Resolver = slot => Backend.GetMethod(Implementation(t , slot));
                 foreach (var (itf, map) in t.InterfaceSlots)
                     rc.InterfaceSlots[RuntimeClass(itf)] = map;
+            }
+            if (t.IsInterface)
+            {
+                rc.Selector = selectors;
+                selectors += t.Slots.Count;
+            }
+            else if (Mode == ExecutionMode.Jit && Jit.ObjectTypes.Supported && (baseClass is null || baseClass.Layout is not null))
+            {
+                var layout = (objectTypes ??= new Jit.ObjectTypes()).Create(t , (Jit.ObjectLayout?)baseClass?.Layout);
+                rc.SetLayout(layout , (Execution.ScriptObject)layout.Constructor.Invoke(new object[] { rc }));
             }
             t.Runtime = rc;
             return rc;
@@ -427,4 +442,6 @@ abstract class Backend
     public abstract object? RunUnit(UnitInfo unit);
     /// <summary>스크립트 함수를 델리게이트로 (호스트가 부를수 있음)</summary>
     public abstract Delegate GetDelegate(FunctionInstance instance);
+    /// <summary>가상 함수 표에 넣는 델리게이트 (JIT는 첫 매개변수로 실행 문맥을 받음)</summary>
+    public virtual Delegate GetMethod(FunctionInstance instance) => GetDelegate(instance);
 }

@@ -157,6 +157,29 @@ static class Effects
         || t.HasElementType && callsBack(t.GetElementType()!)
         || t.IsGenericType && t.GetGenericArguments().Any(callsBack);
 
+    // ---------- 문장 ----------
+
+    /// <summary>if ... else if ...의 조건 가운데 오류를 낼수 있는 것이 있는지 (else if의 조건은 첫 if의 줄로 봄)</summary>
+    public static bool ConditionsThrow(BStmt? s) => s is BIf i && (Throws(i.Condition) || ConditionsThrow(i.Else));
+
+    /// <summary>문장이 (안쪽 블록의 문장을 빼고) 오류를 낼수 있는지</summary>
+    public static bool StatementThrows(BStmt s) => s switch {
+        BExprStmt e => Throws(e.Expr),
+        BAssign a => Throws(a.Value) || a.Target is not BVar && (Throws(a.Target) || StoreThrows(a.Target)),
+        BIf => ConditionsThrow(s),
+        BReturn r => Throws(r.Value),
+        BRepeat r => Throws(r.Count),
+        BBlock or BBreak or BContinue or BWhile or BTry => false,
+        _ => true
+    };
+
+    /// <summary>식의 부분을 계산한 다음에 같은 문장에서 오류가 날수 있는지 (두 부분 사이의 순서는 만드는 쪽이 따로 봄)</summary>
+    public static bool PartsBefore(BExpr e , bool after) => e switch {
+        BBinary or BConditional or BLet or BCopy or BSlice or BList => after,
+        BConvert cv => after || ConvertThrows(cv),
+        _ => true
+    };
+
     // ---------- 함수 ----------
 
     /// <summary>함수나 람다의 본문 전체</summary>

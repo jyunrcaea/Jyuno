@@ -27,7 +27,28 @@ public sealed class ScriptClass
     public ScriptClass(string name , int kind , ScriptClass? baseClass , string[] fieldNames , Func<ScriptObject>? create , ScriptClass[] interfaces)
         : this(name , kind , baseClass , fieldNames , Array.Empty<Func<object?>>() , interfaces) => this.create = create;
 
-    readonly Func<ScriptObject>? create;
+    Func<ScriptObject>? create;
+
+    /// <summary>JIT: 필드를 타입대로 담는 .NET 클래스 (<see cref="Jit.ObjectLayout"/>)</summary>
+    internal object? Layout;
+
+    /// <summary>JIT: 필드를 타입대로 담는 클래스의 객체를 만듦</summary>
+    internal void SetLayout(object layout , ScriptObject prototype)
+    {
+        Layout = layout;
+        create = () => {
+            var o = prototype.Empty(this);
+            for (int i = 0 ; i < Defaults.Length ; i++)
+                if (Defaults[i]() is object v)
+                    o.SetField(i , v);
+            return o;
+        };
+    }
+
+    /// <summary>인터페이스: 메서드마다 준 번호의 시작 (클래스의 <see cref="InterfaceTable"/>에서의 자리)</summary>
+    internal int Selector;
+    /// <summary>인터페이스 메서드의 번호 → 이 클래스의 메서드 (처음 부를 때 채움)</summary>
+    internal Delegate?[] InterfaceTable = Array.Empty<Delegate?>();
 
     public string Name { get; }
     public bool IsStruct { get; }
@@ -83,7 +104,28 @@ public sealed class ScriptClass
     }
 
     /// <summary>인터페이스 메서드 (인터페이스 안의 순서)</summary>
-    public Delegate InterfaceMethod(ScriptClass itf , int index) => Method(InterfaceSlots[itf][index]);
+    public Delegate InterfaceMethod(ScriptClass itf , int index)
+    {
+        // 사전에서 찾지 않고 번호로 바로 봄
+        int k = itf.Selector + index;
+        var table = InterfaceTable;
+        return (uint)k < (uint)table.Length && table[k] is { } d ? d : findInterface(itf , index);
+    }
+
+    Delegate findInterface(ScriptClass itf , int index)
+    {
+        var d = Method(InterfaceSlots[itf][index]);
+        lock (InterfaceSlots)
+        {
+            var table = InterfaceTable;
+            int k = itf.Selector + index;
+            if (k >= table.Length)
+                Array.Resize(ref table , k + 1);
+            table[k] = d;
+            InterfaceTable = table;
+        }
+        return d;
+    }
 
     public override string ToString() => Name;
 }
@@ -112,6 +154,9 @@ public class ScriptObject
     public virtual object? GetField(int index) => Fields[index];
     [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
     public virtual void SetField(int index , object? value) => Fields[index] = value;
+    /// <summary>같은 .NET 클래스의 새 객체 (필드는 0이나 null)</summary>
+    [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
+    public virtual ScriptObject Empty(ScriptClass type) => new(type , new object?[type.FieldNames.Length]);
     /// <summary>같은 타입이나 자식 구조체의 필드를 이 값에 복사 (구조체 필드는 복사본)</summary>
     [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
     public virtual void CopyFrom(ScriptObject source) => throw new NotSupportedException();

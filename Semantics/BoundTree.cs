@@ -36,6 +36,11 @@ static class BoundTree
                 break;
             case BLet l: visit(l.Value); visit(l.Body); break;
             case BThrowValue t: visit(t.Value); break;
+            case BSwitchValue s:
+                visit(s.Operand);
+                foreach (var x in s.Cases)
+                    visit(x);
+                break;
         }
     }
 
@@ -77,13 +82,17 @@ static class BoundTree
     /// <summary>
     /// 자기 파일의 최상위 코드만 쓰는 전역 변수: 함수, 람다, 다른 파일이 보지 않으므로 지역 변수로 둘수 있음
     /// </summary>
-    public static HashSet<VariableSymbol> PrivateGlobals(ScriptProgram program , IEnumerable<UnitInfo> units)
+    /// <param name="visible">호스트 함수가 실행 중에 전역 변수를 볼수 있음 (<see cref="Script.GetGlobal"/>): 호스트를 부르면 지역 변수로 두지 않음</param>
+    public static HashSet<VariableSymbol> PrivateGlobals(ScriptProgram program , IEnumerable<UnitInfo> units , bool visible = false)
     {
+        bool hidden = false;
         var owner = new Dictionary<VariableSymbol , UnitInfo>();
         var shared = new HashSet<VariableSymbol>();
         var globals = new HashSet<VariableSymbol>(program.Globals);
         void see(BExpr e , UnitInfo? unit , bool lambda)
         {
+            if (visible && e is BCall { Overload.Host: true } or BProperty { Symbol.IsConstant: false } or BFuncValue { Overload.Host: true })
+                hidden = true;
             if (e is not BVar { Symbol: var v } || !globals.Contains(v))
                 return;
             if (unit is null || lambda || owner.TryGetValue(v , out var u) && u != unit)
@@ -96,6 +105,8 @@ static class BoundTree
                 Walk(unit.Block , (e , lambda) => see(e , unit , lambda));
         foreach (var f in program.Instances)
             Walk(f.Block , (e , _) => see(e , null , false));
+        if (hidden)
+            return new HashSet<VariableSymbol>();
         return new HashSet<VariableSymbol>(owner.Where(p => p.Key.Unit == p.Value && !shared.Contains(p.Key)).Select(p => p.Key));
     }
 }
