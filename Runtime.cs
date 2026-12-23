@@ -335,6 +335,10 @@ public sealed class Script
             ctx.FinishThreads();
             throw;
         }
+        finally
+        {
+            ctx.Unwatch();
+        }
         if (ctx.FinishThreads() is Exception failure)
             Errors.Throw(failure);
         return result;

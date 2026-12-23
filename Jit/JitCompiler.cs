@@ -38,7 +38,7 @@ sealed class JitCompiler : Backend
                 units[unit] = run;
             }
         }
-        ExecContext.Of(program).Unit = unit;
+        ExecContext.Of(program).Position = unit.Base;
         return run();
     }
 
@@ -51,11 +51,9 @@ sealed class JitCompiler : Backend
         {
             if (!ctx.Executed.Add(unit))
                 return;
-            int line = ctx.Line;
-            var saved = ctx.Unit;
+            int position = ctx.Position;
             RunUnit(unit);
-            ctx.Line = line;
-            ctx.Unit = saved;
+            ctx.Position = position;
         }
         finally
         {
@@ -156,12 +154,10 @@ sealed class JitCompiler : Backend
         }
     }
 
-    static readonly FieldInfo lineField = typeof(ExecContext).GetField("Line" , BindingFlags.Public | BindingFlags.Instance)!;
-    static readonly FieldInfo unitField = typeof(ExecContext).GetField("Unit" , BindingFlags.Public | BindingFlags.Instance)!;
+    static readonly FieldInfo lineField = typeof(ExecContext).GetField("Position" , BindingFlags.Public | BindingFlags.Instance)!;
 
     static E lineOf(Body b) => E.Field(b.Ctx , lineField);
-    static E unitOf(Body b) => E.Field(b.Ctx , unitField);
-    static E setLine(int l , Body b) => E.Assign(lineOf(b) , E.Constant(l));
+    static E setLine(int l , Body b) => E.Assign(lineOf(b) , E.Constant(b.Unit.Base + l));
 
     static readonly MethodInfo ofMethod = typeof(ExecContext).GetMethod(nameof(ExecContext.Of))!;
     E loadCtx(Body b) => E.Assign(b.Ctx , E.Call(ofMethod , E.Constant(program , typeof(object))));
@@ -173,25 +169,22 @@ sealed class JitCompiler : Backend
             if (!v.BlockScoped && !body.Vars.ContainsKey(v))
                 body.Locals.Add(body.Declare(v));
         var savedLine = E.Variable(typeof(int) , "savedLine");
-        var savedUnit = E.Variable(typeof(UnitInfo) , "savedUnit");
+        var entered = E.Variable(typeof(int) , "depth");
         var code = this.block(block , body);
         bool hasValue = body.Ret != typeof(void);
         var result = body.Result;
         var inner = E.Block(typeof(void) ,
-            E.Assign(unitOf(body) , E.Constant(body.Unit , typeof(UnitInfo))) ,
             code ,
             E.Label(body.ReturnLabel));
-        var vars = new List<ParameterExpression>(body.Locals) { savedLine , savedUnit , body.Ctx };
+        var vars = new List<ParameterExpression>(body.Locals) { savedLine , entered , body.Ctx };
         if (result is not null)
             vars.Add(result);
         var list = new List<E> {
             loadCtx(body),
             E.Assign(savedLine , lineOf(body)),
-            E.Assign(savedUnit , unitOf(body)),
-            E.Call(body.Ctx , typeof(ExecContext).GetMethod(nameof(ExecContext.Enter))!),
-            E.TryFinally(inner , E.Call(body.Ctx , typeof(ExecContext).GetMethod(nameof(ExecContext.Exit))!)),
+            E.Assign(entered , E.Call(body.Ctx , typeof(ExecContext).GetMethod(nameof(ExecContext.Enter))!)),
+            E.TryFinally(inner , E.Call(body.Ctx , typeof(ExecContext).GetMethod(nameof(ExecContext.Exit) , new[] { typeof(int) })! , entered)),
             E.Assign(lineOf(body) , savedLine),
-            E.Assign(unitOf(body) , savedUnit),
         };
         if (result is not null)
             list.Add(result);
@@ -362,7 +355,6 @@ sealed class JitCompiler : Backend
     E tryStmt(BTry t , Body body)
     {
         var tryBody = block(t.Body , body);
-        var setUnit = E.Assign(unitOf(body) , E.Constant(body.Unit , typeof(UnitInfo)));
         CatchBlock? handler = null;
         if (t.Catch is not null)
         {
@@ -370,12 +362,11 @@ sealed class JitCompiler : Backend
             var errVar = body.Declare(t.CatchVariable!);
             var filter = E.Call(body.Ctx , typeof(ExecContext).GetMethod(nameof(ExecContext.CatchFilter))! , ex);
             var handlerBody = E.Block(typeof(void) , new[] { errVar } ,
-                setUnit ,
                 E.Assign(errVar , E.Call(body.Ctx , typeof(ExecContext).GetMethod(nameof(ExecContext.ToError))! , ex)) ,
                 block(t.Catch , body));
             handler = E.Catch(ex , handlerBody , filter);
         }
-        E? fin = t.Finally is null ? null : E.Block(typeof(void) , setUnit , block(t.Finally , body));
+        E? fin = t.Finally is null ? null : block(t.Finally , body);
         if (handler is not null && fin is not null)
             return E.TryCatchFinally(tryBody , fin , handler);
         if (handler is not null)

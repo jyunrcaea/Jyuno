@@ -7,6 +7,8 @@
     <LangVersion>latest</LangVersion>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
+    <!-- 함수에 들어갈 때 남은 스택을 주소로 확인 (ExecContext.Enter) -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <!-- 테스트/벤치마크 프로젝트가 하위 폴더에 있으므로 라이브러리 빌드에서 제외 -->
     <DefaultItemExcludes>$(DefaultItemExcludes);Jyuno.Tests/**;Jyuno.Benchmarks/**;Jyuno.AotSmoke/**</DefaultItemExcludes>
   </PropertyGroup>

@@ -87,6 +87,7 @@ public sealed class JyunoThread
         finally
         {
             ExecContext.Current = null;
+            ctx.Unwatch();
             ended.Set();
         }
     }

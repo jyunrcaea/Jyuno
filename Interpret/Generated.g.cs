@@ -469,8 +469,7 @@ sealed class InvokeF0<R> : Node<R>
     {
         var fn = target.Eval(f);
         var ctx = f.Ctx;
-        int line = ctx.Line;
-        var unit = ctx.Unit;
+        int line = ctx.Position;
         R r;
         if (host)
         {
@@ -485,8 +484,7 @@ sealed class InvokeF0<R> : Node<R>
         }
         else
             r = fn();
-        ctx.Line = line;
-        ctx.Unit = unit;
+        ctx.Position = line;
         return r;
     }
 }
@@ -504,8 +502,7 @@ sealed class InvokeA0 : Node<object>
     {
         var fn = target.Eval(f);
         var ctx = f.Ctx;
-        int line = ctx.Line;
-        var unit = ctx.Unit;
+        int line = ctx.Position;
         if (host)
         {
             try
@@ -519,8 +516,7 @@ sealed class InvokeA0 : Node<object>
         }
         else
             fn();
-        ctx.Line = line;
-        ctx.Unit = unit;
+        ctx.Position = line;
         return null;
     }
 }
@@ -541,8 +537,7 @@ sealed class InvokeF1<T1, R> : Node<R>
         var fn = target.Eval(f);
         var v1 = a1.Eval(f);
         var ctx = f.Ctx;
-        int line = ctx.Line;
-        var unit = ctx.Unit;
+        int line = ctx.Position;
         R r;
         if (host)
         {
@@ -557,8 +552,7 @@ sealed class InvokeF1<T1, R> : Node<R>
         }
         else
             r = fn(v1);
-        ctx.Line = line;
-        ctx.Unit = unit;
+        ctx.Position = line;
         return r;
     }
 }
@@ -579,8 +573,7 @@ sealed class InvokeA1<T1> : Node<object>
         var fn = target.Eval(f);
         var v1 = a1.Eval(f);
         var ctx = f.Ctx;
-        int line = ctx.Line;
-        var unit = ctx.Unit;
+        int line = ctx.Position;
         if (host)
         {
             try
@@ -594,8 +587,7 @@ sealed class InvokeA1<T1> : Node<object>
         }
         else
             fn(v1);
-        ctx.Line = line;
-        ctx.Unit = unit;
+        ctx.Position = line;
         return null;
     }
 }
@@ -619,8 +611,7 @@ sealed class InvokeF2<T1, T2, R> : Node<R>
         var v1 = a1.Eval(f);
         var v2 = a2.Eval(f);
         var ctx = f.Ctx;
-        int line = ctx.Line;
-        var unit = ctx.Unit;
+        int line = ctx.Position;
         R r;
         if (host)
         {
@@ -635,8 +626,7 @@ sealed class InvokeF2<T1, T2, R> : Node<R>
         }
         else
             r = fn(v1, v2);
-        ctx.Line = line;
-        ctx.Unit = unit;
+        ctx.Position = line;
         return r;
     }
 }
@@ -660,8 +650,7 @@ sealed class InvokeA2<T1, T2> : Node<object>
         var v1 = a1.Eval(f);
         var v2 = a2.Eval(f);
         var ctx = f.Ctx;
-        int line = ctx.Line;
-        var unit = ctx.Unit;
+        int line = ctx.Position;
         if (host)
         {
             try
@@ -675,8 +664,7 @@ sealed class InvokeA2<T1, T2> : Node<object>
         }
         else
             fn(v1, v2);
-        ctx.Line = line;
-        ctx.Unit = unit;
+        ctx.Position = line;
         return null;
     }
 }
@@ -703,8 +691,7 @@ sealed class InvokeF3<T1, T2, T3, R> : Node<R>
         var v2 = a2.Eval(f);
         var v3 = a3.Eval(f);
         var ctx = f.Ctx;
-        int line = ctx.Line;
-        var unit = ctx.Unit;
+        int line = ctx.Position;
         R r;
         if (host)
         {
@@ -719,8 +706,7 @@ sealed class InvokeF3<T1, T2, T3, R> : Node<R>
         }
         else
             r = fn(v1, v2, v3);
-        ctx.Line = line;
-        ctx.Unit = unit;
+        ctx.Position = line;
         return r;
     }
 }
@@ -747,8 +733,7 @@ sealed class InvokeA3<T1, T2, T3> : Node<object>
         var v2 = a2.Eval(f);
         var v3 = a3.Eval(f);
         var ctx = f.Ctx;
-        int line = ctx.Line;
-        var unit = ctx.Unit;
+        int line = ctx.Position;
         if (host)
         {
             try
@@ -762,8 +747,7 @@ sealed class InvokeA3<T1, T2, T3> : Node<object>
         }
         else
             fn(v1, v2, v3);
-        ctx.Line = line;
-        ctx.Unit = unit;
+        ctx.Position = line;
         return null;
     }
 }
@@ -793,8 +777,7 @@ sealed class InvokeF4<T1, T2, T3, T4, R> : Node<R>
         var v3 = a3.Eval(f);
         var v4 = a4.Eval(f);
         var ctx = f.Ctx;
-        int line = ctx.Line;
-        var unit = ctx.Unit;
+        int line = ctx.Position;
         R r;
         if (host)
         {
@@ -809,8 +792,7 @@ sealed class InvokeF4<T1, T2, T3, T4, R> : Node<R>
         }
         else
             r = fn(v1, v2, v3, v4);
-        ctx.Line = line;
-        ctx.Unit = unit;
+        ctx.Position = line;
         return r;
     }
 }
@@ -840,8 +822,7 @@ sealed class InvokeA4<T1, T2, T3, T4> : Node<object>
         var v3 = a3.Eval(f);
         var v4 = a4.Eval(f);
         var ctx = f.Ctx;
-        int line = ctx.Line;
-        var unit = ctx.Unit;
+        int line = ctx.Position;
         if (host)
         {
             try
@@ -855,8 +836,7 @@ sealed class InvokeA4<T1, T2, T3, T4> : Node<object>
         }
         else
             fn(v1, v2, v3, v4);
-        ctx.Line = line;
-        ctx.Unit = unit;
+        ctx.Position = line;
         return null;
     }
 }
@@ -889,8 +869,7 @@ sealed class InvokeF5<T1, T2, T3, T4, T5, R> : Node<R>
         var v4 = a4.Eval(f);
         var v5 = a5.Eval(f);
         var ctx = f.Ctx;
-        int line = ctx.Line;
-        var unit = ctx.Unit;
+        int line = ctx.Position;
         R r;
         if (host)
         {
@@ -905,8 +884,7 @@ sealed class InvokeF5<T1, T2, T3, T4, T5, R> : Node<R>
         }
         else
             r = fn(v1, v2, v3, v4, v5);
-        ctx.Line = line;
-        ctx.Unit = unit;
+        ctx.Position = line;
         return r;
     }
 }
@@ -939,8 +917,7 @@ sealed class InvokeA5<T1, T2, T3, T4, T5> : Node<object>
         var v4 = a4.Eval(f);
         var v5 = a5.Eval(f);
         var ctx = f.Ctx;
-        int line = ctx.Line;
-        var unit = ctx.Unit;
+        int line = ctx.Position;
         if (host)
         {
             try
@@ -954,8 +931,7 @@ sealed class InvokeA5<T1, T2, T3, T4, T5> : Node<object>
         }
         else
             fn(v1, v2, v3, v4, v5);
-        ctx.Line = line;
-        ctx.Unit = unit;
+        ctx.Position = line;
         return null;
     }
 }
@@ -991,8 +967,7 @@ sealed class InvokeF6<T1, T2, T3, T4, T5, T6, R> : Node<R>
         var v5 = a5.Eval(f);
         var v6 = a6.Eval(f);
         var ctx = f.Ctx;
-        int line = ctx.Line;
-        var unit = ctx.Unit;
+        int line = ctx.Position;
         R r;
         if (host)
         {
@@ -1007,8 +982,7 @@ sealed class InvokeF6<T1, T2, T3, T4, T5, T6, R> : Node<R>
         }
         else
             r = fn(v1, v2, v3, v4, v5, v6);
-        ctx.Line = line;
-        ctx.Unit = unit;
+        ctx.Position = line;
         return r;
     }
 }
@@ -1044,8 +1018,7 @@ sealed class InvokeA6<T1, T2, T3, T4, T5, T6> : Node<object>
         var v5 = a5.Eval(f);
         var v6 = a6.Eval(f);
         var ctx = f.Ctx;
-        int line = ctx.Line;
-        var unit = ctx.Unit;
+        int line = ctx.Position;
         if (host)
         {
             try
@@ -1059,8 +1032,7 @@ sealed class InvokeA6<T1, T2, T3, T4, T5, T6> : Node<object>
         }
         else
             fn(v1, v2, v3, v4, v5, v6);
-        ctx.Line = line;
-        ctx.Unit = unit;
+        ctx.Position = line;
         return null;
     }
 }
@@ -1099,8 +1071,7 @@ sealed class InvokeF7<T1, T2, T3, T4, T5, T6, T7, R> : Node<R>
         var v6 = a6.Eval(f);
         var v7 = a7.Eval(f);
         var ctx = f.Ctx;
-        int line = ctx.Line;
-        var unit = ctx.Unit;
+        int line = ctx.Position;
         R r;
         if (host)
         {
@@ -1115,8 +1086,7 @@ sealed class InvokeF7<T1, T2, T3, T4, T5, T6, T7, R> : Node<R>
         }
         else
             r = fn(v1, v2, v3, v4, v5, v6, v7);
-        ctx.Line = line;
-        ctx.Unit = unit;
+        ctx.Position = line;
         return r;
     }
 }
@@ -1155,8 +1125,7 @@ sealed class InvokeA7<T1, T2, T3, T4, T5, T6, T7> : Node<object>
         var v6 = a6.Eval(f);
         var v7 = a7.Eval(f);
         var ctx = f.Ctx;
-        int line = ctx.Line;
-        var unit = ctx.Unit;
+        int line = ctx.Position;
         if (host)
         {
             try
@@ -1170,8 +1139,7 @@ sealed class InvokeA7<T1, T2, T3, T4, T5, T6, T7> : Node<object>
         }
         else
             fn(v1, v2, v3, v4, v5, v6, v7);
-        ctx.Line = line;
-        ctx.Unit = unit;
+        ctx.Position = line;
         return null;
     }
 }
@@ -1213,8 +1181,7 @@ sealed class InvokeF8<T1, T2, T3, T4, T5, T6, T7, T8, R> : Node<R>
         var v7 = a7.Eval(f);
         var v8 = a8.Eval(f);
         var ctx = f.Ctx;
-        int line = ctx.Line;
-        var unit = ctx.Unit;
+        int line = ctx.Position;
         R r;
         if (host)
         {
@@ -1229,8 +1196,7 @@ sealed class InvokeF8<T1, T2, T3, T4, T5, T6, T7, T8, R> : Node<R>
         }
         else
             r = fn(v1, v2, v3, v4, v5, v6, v7, v8);
-        ctx.Line = line;
-        ctx.Unit = unit;
+        ctx.Position = line;
         return r;
     }
 }
@@ -1272,8 +1238,7 @@ sealed class InvokeA8<T1, T2, T3, T4, T5, T6, T7, T8> : Node<object>
         var v7 = a7.Eval(f);
         var v8 = a8.Eval(f);
         var ctx = f.Ctx;
-        int line = ctx.Line;
-        var unit = ctx.Unit;
+        int line = ctx.Position;
         if (host)
         {
             try
@@ -1287,8 +1252,7 @@ sealed class InvokeA8<T1, T2, T3, T4, T5, T6, T7, T8> : Node<object>
         }
         else
             fn(v1, v2, v3, v4, v5, v6, v7, v8);
-        ctx.Line = line;
-        ctx.Unit = unit;
+        ctx.Position = line;
         return null;
     }
 }
@@ -1333,8 +1297,7 @@ sealed class InvokeF9<T1, T2, T3, T4, T5, T6, T7, T8, T9, R> : Node<R>
         var v8 = a8.Eval(f);
         var v9 = a9.Eval(f);
         var ctx = f.Ctx;
-        int line = ctx.Line;
-        var unit = ctx.Unit;
+        int line = ctx.Position;
         R r;
         if (host)
         {
@@ -1349,8 +1312,7 @@ sealed class InvokeF9<T1, T2, T3, T4, T5, T6, T7, T8, T9, R> : Node<R>
         }
         else
             r = fn(v1, v2, v3, v4, v5, v6, v7, v8, v9);
-        ctx.Line = line;
-        ctx.Unit = unit;
+        ctx.Position = line;
         return r;
     }
 }
@@ -1395,8 +1357,7 @@ sealed class InvokeA9<T1, T2, T3, T4, T5, T6, T7, T8, T9> : Node<object>
         var v8 = a8.Eval(f);
         var v9 = a9.Eval(f);
         var ctx = f.Ctx;
-        int line = ctx.Line;
-        var unit = ctx.Unit;
+        int line = ctx.Position;
         if (host)
         {
             try
@@ -1410,8 +1371,7 @@ sealed class InvokeA9<T1, T2, T3, T4, T5, T6, T7, T8, T9> : Node<object>
         }
         else
             fn(v1, v2, v3, v4, v5, v6, v7, v8, v9);
-        ctx.Line = line;
-        ctx.Unit = unit;
+        ctx.Position = line;
         return null;
     }
 }
@@ -1459,8 +1419,7 @@ sealed class InvokeF10<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, R> : Node<R>
         var v9 = a9.Eval(f);
         var v10 = a10.Eval(f);
         var ctx = f.Ctx;
-        int line = ctx.Line;
-        var unit = ctx.Unit;
+        int line = ctx.Position;
         R r;
         if (host)
         {
@@ -1475,8 +1434,7 @@ sealed class InvokeF10<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, R> : Node<R>
         }
         else
             r = fn(v1, v2, v3, v4, v5, v6, v7, v8, v9, v10);
-        ctx.Line = line;
-        ctx.Unit = unit;
+        ctx.Position = line;
         return r;
     }
 }
@@ -1524,8 +1482,7 @@ sealed class InvokeA10<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10> : Node<object>
         var v9 = a9.Eval(f);
         var v10 = a10.Eval(f);
         var ctx = f.Ctx;
-        int line = ctx.Line;
-        var unit = ctx.Unit;
+        int line = ctx.Position;
         if (host)
         {
             try
@@ -1539,8 +1496,7 @@ sealed class InvokeA10<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10> : Node<object>
         }
         else
             fn(v1, v2, v3, v4, v5, v6, v7, v8, v9, v10);
-        ctx.Line = line;
-        ctx.Unit = unit;
+        ctx.Position = line;
         return null;
     }
 }
@@ -1591,8 +1547,7 @@ sealed class InvokeF11<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, R> : Node<R
         var v10 = a10.Eval(f);
         var v11 = a11.Eval(f);
         var ctx = f.Ctx;
-        int line = ctx.Line;
-        var unit = ctx.Unit;
+        int line = ctx.Position;
         R r;
         if (host)
         {
@@ -1607,8 +1562,7 @@ sealed class InvokeF11<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, R> : Node<R
         }
         else
             r = fn(v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11);
-        ctx.Line = line;
-        ctx.Unit = unit;
+        ctx.Position = line;
         return r;
     }
 }
@@ -1659,8 +1613,7 @@ sealed class InvokeA11<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11> : Node<obje
         var v10 = a10.Eval(f);
         var v11 = a11.Eval(f);
         var ctx = f.Ctx;
-        int line = ctx.Line;
-        var unit = ctx.Unit;
+        int line = ctx.Position;
         if (host)
         {
             try
@@ -1674,8 +1627,7 @@ sealed class InvokeA11<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11> : Node<obje
         }
         else
             fn(v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11);
-        ctx.Line = line;
-        ctx.Unit = unit;
+        ctx.Position = line;
         return null;
     }
 }
@@ -1729,8 +1681,7 @@ sealed class InvokeF12<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, R> : N
         var v11 = a11.Eval(f);
         var v12 = a12.Eval(f);
         var ctx = f.Ctx;
-        int line = ctx.Line;
-        var unit = ctx.Unit;
+        int line = ctx.Position;
         R r;
         if (host)
         {
@@ -1745,8 +1696,7 @@ sealed class InvokeF12<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, R> : N
         }
         else
             r = fn(v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12);
-        ctx.Line = line;
-        ctx.Unit = unit;
+        ctx.Position = line;
         return r;
     }
 }
@@ -1800,8 +1750,7 @@ sealed class InvokeA12<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12> : Node
         var v11 = a11.Eval(f);
         var v12 = a12.Eval(f);
         var ctx = f.Ctx;
-        int line = ctx.Line;
-        var unit = ctx.Unit;
+        int line = ctx.Position;
         if (host)
         {
             try
@@ -1815,8 +1764,7 @@ sealed class InvokeA12<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12> : Node
         }
         else
             fn(v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12);
-        ctx.Line = line;
-        ctx.Unit = unit;
+        ctx.Position = line;
         return null;
     }
 }
@@ -1873,8 +1821,7 @@ sealed class InvokeF13<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, R
         var v12 = a12.Eval(f);
         var v13 = a13.Eval(f);
         var ctx = f.Ctx;
-        int line = ctx.Line;
-        var unit = ctx.Unit;
+        int line = ctx.Position;
         R r;
         if (host)
         {
@@ -1889,8 +1836,7 @@ sealed class InvokeF13<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, R
         }
         else
             r = fn(v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13);
-        ctx.Line = line;
-        ctx.Unit = unit;
+        ctx.Position = line;
         return r;
     }
 }
@@ -1947,8 +1893,7 @@ sealed class InvokeA13<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13> :
         var v12 = a12.Eval(f);
         var v13 = a13.Eval(f);
         var ctx = f.Ctx;
-        int line = ctx.Line;
-        var unit = ctx.Unit;
+        int line = ctx.Position;
         if (host)
         {
             try
@@ -1962,8 +1907,7 @@ sealed class InvokeA13<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13> :
         }
         else
             fn(v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13);
-        ctx.Line = line;
-        ctx.Unit = unit;
+        ctx.Position = line;
         return null;
     }
 }
@@ -2023,8 +1967,7 @@ sealed class InvokeF14<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T
         var v13 = a13.Eval(f);
         var v14 = a14.Eval(f);
         var ctx = f.Ctx;
-        int line = ctx.Line;
-        var unit = ctx.Unit;
+        int line = ctx.Position;
         R r;
         if (host)
         {
@@ -2039,8 +1982,7 @@ sealed class InvokeF14<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T
         }
         else
             r = fn(v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14);
-        ctx.Line = line;
-        ctx.Unit = unit;
+        ctx.Position = line;
         return r;
     }
 }
@@ -2100,8 +2042,7 @@ sealed class InvokeA14<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T
         var v13 = a13.Eval(f);
         var v14 = a14.Eval(f);
         var ctx = f.Ctx;
-        int line = ctx.Line;
-        var unit = ctx.Unit;
+        int line = ctx.Position;
         if (host)
         {
             try
@@ -2115,8 +2056,7 @@ sealed class InvokeA14<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T
         }
         else
             fn(v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14);
-        ctx.Line = line;
-        ctx.Unit = unit;
+        ctx.Position = line;
         return null;
     }
 }
@@ -2179,8 +2119,7 @@ sealed class InvokeF15<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T
         var v14 = a14.Eval(f);
         var v15 = a15.Eval(f);
         var ctx = f.Ctx;
-        int line = ctx.Line;
-        var unit = ctx.Unit;
+        int line = ctx.Position;
         R r;
         if (host)
         {
@@ -2195,8 +2134,7 @@ sealed class InvokeF15<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T
         }
         else
             r = fn(v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15);
-        ctx.Line = line;
-        ctx.Unit = unit;
+        ctx.Position = line;
         return r;
     }
 }
@@ -2259,8 +2197,7 @@ sealed class InvokeA15<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T
         var v14 = a14.Eval(f);
         var v15 = a15.Eval(f);
         var ctx = f.Ctx;
-        int line = ctx.Line;
-        var unit = ctx.Unit;
+        int line = ctx.Position;
         if (host)
         {
             try
@@ -2274,8 +2211,7 @@ sealed class InvokeA15<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T
         }
         else
             fn(v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15);
-        ctx.Line = line;
-        ctx.Unit = unit;
+        ctx.Position = line;
         return null;
     }
 }
@@ -2341,8 +2277,7 @@ sealed class InvokeF16<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T
         var v15 = a15.Eval(f);
         var v16 = a16.Eval(f);
         var ctx = f.Ctx;
-        int line = ctx.Line;
-        var unit = ctx.Unit;
+        int line = ctx.Position;
         R r;
         if (host)
         {
@@ -2357,8 +2292,7 @@ sealed class InvokeF16<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T
         }
         else
             r = fn(v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15, v16);
-        ctx.Line = line;
-        ctx.Unit = unit;
+        ctx.Position = line;
         return r;
     }
 }
@@ -2424,8 +2358,7 @@ sealed class InvokeA16<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T
         var v15 = a15.Eval(f);
         var v16 = a16.Eval(f);
         var ctx = f.Ctx;
-        int line = ctx.Line;
-        var unit = ctx.Unit;
+        int line = ctx.Position;
         if (host)
         {
             try
@@ -2439,8 +2372,7 @@ sealed class InvokeA16<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T
         }
         else
             fn(v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15, v16);
-        ctx.Line = line;
-        ctx.Unit = unit;
+        ctx.Position = line;
         return null;
     }
 }

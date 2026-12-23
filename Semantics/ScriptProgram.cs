@@ -124,7 +124,44 @@ sealed class ScriptProgram
     UnitInfo parse(string source , string? file , UnitInfo? previous = null)
     {
         var syntax = Parser.Parse(source , file , Errors , Runtime.Registry.Names.Where(n => !n.Value.IsGenericTypeDefinition).Select(n => n.Key));
-        return new UnitInfo { File = file , Syntax = syntax , Previous = previous };
+        var unit = new UnitInfo { File = file , Syntax = syntax , Previous = previous };
+        AddPositions(unit , source.Count(c => c is '\n' or '\r') + 2);
+        return unit;
+    }
+
+    // ---------- 실행 위치 (파일 + 줄을 int 하나로) ----------
+
+    readonly List<UnitInfo> positions = new();
+    int nextPosition;
+
+    /// <summary>파일에 위치의 범위를 줌 (줄 수만큼)</summary>
+    public void AddPositions(UnitInfo unit , int lines)
+    {
+        lock (positions)
+        {
+            unit.Base = nextPosition;
+            nextPosition += lines + 1;
+            positions.Add(unit);
+        }
+    }
+
+    /// <summary>AOT로 만든 코드: 만들 때 정한 위치를 그대로 씀</summary>
+    public void SetPositions(IEnumerable<UnitInfo> units)
+    {
+        lock (positions)
+            positions.AddRange(units.OrderBy(u => u.Base));
+    }
+
+    /// <summary>실행 위치의 파일과 줄 (오류가 났을 때만 부름)</summary>
+    public (UnitInfo? unit, int line) Locate(int position)
+    {
+        lock (positions)
+        {
+            for (int i = positions.Count - 1 ; i >= 0 ; i--)
+                if (positions[i].Base <= position)
+                    return (positions[i], position - positions[i].Base);
+        }
+        return (null, position);
     }
 
     /// <summary>처음 파일 (또는 REPL 조각)을 검사하고 마무리. 오류가 있으면 <see cref="JyunoCompileException"/></summary>

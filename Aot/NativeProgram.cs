@@ -17,12 +17,14 @@ public sealed class NativeProgram
     readonly UnitInfo[] units;
 
     /// <param name="files">파일 이름 (0번이 처음 파일, 오류 메시지에 씀)</param>
-    public NativeProgram(Runtime runtime , string?[] files)
+    /// <param name="bases">파일마다 실행 위치가 시작하는 값 (<see cref="UnitInfo.Base"/>)</param>
+    public NativeProgram(Runtime runtime , string?[] files , int[] bases)
     {
         if (runtime is null)
             throw new ArgumentNullException(nameof(runtime));
         program = ScriptProgram.ForNativeCode(runtime);
-        units = files.Select(f => new UnitInfo { File = f }).ToArray();
+        units = files.Select((f , i) => new UnitInfo { File = f , Base = bases[i] }).ToArray();
+        program.SetPositions(units);
     }
 
     /// <summary><see cref="ExecContext.Of"/>에 넘기는 값</summary>
@@ -33,9 +35,6 @@ public sealed class NativeProgram
     /// <summary>마지막 실행이 만든 문자열, 배열, 컬렉션, 객체의 어림 크기 합계 (바이트, <see cref="Jyuno.Runtime.MemoryLimit"/>이 꺼져 있으면 0)</summary>
     public long MemoryUsed => program.Context.MemoryUsed;
 
-    /// <summary>파일 (실행 위치를 <see cref="ExecContext.Unit"/>에 넣을 때)</summary>
-    public UnitInfo[] Units => units;
-
     /// <summary>처음 파일을 실행 (<see cref="Script.Run"/>과 같음: 남은 스레드 정리, 오류 위치)</summary>
     public object? Run(Func<object?> main , CancellationToken token = default)
     {
@@ -43,7 +42,7 @@ public sealed class NativeProgram
         ctx.Begin(token);
         return Script.Finish(ctx , () => Script.Execute(program , ctx , () => {
             ctx.Executed.Add(units[0]);
-            ctx.Unit = units[0];
+            ctx.Position = units[0].Base;
             return main();
         }));
     }
@@ -57,12 +56,10 @@ public sealed class NativeProgram
         {
             if (!ctx.Executed.Add(units[unit]))
                 return;
-            int line = ctx.Line;
-            var saved = ctx.Unit;
-            ctx.Unit = units[unit];
+            int position = ctx.Position;
+            ctx.Position = units[unit].Base;
             run();
-            ctx.Line = line;
-            ctx.Unit = saved;
+            ctx.Position = position;
         }
         finally
         {

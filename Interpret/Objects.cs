@@ -184,20 +184,17 @@ sealed class CallMethod<R> : Node<R>
             args[i].Init(f , slots , i + 1);
         code.InitLocals(callee);
         var ctx = f.Ctx;
-        int line = ctx.Line;
-        var unit = ctx.Unit;
+        int line = ctx.Position;
         ctx.Enter();
         try
         {
-            ctx.Unit = code.Unit;
             code.Body.Exec(callee);
         }
         finally
         {
             ctx.Exit();
         }
-        ctx.Line = line;
-        ctx.Unit = unit;
+        ctx.Position = line;
         return callee.Ret;
     }
 }

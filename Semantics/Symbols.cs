@@ -369,6 +369,8 @@ public sealed class UnitInfo
     public BBlock Block = null!;
     public bool Checking, Checked;
     public int Index;
+    /// <summary>실행 위치 하나로 파일과 줄을 함께 나타내려고 파일마다 겹치지 않게 준 범위의 시작 (위치 = Base + 줄)</summary>
+    public int Base;
     /// <summary>REPL에서 줄마다 만드는 조각 (이전 조각의 이름이 보임)</summary>
     public UnitInfo? Previous;
     public override string ToString() => File ?? "(코드)";

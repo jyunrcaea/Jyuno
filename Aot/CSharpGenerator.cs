@@ -103,8 +103,8 @@ sealed class CSharpGenerator
         file.Open();
         file.Line("readonly global::Jyuno.Aot.NativeProgram __p;");
         file.Line("readonly object __key;");
-        file.Line("readonly global::Jyuno.Semantics.UnitInfo[] __u;");
         file.Line("static readonly string[] __files = { " + string.Join(", " , units.Select(u => literal(fileName(u) , typeof(string)))) + " };");
+        file.Line("static readonly int[] __bases = { " + string.Join(", " , units.Select(u => u.Base)) + " };");
         foreach (var g in program.Globals)
             file.Line($"{type(g.Type.Find().Clr)} {names[g]};");
         foreach (var f in fields)
@@ -112,9 +112,8 @@ sealed class CSharpGenerator
         file.Line();
         file.Line($"{cls}(global::Jyuno.Runtime runtime)");
         file.Open();
-        file.Line("__p = new global::Jyuno.Aot.NativeProgram(runtime, __files);");
+        file.Line("__p = new global::Jyuno.Aot.NativeProgram(runtime, __files, __bases);");
         file.Line("__key = __p.Key;");
-        file.Line("__u = __p.Units;");
         foreach (var line in init)
             file.Line(line);
         foreach (var g in program.Globals)
@@ -171,15 +170,16 @@ sealed class CSharpGenerator
 
     sealed class Body
     {
-        public Body(string ctx , string unit , string? result , string returnLabel)
+        public Body(string ctx , int position , string? result , string returnLabel)
         {
             Ctx = ctx;
-            Unit = unit;
+            Base = position;
             Result = result;
             ReturnLabel = returnLabel;
         }
         public readonly string Ctx;
-        public readonly string Unit;
+        /// <summary>이 파일의 위치가 시작하는 값</summary>
+        public readonly int Base;
         public readonly string? Result;
         public readonly string ReturnLabel;
         public int Yield;
@@ -202,7 +202,7 @@ sealed class CSharpGenerator
 
     void unitMethod(Code c , UnitInfo unit , int index)
     {
-        var body = new Body(fresh("ctx") , $"__u[{index}]" , fresh("result") , fresh("ret")) { TopLevel = true };
+        var body = new Body(fresh("ctx") , unit.Base , fresh("result") , fresh("ret")) { TopLevel = true };
         c.Line();
         c.Line($"// {fileName(unit) ?? "(코드)"}");
         c.Line($"object u{index}()");
@@ -226,37 +226,34 @@ sealed class CSharpGenerator
         c.Line($"// {inst}");
         c.Line($"{type(inst.ReturnType.Clr)} {functions[inst]}({string.Join(", " , ps)})");
         c.Open();
-        function(c , inst.Body , inst.Block , inst.ReturnType.Clr , unitIndex[inst.Symbol.Unit] , inst.Params);
+        function(c , inst.Body , inst.Block , inst.ReturnType.Clr , inst.Params);
         c.Close();
     }
 
     /// <summary>함수와 람다의 본문: 호출 깊이 확인, 줄과 파일 되돌리기, return 라벨 (JIT의 function과 같음)</summary>
-    void function(Code c , BodyInfo info , BBlock block , Type ret , int unit , List<VariableSymbol> parameters)
+    void function(Code c , BodyInfo info , BBlock block , Type ret , List<VariableSymbol> parameters)
     {
         bool hasValue = ret != typeof(void);
-        var body = new Body(fresh("ctx") , $"__u[{unit}]" , hasValue ? fresh("result") : null , fresh("ret"));
-        string line = fresh("line"), saved = fresh("unit");
+        var body = new Body(fresh("ctx") , info.Unit.Base , hasValue ? fresh("result") : null , fresh("ret"));
+        string line = fresh("line"), depth = fresh("depth");
         c.Line($"var {body.Ctx} = global::Jyuno.Execution.ExecContext.Of(__key);");
         foreach (var v in info.Locals)
             if (!v.BlockScoped && !parameters.Contains(v))
                 c.Line($"{type(v.Type.Find().Clr)} {newLocal(v)} = default;");
         if (hasValue)
             c.Line($"{type(ret)} {body.Result} = default;");
-        c.Line($"int {line} = {body.Ctx}.Line;");
-        c.Line($"var {saved} = {body.Ctx}.Unit;");
-        c.Line($"{body.Ctx}.Enter();");
+        c.Line($"int {line} = {body.Ctx}.Position;");
+        c.Line($"int {depth} = {body.Ctx}.Enter();");
         c.Line("try");
         c.Open();
-        c.Line($"{body.Ctx}.Unit = {body.Unit};");
         this.block(c , block , body);
         c.Line($"{body.ReturnLabel}: ;");
         c.Close();
         c.Line("finally");
         c.Open();
-        c.Line($"{body.Ctx}.Exit();");
+        c.Line($"{body.Ctx}.Exit({depth});");
         c.Close();
-        c.Line($"{body.Ctx}.Line = {line};");
-        c.Line($"{body.Ctx}.Unit = {saved};");
+        c.Line($"{body.Ctx}.Position = {line};");
         if (hasValue)
             c.Line($"return {body.Result};");
     }
@@ -267,7 +264,7 @@ sealed class CSharpGenerator
     {
         foreach (var s in b.Statements)
         {
-            c.Line($"{body.Ctx}.Line = {s.Line};");
+            c.Line($"{body.Ctx}.Position = {body.Base + s.Line};");
             if (body.Yield > 0)
                 c.Line($"{body.Ctx}.Tick();");
             stmt(c , s , body);
@@ -318,7 +315,7 @@ sealed class CSharpGenerator
             case BWhile w:
                 c.Line("while (true)");
                 c.Open();
-                c.Line($"{body.Ctx}.Line = {w.Line};");
+                c.Line($"{body.Ctx}.Position = {body.Base + w.Line};");
                 c.Line($"if (!({expr(w.Condition , body)})) break;");
                 c.Line($"{body.Ctx}.Tick();");
                 nested(c , w.Body , body);
@@ -439,7 +436,6 @@ sealed class CSharpGenerator
             string ex = fresh("e");
             c.Line($"catch (global::System.Exception {ex}) when ({body.Ctx}.CatchFilter({ex}))");
             c.Open();
-            c.Line($"{body.Ctx}.Unit = {body.Unit};");
             c.Line($"{type(t.CatchVariable!.Type.Find().Clr)} {newLocal(t.CatchVariable!)} = {body.Ctx}.ToError({ex});");
             nested(c , t.Catch , body);
             c.Close();
@@ -448,7 +444,6 @@ sealed class CSharpGenerator
         {
             c.Line("finally");
             c.Open();
-            c.Line($"{body.Ctx}.Unit = {body.Unit};");
             nested(c , t.Finally , body);
             c.Close();
         }
@@ -1089,7 +1084,7 @@ sealed class CSharpGenerator
         var c = new Code();
         c.Raw($"new {type(l.Clr)}(({string.Join(", " , ps)}) =>");
         c.Open();
-        function(c , l.Body , l.Block , ret , unitIndex[l.Body.Unit] , l.Params);
+        function(c , l.Body , l.Block , ret , l.Params);
         c.CloseRaw("})");
         return c.ToString().TrimEnd();
     }

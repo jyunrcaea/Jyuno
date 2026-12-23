@@ -101,20 +101,17 @@ abstract class Thunk : IScriptFunction
     protected void Run(Frame f)
     {
         var ctx = f.Ctx;
-        int line = ctx.Line;
-        var unit = ctx.Unit;
+        int line = ctx.Position;
         ctx.Enter();
         try
         {
-            ctx.Unit = Code.Unit;
             Code.Body.Exec(f);
         }
         finally
         {
             ctx.Exit();
         }
-        ctx.Line = line;
-        ctx.Unit = unit;
+        ctx.Position = line;
     }
 
     public abstract Delegate Make();
@@ -617,20 +614,17 @@ sealed class CallScript<R> : Node<R>
             args[i].Init(f , slots , i);
         code.InitLocals(callee);
         var ctx = f.Ctx;
-        int line = ctx.Line;
-        var unit = ctx.Unit;
+        int line = ctx.Position;
         ctx.Enter();
         try
         {
-            ctx.Unit = code.Unit;
             code.Body.Exec(callee);
         }
         finally
         {
             ctx.Exit();
         }
-        ctx.Line = line;
-        ctx.Unit = unit;
+        ctx.Position = line;
         return callee.Ret;
     }
 }
@@ -650,8 +644,7 @@ sealed class InvokeVariadic : Node<object>
         for (int i = 0 ; i < args.Length ; i++)
             values[i] = args[i].Box(f);
         var ctx = f.Ctx;
-        int line = ctx.Line;
-        var unit = ctx.Unit;
+        int line = ctx.Position;
         object r;
         try
         {
@@ -661,8 +654,7 @@ sealed class InvokeVariadic : Node<object>
         {
             throw Errors.WrapHost(e);
         }
-        ctx.Line = line;
-        ctx.Unit = unit;
+        ctx.Position = line;
         return r;
     }
 }
@@ -830,7 +822,7 @@ sealed class Block : SNode
         var ctx = f.Ctx;
         foreach (var s in statements)
         {
-            ctx.Line = s.Line;
+            ctx.Position = s.Line;
             var r = s.Exec(f);
             if (r != Flow.Normal)
                 return r;
@@ -849,7 +841,7 @@ sealed class SafeBlock : SNode
         var ctx = f.Ctx;
         foreach (var s in statements)
         {
-            ctx.Line = s.Line;
+            ctx.Position = s.Line;
             ctx.Tick();
             var r = s.Exec(f);
             if (r != Flow.Normal)
@@ -1058,7 +1050,7 @@ sealed class While : SNode
         var ctx = f.Ctx;
         while (true)
         {
-            ctx.Line = Line;
+            ctx.Position = Line;
             if (!cond.Eval(f))
                 break;
             ctx.Tick();
@@ -1263,7 +1255,6 @@ sealed class Try : SNode
             }
             catch (Exception e) when (ctx.CatchFilter(e))
             {
-                ctx.Unit = unit;
                 f.Slots[slot] = new Cell<JyunoError> { Value = ctx.ToError(e) };
                 return handler.Exec(f);
             }
@@ -1272,7 +1263,6 @@ sealed class Try : SNode
         {
             if (final is not null)
             {
-                ctx.Unit = unit;
                 final.Exec(f);
             }
         }
