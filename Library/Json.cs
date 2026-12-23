@@ -535,9 +535,10 @@ sealed class JsonWriter
             case ScriptObject o:
             {
                 open('{' , depth);
-                for (int k = 0 ; k < o.Fields.Length ; k++)
-                    member(k , o.Class.FieldNames[k] , o.Fields[k] , depth + 1);
-                close('}' , o.Fields.Length , depth);
+                int count = o.Class.FieldNames.Length;
+                for (int k = 0 ; k < count ; k++)
+                    member(k , o.Class.FieldNames[k] , o.GetField(k) , depth + 1);
+                close('}' , count , depth);
                 return;
             }
             case IDictionary dict:
@@ -829,7 +830,7 @@ sealed class JsonReader
                 {
                     int f = System.Array.IndexOf(cls.FieldNames , j.Keys[k]);
                     if (f >= 0)
-                        o.Fields[f] = at("." + j.Keys[k] , j.Items![k] , shapes[f]);
+                        o.SetField(f , at("." + j.Keys[k] , j.Items![k] , shapes[f]));
                 }
                 return o;
             }

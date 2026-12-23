@@ -126,6 +126,7 @@ sealed class CSharpGenerator
         file.Line($"var script = new {cls}(runtime);");
         file.Line("return script.__p.Run(script.u0, token);");
         file.Close();
+        file.Append(types);
         file.Append(helpers);
         file.Append(body);
         file.Close();
@@ -506,7 +507,7 @@ sealed class CSharpGenerator
                 c.Line($"{body.Ctx}.TickAt({body.Base + f.Line});");
                 c.Open();
                 body.Position = -1;
-                string item = f.CopyElement ? $"global::Jyuno.Execution.ScriptObject.CopyOf({source}[{i}])" : $"{source}[{i}]";
+                string item = f.CopyElement ? $"{objectName(Unifier.StructOf(f.Variable.Type)!)}.Copy({source}[{i}])" : $"{source}[{i}]";
                 c.Line($"{type(f.Variable.Type.Find().Clr)} {newLocal(f.Variable)} = {item};");
                 body.Depth++;
                 block(c , f.Body , body);
@@ -660,7 +661,7 @@ sealed class CSharpGenerator
                     body.Subst[fl.Target] = target;
                 c.Line($"{type(fl.Clr)} {value} = {root(a.Value , body , Effects.StoreThrows(fl))};");
                 body.Subst.Remove(fl.Target);
-                c.Line($"{objectType}.Set<{type(fl.Clr)}>({target}, {fl.Field.Index}, {value});");
+                c.Line($"{field(target , fl.Field , objectName(fl.Field.Owner))} = {(clrOf(fl.Field) == fl.Clr ? "" : $"({type(clrOf(fl.Field))})")}{value};");
                 c.Close();
                 break;
             }
@@ -682,31 +683,154 @@ sealed class CSharpGenerator
         name = fresh("__c") + "_" + Safe(t.Name);
         classes[t] = name;
         fields.Add($"readonly {classType} {name};");
-        var defaults = t.Fields.Select(f => {
-            var ft = Unifier.Resolve(f.Type);
-            // 구조체 필드의 처음 값은 필드가 모두 처음 값인 구조체
-            if (ft is UserType { Symbol.IsStruct: true } st)
-                return $"() => {classOf(st.Symbol)}.New()";
-            return $"() => (object){defaultValue(ft.Clr)}";
-        });
         int kind = t.IsStruct ? 1 : t.IsInterface ? 2 : 0;
+        string create = t.IsInterface ? "null" : $"() => new {objectName(t)}(this, {name})";
         init.Add($"{name} = new {classType}({literal(t.FullName , typeof(string))}, {kind}, {baseName}, "
             + $"new string[] {{ {string.Join(", " , t.Fields.Select(f => literal(f.Name , typeof(string))))} }}, "
-            + $"new global::System.Func<object>[] {{ {string.Join(", " , defaults)} }}, "
+            + $"(global::System.Func<{objectType}>)({create}), "
             + $"new {classType}[] {{ {string.Join(", " , itfs)} }});");
-        if (!t.IsInterface)
-        {
-            var table = new List<string>();
-            for (int slot = 0 ; slot < t.Slots.Count ; slot++)
-            {
-                var inst = program.Implementation(t , slot);
-                table.Add(functions.ContainsKey(inst) ? $"new {type(inst.FuncType.Clr)}({valueMethod(inst)})" : "null");
-            }
-            init.Add($"{name}.Table = new global::System.Delegate[] {{ {string.Join(", " , table)} }};");
-            foreach (var (itf, map) in t.InterfaceSlots.OrderBy(p => p.Key.Index))
-                init.Add($"{name}.InterfaceSlots[{classOf(itf)}] = new int[] {{ {string.Join(", " , map)} }};");
-        }
+        objectClass(t);
         return name;
+    }
+
+    // ---------- 객체의 클래스 (필드는 진짜 필드, 가상 함수는 진짜 가상 함수) ----------
+
+    readonly Dictionary<TypeSymbol , string> objectNames = new();
+    readonly Code types = new();
+
+    /// <summary>스크립트의 클래스, 구조체, 인터페이스에 대응하는 C# 클래스와 인터페이스의 이름</summary>
+    string objectName(TypeSymbol t)
+    {
+        if (!objectNames.TryGetValue(t , out var name))
+            objectNames[t] = name = fresh(t.IsInterface ? "I" : "T") + "_" + Safe(t.Name);
+        return name;
+    }
+
+    static string fieldName(FieldSymbol f) => $"f{f.Index}_{Safe(f.Name)}";
+
+    static Type clrOf(FieldSymbol f) => Unifier.Resolve(f.Type).Clr;
+
+    // 바로 담은 필드 값의 처음 값 (0이나 null이면 null)
+    string? initial(FieldSymbol f)
+    {
+        var ft = Unifier.Resolve(f.Type);
+        if (ft is UserType { Symbol.IsStruct: true } st)
+            return $"new {objectName(st.Symbol)}(s, s.{classOf(st.Symbol)})";
+        string v = defaultValue(ft.Clr);
+        return v.StartsWith("default(" , StringComparison.Ordinal) ? null : v;
+    }
+
+    // 메서드의 매개변수 (받는 객체 빼고): 이름은 a0부터
+    string signature(FunctionInstance inst) => string.Join("" , inst.ParamTypes.Skip(1).Select((p , i) => $", {type(p.Clr)} a{i}"));
+
+    // 가상 함수 자리의 메서드를 부르는 본문
+    string implementation(TypeSymbol t , int slot)
+    {
+        var inst = program.Implementation(t , slot);
+        return functions.TryGetValue(inst , out var fn)
+            ? $"s.{fn}(c, this{string.Join("" , inst.ParamTypes.Skip(1).Select((_ , i) => ", a" + i))})"
+            : "throw null";
+    }
+
+    void objectClass(TypeSymbol t)
+    {
+        const string head = "Script s, " + contextType + " c";
+        string script = head.Replace("Script" , options.ClassName);
+        var c = types;
+        string name = objectName(t);
+        c.Line();
+        if (t.IsInterface)
+        {
+            c.Line($"public interface {name}");
+            c.Open();
+            for (int i = 0 ; i < t.Slots.Count ; i++)
+            {
+                var m = t.Slots[i].Instances[0];
+                c.Line($"{type(m.ReturnType.Clr)} m{i}({script}{signature(m)});");
+            }
+            c.Close();
+            return;
+        }
+        var own = t.Fields.Where(f => f.Owner == t).ToList();
+        string parent = t.Base is null ? objectType : objectName(t.Base);
+        c.Line($"public class {name} : {string.Join(", " , t.AllInterfaces.OrderBy(i => i.Index).Select(objectName).Prepend(parent))}");
+        c.Open();
+        foreach (var f in own)
+            c.Line($"public {type(clrOf(f))} {fieldName(f)};");
+        // 필드를 채우지 않고 만듦 (바로 복사할 때)
+        c.Line($"public {name}({classType} type) : base(type) {{ }}");
+        c.Line($"public {name}({options.ClassName} s, {classType} type) : base({(t.Base is null ? "type" : "s, type")})");
+        c.Open();
+        foreach (var f in own)
+            if (initial(f) is string v)
+                c.Line($"{fieldName(f)} = {v};");
+        c.Close();
+        if (own.Count > 0)
+        {
+            c.Line($"public override object GetField(int index) => index switch {{ {string.Join("" , own.Select(f => $"{f.Index} => {fieldName(f)}, "))}_ => base.GetField(index) }};");
+            c.Line("public override void SetField(int index, object value)");
+            c.Open();
+            c.Line("switch (index)");
+            c.Open();
+            foreach (var f in own)
+                c.Line($"case {f.Index}: {fieldName(f)} = ({type(clrOf(f))})value; break;");
+            c.Line("default: base.SetField(index, value); break;");
+            c.Close();
+            c.Close();
+        }
+        if (t.IsStruct)
+        {
+            // 모든 필드 (부모 것 포함)를 복사. 구조체 필드는 복사본
+            string copied(FieldSymbol f) => Unifier.StructOf(Unifier.Resolve(f.Type)) is TypeSymbol fs ? $"{objectName(fs)}.Copy(x.{fieldName(f)})"
+                : clrOf(f) == typeof(object) ? $"{objectType}.CopyValue(x.{fieldName(f)})" : $"x.{fieldName(f)}";
+            c.Line($"public override void CopyFrom({objectType} source)");
+            c.Open();
+            c.Line($"var x = {asType}<{name}>(source);");
+            foreach (var f in t.Fields)
+                c.Line($"{fieldName(f)} = {copied(f)};");
+            c.Close();
+            c.Line($"public static {(t.Base is null ? "" : "new ")}{objectType} Copy({objectType} source) => source is null ? null : CopyAs(source, source.Class);");
+            c.Line($"public static {(t.Base is null ? "" : "new ")}{objectType} CopyAs({objectType} source, {classType} type)");
+            c.Open();
+            c.Line("if (source is null) return null;");
+            c.Line($"var x = {asType}<{name}>(source);");
+            c.Line($"var o = new {name}(type);");
+            foreach (var f in t.Fields)
+                c.Line($"o.{fieldName(f)} = {copied(f)};");
+            c.Line("return o;");
+            c.Close();
+        }
+        for (int slot = 0 ; slot < t.Slots.Count ; slot++)
+        {
+            bool inherited = t.Base is not null && slot < t.Base.Slots.Count;
+            var m = program.Implementation(t , slot);
+            if (inherited && program.Implementation(t.Base! , slot) == m)
+                continue;
+            c.Line($"public {(inherited ? "override" : "virtual")} {type(m.ReturnType.Clr)} v{slot}({script}{signature(m)}) => {implementation(t , slot)};");
+        }
+        foreach (var (itf, map) in t.InterfaceSlots.OrderBy(p => p.Key.Index))
+            for (int i = 0 ; i < map.Length ; i++)
+            {
+                var m = program.Implementation(t , map[i]);
+                c.Line($"{type(m.ReturnType.Clr)} {objectName(itf)}.m{i}({script}{signature(m)}) => {implementation(t , map[i])};");
+            }
+        c.Close();
+    }
+
+    // 검사기가 확인한 타입이므로 확인 없이 봄
+    const string asType = objectType + ".To";
+
+    static string field(string target , FieldSymbol f , string owner) => $"{asType}<{owner}>({target}).{fieldName(f)}";
+
+    string read(BField f , Body body)
+    {
+        string target = expr(f.Target , body);
+        string owner = objectName(f.Field.Owner), t = type(f.Clr);
+        string cast = clrOf(f.Field) == f.Clr ? "" : $"({t})";
+        if (!f.NullConditional)
+            return cast.Length == 0 ? field(target , f.Field , owner) : $"({cast}{field(target , f.Field , owner)})";
+        string q = fresh("q");
+        return $"({target} is {objectType} {q} ? ({t}){field(q , f.Field , owner)} : default({t}))";
     }
 
     const string shapeType = "global::Jyuno.Library.TypeShape";
@@ -777,7 +901,7 @@ sealed class CSharpGenerator
     string newObject(BNew n , Body body , bool after)
     {
         if (n.Ctor is null)
-            return $"{classOf(n.Class)}.New()";
+            return $"new {objectName(n.Class)}(this, {classOf(n.Class)})";
         if (!constructors.TryGetValue(n.Ctor , out var name))
         {
             name = fresh("__new") + "_" + Safe(n.Class.Name);
@@ -789,7 +913,7 @@ sealed class CSharpGenerator
             args.Insert(0 , "ctx");
             helpers.Line($"{objectType} {name}({string.Join(", " , ps.Prepend(contextType + " ctx"))})");
             helpers.Open();
-            helpers.Line($"var o = {classOf(n.Class)}.New();");
+            helpers.Line($"var o = new {objectName(n.Class)}(this, {classOf(n.Class)});");
             helpers.Line($"{functions[n.Ctor]}({string.Join(", " , args)});");
             helpers.Line("return o;");
             helpers.Close();
@@ -803,17 +927,26 @@ sealed class CSharpGenerator
     static string moved(string call , FunctionInstance f , bool after , Body body) =>
         after && f.Summary.Throws && f.ReturnType.Clr != typeof(void) ? $"{body.Ctx}.At({call}, {body.Current})" : call;
 
-    // 가상 함수와 인터페이스 메서드: 받는 객체 → null 확인 → 실제 타입의 메서드 → 인자 (델리게이트를 먼저 계산함)
-    string virtualCall(BCall c , Body body)
+    // 가상 함수와 인터페이스 메서드: 받는 객체 → null 확인 → 인자 → 실제 타입의 메서드
+    string virtualCall(BCall c , Body body , bool after)
     {
-        string self = fresh("self");
         string receiver = expr(c.Args[0] , body);
-        string method = c.Kind == CallKind.Virtual
-            ? $"{objectType}.Virtual({receiver}, {c.Slot}, out var {self})"
-            : $"{objectType}.Interface({receiver}, {classOf(c.Interface!)}, {c.Slot}, out var {self})";
         var rest = c.Args.Skip(1).ToList();
-        string list = rest.Count == 0 ? self : self + ", " + args(rest , body);
-        return $"(({type(c.Function!.FuncType.Clr)}){method})({list})";
+        // 인자를 계산하기 전에 확인해야 함 (인자가 없으면 부를 때 .NET이 확인)
+        if (rest.Any(a => a is not (BLiteral or BVar)))
+            receiver = $"{objectType}.NotNull({receiver})";
+        string list = rest.Count == 0 ? "" : ", " + args(rest , body);
+        var owner = c.Kind == CallKind.Virtual ? slotOwner(c.Function!.Symbol.Owner! , c.Slot) : c.Interface!;
+        string call = $"{asType}<{objectName(owner)}>({receiver}).{(c.Kind == CallKind.Virtual ? "v" : "m")}{c.Slot}(this, {body.Ctx}{list})";
+        return after && c.Clr != typeof(void) ? $"{body.Ctx}.At({call}, {body.Current})" : call;
+    }
+
+    // 가상 함수 자리를 처음 만든 클래스
+    static TypeSymbol slotOwner(TypeSymbol t , int slot)
+    {
+        while (t.Base is not null && slot < t.Base.Slots.Count)
+            t = t.Base;
+        return t;
     }
 
     string variable(VariableSymbol v)
@@ -899,13 +1032,13 @@ sealed class CSharpGenerator
             case BNew n:
                 return newObject(n , body , after);
             case BField fl:
-                return $"{objectType}.{(fl.NullConditional ? "GetOrDefault" : "Get")}<{type(fl.Clr)}>({expr(fl.Target , body)}, {fl.Field.Index})";
+                return read(fl , body);
             case BCopy cp:
-                return $"{objectType}.CopyOf({expr(cp.Operand , body)})";
+                return $"{objectName(Unifier.StructOf(cp.Type)!)}.Copy({expr(cp.Operand , body)})";
             case BTrack tr:
                 return $"global::Jyuno.Execution.Memory.Track<{type(tr.Clr)}>({expr(tr.Operand , body)}, {tr.Shape}, {tr.Unit}L)";
             case BSlice sl:
-                return $"{objectType}.SliceOf({expr(sl.Operand , body)}, {classOf(sl.Target)})";
+                return $"{objectName(sl.Target)}.CopyAs({expr(sl.Operand , body)}, {classOf(sl.Target)})";
             case BAs a:
                 return $"{objectType}.As({expr(a.Operand , body)}, {classOf(a.Target)})";
             default:
@@ -1058,7 +1191,7 @@ sealed class CSharpGenerator
             }
             case CallKind.Virtual:
             case CallKind.Interface:
-                return virtualCall(c , body);
+                return virtualCall(c , body , after);
             case CallKind.Library:
             {
                 var o = c.Overload!;

@@ -23,6 +23,12 @@ public sealed class ScriptClass
         Interfaces = interfaces;
     }
 
+    /// <summary>AOT로 만든 코드: 필드를 타입대로 담는 클래스(<see cref="ScriptObject"/>의 자식)를 만드는 함수를 넘김</summary>
+    public ScriptClass(string name , int kind , ScriptClass? baseClass , string[] fieldNames , Func<ScriptObject>? create , ScriptClass[] interfaces)
+        : this(name , kind , baseClass , fieldNames , Array.Empty<Func<object?>>() , interfaces) => this.create = create;
+
+    readonly Func<ScriptObject>? create;
+
     public string Name { get; }
     public bool IsStruct { get; }
     public bool IsInterface { get; }
@@ -61,6 +67,8 @@ public sealed class ScriptClass
     /// <summary>새 객체 (필드는 처음 값)</summary>
     public ScriptObject New()
     {
+        if (create is not null)
+            return create();
         var fields = new object?[Defaults.Length];
         for (int i = 0 ; i < fields.Length ; i++)
             fields[i] = Defaults[i]();
@@ -84,7 +92,7 @@ public sealed class ScriptClass
 /// 스크립트의 클래스나 구조체 값. 필드는 선언한 순서대로 (부모 것이 앞) 들어 있습니다.
 /// 클래스는 참조로 비교하고, 구조체는 필드를 비교합니다. 호스트(C#)에 넘어간 구조체 값은 스크립트의 값과 따로 복사된 값입니다.
 /// </summary>
-public sealed class ScriptObject
+public class ScriptObject
 {
     internal ScriptObject(ScriptClass type , object?[] fields)
     {
@@ -92,11 +100,26 @@ public sealed class ScriptObject
         Fields = fields;
     }
 
+    /// <summary>필드를 타입대로 담는 자식 클래스 (AOT로 만든 코드): <see cref="GetField"/>, <see cref="SetField"/>, <see cref="CopyFrom"/>을 다시 정의함</summary>
+    protected ScriptObject(ScriptClass type)
+    {
+        Class = type;
+        Fields = null!;
+    }
+
+    /// <summary>필드 값 (선언한 순서)</summary>
+    [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
+    public virtual object? GetField(int index) => Fields[index];
+    [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
+    public virtual void SetField(int index , object? value) => Fields[index] = value;
+    /// <summary>같은 타입이나 자식 구조체의 필드를 이 값에 복사 (구조체 필드는 복사본)</summary>
+    [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
+    public virtual void CopyFrom(ScriptObject source) => throw new NotSupportedException();
+
     /// <summary>타입 정보</summary>
     public ScriptClass Class { get; }
-    /// <summary>필드 값 (부모 필드가 앞). AOT로 만든 코드가 직접 씀</summary>
-    [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
-    public readonly object?[] Fields;
+    /// <summary>필드 값 (부모 필드가 앞). 필드를 타입대로 담는 자식 클래스에서는 null</summary>
+    internal readonly object?[] Fields;
 
     /// <summary>타입 이름</summary>
     public string TypeName => Class.Name;
@@ -113,14 +136,14 @@ public sealed class ScriptObject
             int i = Array.IndexOf(Class.FieldNames , field);
             if (i < 0)
                 throw new KeyNotFoundException($"'{Class.Name}'에는 필드 '{field}'이(가) 없습니다.");
-            return Fields[i];
+            return GetField(i);
         }
     }
 
     public bool TryGetField(string field , out object? value)
     {
         int i = Array.IndexOf(Class.FieldNames , field);
-        value = i < 0 ? null : Fields[i];
+        value = i < 0 ? null : GetField(i);
         return i >= 0;
     }
 
@@ -128,7 +151,18 @@ public sealed class ScriptObject
 
     /// <summary>받는 객체가 null이면 null 오류</summary>
     [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
     public static ScriptObject NotNull(ScriptObject? value) => value ?? throw new NullReferenceException();
+
+    /// <summary>검사기가 이미 타입을 확인한 객체를 그 클래스로 봄 (실행할 때는 확인하지 않음)</summary>
+    [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    public static T To<T>(ScriptObject? value) where T : class =>
+#if NETSTANDARD2_1
+        (T)(object)value!;
+#else
+        System.Runtime.CompilerServices.Unsafe.As<T>(value)!;
+#endif
 
     /// <summary>가상 함수: 받는 객체가 null이면 null 오류, 아니면 실제 타입의 메서드 (AOT 코드가 부름)</summary>
     [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
@@ -160,23 +194,33 @@ public sealed class ScriptObject
 
     /// <summary>구조체 값의 복사본 (필드의 구조체도 복사, 리스트와 클래스 값은 같은 것을 가리킴). null이면 null</summary>
     [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
-    public static ScriptObject? CopyOf(ScriptObject? value) => value is null ? null : value.copy(value.Class , value.Fields.Length);
+    public static ScriptObject? CopyOf(ScriptObject? value) => value is null ? null : value.copy(value.Class , value.Class.FieldNames.Length);
 
     /// <summary>자식 구조체 값을 부모 구조체로 (부모 필드만 복사한 새 값)</summary>
     [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
     public static ScriptObject? SliceOf(ScriptObject? value , ScriptClass target) =>
-        value is null ? null : value.copy(target , target.Defaults.Length);
+        value is null ? null : value.copy(target , target.FieldNames.Length);
 
     ScriptObject copy(ScriptClass type , int count)
     {
+        if (Fields is null)
+        {
+            var o = type.New();
+            o.CopyFrom(this);
+            return o;
+        }
         var fields = new object?[count];
         for (int i = 0 ; i < count ; i++)
         {
             var v = Fields[i];
-            fields[i] = v is ScriptObject { Class.IsStruct: true } s ? s.copy(s.Class , s.Fields.Length) : v;
+            fields[i] = CopyValue(v);
         }
         return new ScriptObject(type , fields);
     }
+
+    /// <summary>값이 구조체면 복사본, 아니면 그대로</summary>
+    [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
+    public static object? CopyValue(object? value) => value is ScriptObject { Class.IsStruct: true } s ? s.copy(s.Class , s.Class.FieldNames.Length) : value;
 
     /// <summary><c>a -&gt; T</c>: 값이 T(또는 그 자식)면 그 값 (구조체는 복사본), 아니면 null</summary>
     [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
@@ -186,7 +230,7 @@ public sealed class ScriptObject
             return null;
         if (!target.IsStruct)
             return o;
-        return o.copy(target , target.Defaults.Length);
+        return o.copy(target , target.FieldNames.Length);
     }
 
     // ---------- 비교와 문자열 ----------
@@ -198,8 +242,8 @@ public sealed class ScriptObject
             return ReferenceEquals(this , obj);
         if (obj is not ScriptObject other || other.Class != Class)
             return false;
-        for (int i = 0 ; i < Fields.Length ; i++)
-            if (!FieldEquals(Fields[i] , other.Fields[i]))
+        for (int i = 0 ; i < Class.FieldNames.Length ; i++)
+            if (!FieldEquals(GetField(i) , other.GetField(i)))
                 return false;
         return true;
     }
@@ -218,8 +262,9 @@ public sealed class ScriptObject
         if (!Class.IsStruct)
             return System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(this);
         int h = Class.GetHashCode();
-        foreach (var v in Fields)
+        for (int i = 0 ; i < Class.FieldNames.Length ; i++)
         {
+            var v = GetField(i);
             int fh = v switch {
                 null => 0,
                 ScriptObject { Class.IsStruct: true } s => s.GetHashCode(),
@@ -243,12 +288,12 @@ public sealed class ScriptObject
         {
             var sb = new StringBuilder(Class.Name);
             sb.Append(" {");
-            for (int i = 0 ; i < Fields.Length ; i++)
+            for (int i = 0 ; i < Class.FieldNames.Length ; i++)
             {
                 sb.Append(i == 0 ? " " : ", ");
-                sb.Append(Class.FieldNames[i]).Append(" = ").Append(Values.Show(Fields[i]));
+                sb.Append(Class.FieldNames[i]).Append(" = ").Append(Values.Show(GetField(i)));
             }
-            return sb.Append(Fields.Length == 0 ? "}" : " }").ToString();
+            return sb.Append(Class.FieldNames.Length == 0 ? "}" : " }").ToString();
         }
         finally
         {
