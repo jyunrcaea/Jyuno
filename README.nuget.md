@@ -41,6 +41,10 @@ Scripts can declare classes, structs and interfaces: the body is the constructor
 class methods are virtual, structs are copied like C# structs, and `a -> Cat` casts (null on failure).
 Members are public unless marked `private`; properties are `int Day, get { day }, private set { x => day = x }` and an indexer is `bool this[], get { i => ... }, set { i, v => ... }`.
 A body that is a single expression returns it without `return`: `auto Twice { x => x * 2 }`.
+Values fixed at compile time: a parameter marked `constexpr` only accepts constants (`auto addconst { constexpr int x, constexpr y => x + y }`),
+`constexpr fibo = [0, 1, 1, 2]` is a constant collection (`fibo[3]` is a constant too, and storing it in a variable copies it),
+and `enum Num { One = 1, 4 = Four }` groups named constants of any primitive type (`base = int` restricts them).
+`switch x [ 1 => "one", 2 => "two", "more" ]` is an expression or a statement (`1 { ... }` for a block, `1 => continue` to share the next case).
 Functions and types can be generic: `T Max<INumber T> { T a, T b => a > b ? a : b }`, `class Box<T> { ... }`. Type arguments are inferred at the call
 (`Max 1 2.5` is `double`) or written after the name (`Max<int> a b`), and constraints go inside the angle brackets (`<IEnumerable T, struct U, class V>`, no `where`).
 The .NET 7+ generic math interfaces (`INumberBase`, `INumber`, `IBinaryInteger`, ...) work as constraints in the netstandard2.1 build too.
