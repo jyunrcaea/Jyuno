@@ -1,0 +1,217 @@
+using System.Numerics;
+using System.Reflection;
+using Jyuno.Execution;
+using Jyuno.Syntax;
+
+namespace Jyuno.Semantics;
+
+/// <summary>식을 계산할 때 일어날수 있는 일 (코드를 만드는 쪽이 필요 없는 일을 빼려고 봄)</summary>
+[Flags]
+public enum Effect : byte
+{
+    None = 0,
+    /// <summary>계산해 둠</summary>
+    Known = 1,
+    /// <summary>오류가 날수 있거나 실행 위치를 보는 일이 있음 (앞에 실행 위치를 써야 함)</summary>
+    Throws = 2,
+    /// <summary>스크립트 함수를 바로 불러서 실행 위치가 바뀌어 있을수 있음</summary>
+    Moves = 4,
+    /// <summary>스크립트의 함수를 부를수 있음 (호출 깊이를 세어야 함)</summary>
+    Calls = 8,
+}
+
+/// <summary>
+/// 마무리가 끝난 트리의 효과 분석. JIT, AOT, Native JS가 같이 씀.
+/// 실행 위치(줄)는 오류가 났을 때만 보이므로 오류가 날수 없는 문장에는 쓰지 않고,
+/// 다른 함수를 부르지 않는 함수는 호출 깊이를 세지 않고 한도만 확인함
+/// </summary>
+static class Effects
+{
+    public static bool Throws(BExpr? e) => e is not null && (Of(e) & Effect.Throws) != 0;
+    public static bool Moves(BExpr? e) => e is not null && (Of(e) & Effect.Moves) != 0;
+
+    public static Effect Of(BExpr e)
+    {
+        if ((e.Effect & Effect.Known) == 0)
+            e.Effect = compute(e) | Effect.Known;
+        return e.Effect & ~Effect.Known;
+    }
+
+    static Effect all(IEnumerable<BExpr> list)
+    {
+        var r = Effect.None;
+        foreach (var e in list)
+            r |= Of(e);
+        return r;
+    }
+
+    static Effect compute(BExpr e)
+    {
+        switch (e)
+        {
+            case BLiteral or BDefault or BShape or BVar or BConstList or BFuncValue or BLambda:
+                return Effect.None;
+            case BProperty p:
+                return p.Symbol.IsConstant ? Effect.None : Effect.Throws | Effect.Calls;
+            case BUnary u:
+                return Of(u.Operand) | (checkedType(u.Clr) ? Effect.Throws : 0);
+            case BBinary b:
+                return Of(b.Left) | Of(b.Right) | (OperatorThrows(b) ? Effect.Throws : 0);
+            case BConditional c:
+                return Of(c.Condition) | Of(c.WhenTrue) | Of(c.WhenFalse);
+            case BThrowValue t:
+                return Of(t.Value) | Effect.Throws;
+            case BLet l:
+                return Of(l.Value) | Of(l.Body);
+            case BConvert c:
+                return Of(c.Operand) | (ConvertThrows(c) ? Effect.Throws : 0);
+            case BCopy c:
+                return Of(c.Operand);
+            case BSlice s:
+                return Of(s.Operand);
+            case BAs a:
+                return Of(a.Operand);
+            case BTrack t:
+                return Of(t.Operand) | Effect.Throws;
+            case BList l:
+                return all(l.Items);
+            case BField f:
+                return Of(f.Target) | (FieldThrows(f) ? Effect.Throws : 0);
+            case BIndex i:
+                return Of(i.Target) | Of(i.Index) | Effect.Throws;
+            case BMember m:
+                return Of(m.Target) | Effect.Throws;
+            case BNew n:
+                return n.Ctor is null ? Effect.None : all(n.Args) | Effect.Throws | Effect.Moves | Effect.Calls;
+            case BCall c:
+            {
+                var r = all(c.Args) | (c.Target is null ? 0 : Of(c.Target));
+                return c.Kind switch {
+                    CallKind.Library => r | library(c),
+                    CallKind.Delegate => r | Effect.Throws | Effect.Calls,
+                    CallKind.Script => r | Effect.Throws | Effect.Calls | (c.Function!.Summary.Throws ? Effect.Moves : 0),
+                    _ => r | Effect.Throws | Effect.Calls | Effect.Moves
+                };
+            }
+            default:
+                return Effect.Throws | Effect.Moves | Effect.Calls;
+        }
+    }
+
+    // decimal과 bigint는 계산에서 오류(넘침, 크기 상한)가 날수 있음
+    static bool checkedType(Type t) => t == typeof(decimal) || t == typeof(BigInteger) || Nullable.GetUnderlyingType(t) is Type i && checkedType(i);
+
+    public static bool OperatorThrows(BBinary b)
+    {
+        switch (b.Op)
+        {
+            case BinaryOp.AndAlso or BinaryOp.OrElse or BinaryOp.Coalesce:
+                return false;
+            case BinaryOp.Eq or BinaryOp.Ne or BinaryOp.Lt or BinaryOp.Gt or BinaryOp.Le or BinaryOp.Ge:
+                return !(simple(b.OpType) || b.OpType == typeof(string));
+            case BinaryOp.Div or BinaryOp.Rem:
+                if (b.OpType == typeof(double) || b.OpType == typeof(float))
+                    return false;
+                // 0도 -1도 아닌 상수로 나누면 오류가 없음
+                return !(simple(b.OpType) && b.Right is BLiteral { Value: IConvertible v } && v is not (string or char or bool) && Convert.ToDecimal(v) is not (0 or -1));
+            case BinaryOp.Add when b.Concat:
+                return true;
+            default:
+                return !simple(b.OpType);
+        }
+    }
+
+    static bool simple(Type t) => (Nullable.GetUnderlyingType(t) ?? t) is { IsPrimitive: true };
+
+    public static bool ConvertThrows(BConvert c) => c.Kind switch {
+        ConvKind.Identity or ConvKind.Box or ConvKind.Wrap => false,
+        ConvKind.Numeric or ConvKind.LiftedNumeric => !(simple(c.Clr) && simple(c.Operand.Clr)),
+        ConvKind.ToInt32Checked => c.Operand.Clr == typeof(long) || c.Operand.Clr == typeof(ulong) || c.Operand.Clr == typeof(uint) || !simple(c.Operand.Clr),
+        // 부모 클래스나 인터페이스로 바꾸는 것은 .NET 타입이 같음
+        ConvKind.Reference => c.Clr != c.Operand.Clr && c.Clr != typeof(object),
+        _ => true
+    };
+
+    /// <summary>받는 객체가 null일수 없는 필드: this, 구조체 값</summary>
+    public static bool FieldThrows(BField f) =>
+        !(f.NullConditional || f.Field.Owner.IsStruct || f.Target is BVar { Symbol.Name: "this" });
+
+    // 오류를 내지 않는 라이브러리 함수
+    static readonly HashSet<string> quietMath = new() {
+        "Sqrt", "Sin", "Cos", "Tan", "Asin", "Acos", "Atan", "Atan2", "Sinh", "Cosh", "Tanh", "Exp", "Log", "Log2", "Log10",
+        "Pow", "Floor", "Ceiling", "Truncate", "Min", "Max", "Cbrt"
+    };
+
+    static Effect library(BCall c)
+    {
+        var m = c.Method!;
+        var o = c.Overload!;
+        if (!o.Host && quietMath.Contains(m.Name) && simple(m.ReturnType) && m.GetParameters().All(p => simple(p.ParameterType)))
+            return Effect.None;
+        return Effect.Throws | (o.Host || m.GetParameters().Any(p => p.ParameterType != typeof(ExecContext) && callsBack(p.ParameterType)) ? Effect.Calls : 0);
+    }
+
+    // 함수 값을 받거나 스크립트의 객체를 받는 라이브러리 함수는 스크립트의 함수를 부를수 있음
+    static bool callsBack(Type t) =>
+        t == typeof(object) || t == typeof(ScriptObject) || typeof(Delegate).IsAssignableFrom(t)
+        || t.HasElementType && callsBack(t.GetElementType()!)
+        || t.IsGenericType && t.GetGenericArguments().Any(callsBack);
+
+    // ---------- 함수 ----------
+
+    /// <summary>함수나 람다의 본문 전체</summary>
+    public static Effect Of(BStmt? s)
+    {
+        if (s is null)
+            return Effect.None;
+        switch (s)
+        {
+            case BBlock b:
+            {
+                var r = Effect.None;
+                foreach (var x in b.Statements)
+                    r |= Of(x);
+                return r;
+            }
+            case BExprStmt e: return Of(e.Expr);
+            case BAssign a: return Of(a.Value) | target(a.Target);
+            case BIf i: return Of(i.Condition) | Of(i.Then) | Of(i.Else);
+            case BWhile w: return Of(w.Condition) | Of(w.Body);
+            case BRepeat r: return Of(r.Count) | Of(r.Body);
+            case BFor f: return Of(f.Source) | Of(f.Body) | Effect.Throws;
+            case BBreak or BContinue: return Effect.None;
+            case BReturn r: return r.Value is null ? Effect.None : Of(r.Value);
+            case BThrow t: return Of(t.Value!) | Effect.Throws;
+            // 오류를 잡는 함수와 yield, lock, import는 보통 함수로 다룸
+            default: return Effect.Throws | Effect.Moves | Effect.Calls;
+        }
+    }
+
+    static Effect target(BExpr t) => t is BVar ? Effect.None : Of(t) | (t is BProperty ? Effect.Throws | Effect.Calls : 0);
+
+    /// <summary>대입하는 자리가 오류를 낼수 있는지 (값을 계산한 다음)</summary>
+    public static bool StoreThrows(BExpr target) => target switch {
+        BVar => false,
+        BField f => FieldThrows(f),
+        _ => true
+    };
+}
+
+/// <summary>함수 본문의 효과</summary>
+public readonly struct FunctionSummary
+{
+    /// <summary>무엇이든 할수 있는 함수</summary>
+    public static readonly FunctionSummary Any = new(true , false);
+    FunctionSummary(bool throws , bool leaf) => (Throws , Leaf) = (throws , leaf);
+
+    public FunctionSummary(BBlock block)
+    {
+        var e = Effects.Of(block);
+        Throws = (e & Effect.Throws) != 0;
+        Leaf = (e & Effect.Calls) == 0;
+    }
+    /// <summary>실행 위치를 쓰는 문장이 있음</summary>
+    public readonly bool Throws;
+    /// <summary>스크립트의 함수를 부르지 않음</summary>
+    public readonly bool Leaf;
+}

@@ -184,6 +184,16 @@ sealed class CSharpGenerator
         public readonly string ReturnLabel;
         public int Yield;
         public readonly Dictionary<BExpr , string> Subst = new(RefEq.Instance);
+        /// <summary>호출 깊이를 담은 변수 (오류를 잡은 뒤에 되돌림). 다른 함수를 부르지 않는 본문은 null</summary>
+        public string? DepthVar;
+        /// <summary>return에서 정리할 것이 없음 (바로 돌아감)</summary>
+        public bool DirectReturn;
+        /// <summary>지금 문맥의 실행 위치로 알고 있는 값 (모르면 -1)</summary>
+        public int Position = -1;
+        /// <summary>지금 만드는 문장의 실행 위치</summary>
+        public int Current;
+        /// <summary>지금 만드는 식 다음에 같은 문장에서 오류가 날수 있음</summary>
+        public bool After;
         /// <summary>파일의 최상위 본문 (import는 여기의 블록 밖에서만 씀)</summary>
         public bool TopLevel;
         /// <summary>블록 깊이</summary>
@@ -212,6 +222,8 @@ sealed class CSharpGenerator
             if (!v.BlockScoped)
                 c.Line($"{type(v.Type.Find().Clr)} {newLocal(v)} = default;");
         c.Line($"object {body.Result} = null;");
+        body.DepthVar = fresh("depth");
+        c.Line($"int {body.DepthVar} = {body.Ctx}.Depth;");
         if (unit.Block is not null)
             block(c , unit.Block , body);
         c.Line($"{body.ReturnLabel}: ;");
@@ -219,44 +231,182 @@ sealed class CSharpGenerator
         c.Close();
     }
 
+    // 스크립트 함수: 실행 문맥을 첫 매개변수로 받음 (부를 때마다 스레드의 문맥을 찾지 않음)
     void functionMethod(Code c , FunctionInstance inst)
     {
-        var ps = inst.Params.Select(p => $"{type(p.Type.Find().Clr)} {newLocal(p)}");
+        var body = new Body(fresh("ctx") , inst.Body.Unit.Base , inst.ReturnType.Clr != typeof(void) ? fresh("result") : null , fresh("ret"));
+        var ps = inst.Params.Select(p => $"{type(p.Type.Find().Clr)} {newLocal(p)}").Prepend($"{contextType} {body.Ctx}");
         c.Line();
         c.Line($"// {inst}");
         c.Line($"{type(inst.ReturnType.Clr)} {functions[inst]}({string.Join(", " , ps)})");
         c.Open();
-        function(c , inst.Body , inst.Block , inst.ReturnType.Clr , inst.Params);
+        locals(c , inst.Body , inst.Params);
+        if (inst.Summary.Leaf)
+        {
+            // 다른 함수를 부르지 않는 함수: 깊이를 세지 않고 한도만 확인
+            c.Line($"{body.Ctx}.EnterLeaf();");
+            body.DirectReturn = true;
+            block(c , inst.Block , body);
+            if (body.Result is not null)
+                c.Line($"return default({type(inst.ReturnType.Clr)});");
+        }
+        else
+        {
+            body.DepthVar = fresh("depth");
+            if (body.Result is not null)
+                c.Line($"{type(inst.ReturnType.Clr)} {body.Result} = default;");
+            c.Line($"int {body.DepthVar} = {body.Ctx}.Enter();");
+            block(c , inst.Block , body);
+            c.Line($"{body.ReturnLabel}: ;");
+            // 오류로 나갈 때는 오류를 잡는 쪽이 깊이를 되돌림 (함수마다 try/finally를 두지 않음)
+            c.Line($"{body.Ctx}.Exit({body.DepthVar});");
+            if (body.Result is not null)
+                c.Line($"return {body.Result};");
+        }
         c.Close();
     }
 
-    /// <summary>함수와 람다의 본문: 호출 깊이 확인, 줄과 파일 되돌리기, return 라벨 (JIT의 function과 같음)</summary>
-    void function(Code c , BodyInfo info , BBlock block , Type ret , List<VariableSymbol> parameters)
+    const string contextType = "global::Jyuno.Execution.ExecContext";
+
+    void locals(Code c , BodyInfo info , List<VariableSymbol> parameters)
     {
-        bool hasValue = ret != typeof(void);
-        var body = new Body(fresh("ctx") , info.Unit.Base , hasValue ? fresh("result") : null , fresh("ret"));
-        string line = fresh("line"), depth = fresh("depth");
-        c.Line($"var {body.Ctx} = global::Jyuno.Execution.ExecContext.Of(__key);");
         foreach (var v in info.Locals)
             if (!v.BlockScoped && !parameters.Contains(v))
                 c.Line($"{type(v.Type.Find().Clr)} {newLocal(v)} = default;");
+    }
+
+    readonly Dictionary<FunctionInstance , string> values = new();
+
+    /// <summary>
+    /// 함수 값으로 쓰는 함수 (라이브러리나 호스트가 부를수 있음): 지금 스레드의 문맥을 찾아서 넘김.
+    /// 부르는 쪽이 오류를 잡아도 호출 깊이가 맞도록 되돌리고, 실행 위치도 되돌림
+    /// </summary>
+    string valueMethod(FunctionInstance inst)
+    {
+        if (values.TryGetValue(inst , out var name))
+            return name;
+        values[inst] = name = functions[inst] + "__v";
+        string ctx = fresh("ctx");
+        bool leaf = inst.Summary.Leaf, throws = inst.Summary.Throws;
+        var ps = inst.ParamTypes.Select((p , i) => (Type: type(p.Clr), Name: "a" + i)).ToList();
+        string call = $"{functions[inst]}({string.Join(", " , ps.Select(p => p.Name).Prepend(ctx))})";
+        bool hasValue = inst.ReturnType.Clr != typeof(void);
+        helpers.Line();
+        helpers.Line($"{type(inst.ReturnType.Clr)} {name}({string.Join(", " , ps.Select(p => p.Type + " " + p.Name))})");
+        helpers.Open();
+        helpers.Line($"var {ctx} = {contextType}.Of(__key);");
+        if (leaf && !throws)
+            helpers.Line((hasValue ? "return " : "") + call + ";");
+        else
+        {
+            helpers.Line($"int position = {ctx}.Position;");
+            if (hasValue)
+                helpers.Line($"{type(inst.ReturnType.Clr)} result;");
+            call = (hasValue ? "result = " : "") + call + ";";
+            if (leaf)
+                helpers.Line(call);
+            else
+            {
+                helpers.Line($"int depth = {ctx}.Depth;");
+                helpers.Line($"try {{ {call} }}");
+                helpers.Line($"finally {{ {ctx}.Depth = depth; }}");
+            }
+            helpers.Line($"{ctx}.Position = position;");
+            if (hasValue)
+                helpers.Line("return result;");
+        }
+        helpers.Close();
+        return name;
+    }
+
+    /// <summary>람다의 본문: 지금 스레드의 문맥을 찾고, 호출 깊이와 실행 위치를 되돌림</summary>
+    void lambdaBody(Code c , BLambda l , Type ret)
+    {
+        var summary = new FunctionSummary(l.Block);
+        bool hasValue = ret != typeof(void);
+        var body = new Body(fresh("ctx") , l.Body.Unit.Base , hasValue ? fresh("result") : null , fresh("ret"));
+        c.Line($"var {body.Ctx} = {contextType}.Of(__key);");
+        locals(c , l.Body , l.Params);
+        if (summary.Leaf && !summary.Throws)
+        {
+            c.Line($"{body.Ctx}.EnterLeaf();");
+            body.DirectReturn = true;
+            block(c , l.Block , body);
+            if (hasValue)
+                c.Line($"return default({type(ret)});");
+            return;
+        }
+        string position = fresh("position");
         if (hasValue)
             c.Line($"{type(ret)} {body.Result} = default;");
-        c.Line($"int {line} = {body.Ctx}.Position;");
-        c.Line($"int {depth} = {body.Ctx}.Enter();");
-        c.Line("try");
-        c.Open();
-        this.block(c , block , body);
-        c.Line($"{body.ReturnLabel}: ;");
-        c.Close();
-        c.Line("finally");
-        c.Open();
-        c.Line($"{body.Ctx}.Exit({depth});");
-        c.Close();
-        c.Line($"{body.Ctx}.Position = {line};");
+        c.Line($"int {position} = {body.Ctx}.Position;");
+        if (summary.Leaf)
+        {
+            c.Line($"{body.Ctx}.EnterLeaf();");
+            block(c , l.Block , body);
+            c.Line($"{body.ReturnLabel}: ;");
+        }
+        else
+        {
+            body.DepthVar = fresh("depth");
+            c.Line($"int {body.DepthVar} = {body.Ctx}.Enter();");
+            c.Line("try");
+            c.Open();
+            block(c , l.Block , body);
+            c.Line($"{body.ReturnLabel}: ;");
+            c.Close();
+            c.Line($"finally {{ {body.Ctx}.Exit({body.DepthVar}); }}");
+        }
+        c.Line($"{body.Ctx}.Position = {position};");
         if (hasValue)
             c.Line($"return {body.Result};");
     }
+
+    // ---------- 실행 위치 ----------
+
+    /// <summary>오류가 날수 있는 문장 앞에 실행 위치를 씀 (이미 그 위치면 쓰지 않음)</summary>
+    void at(Code c , Body body , int line , bool throws)
+    {
+        body.Current = body.Base + line;
+        if (!throws || body.Position == body.Current)
+            return;
+        c.Line($"{body.Ctx}.Position = {body.Current};");
+        body.Position = body.Current;
+    }
+
+    /// <summary>식 하나를 만들고, 그 식이 실행 위치를 바꿀수 있으면 잊음. after: 이 식 다음에 같은 문장에서 오류가 날수 있음</summary>
+    string root(BExpr e , Body body , bool after = false)
+    {
+        bool saved = body.After;
+        body.After = after;
+        string x = expr(e , body);
+        body.After = saved;
+        if (Effects.Moves(e))
+            body.Position = -1;
+        return x;
+    }
+
+    /// <summary>식의 한 부분: after면 이 부분 다음에 오류가 날수 있음</summary>
+    string part(BExpr e , Body body , bool after)
+    {
+        bool saved = body.After;
+        body.After |= after;
+        string x = expr(e , body);
+        body.After = saved;
+        return x;
+    }
+
+    static bool conditionsThrow(BStmt? s) => s is BIf i && (Effects.Throws(i.Condition) || conditionsThrow(i.Else));
+
+    static bool stmtThrows(BStmt s) => s switch {
+        BExprStmt e => Effects.Throws(e.Expr),
+        BAssign a => Effects.Throws(a.Value) || a.Target is not BVar && (Effects.Throws(a.Target) || Effects.StoreThrows(a.Target)),
+        BIf => conditionsThrow(s),
+        BReturn r => Effects.Throws(r.Value),
+        BRepeat r => Effects.Throws(r.Count),
+        BBlock or BBreak or BContinue or BWhile or BTry => false,
+        _ => true
+    };
 
     // ================= 문장 =================
 
@@ -264,9 +414,9 @@ sealed class CSharpGenerator
     {
         foreach (var s in b.Statements)
         {
-            c.Line($"{body.Ctx}.Position = {body.Base + s.Line};");
             if (body.Yield > 0)
-                c.Line($"{body.Ctx}.Tick();");
+                c.Line($"{body.Ctx}.TickAt({body.Base + s.Line});");
+            at(c , body , s.Line , stmtThrows(s));
             stmt(c , s , body);
         }
     }
@@ -289,7 +439,7 @@ sealed class CSharpGenerator
                 break;
             case BExprStmt e:
             {
-                string x = expr(e.Expr , body);
+                string x = root(e.Expr , body);
                 c.Line(e.Expr.Clr == typeof(void) ? x + ";" : $"_ = {x};");
                 break;
             }
@@ -297,8 +447,12 @@ sealed class CSharpGenerator
                 assign(c , a , body);
                 break;
             case BIf i:
-                c.Line($"if ({expr(i.Condition , body)})");
+            {
+                c.Line($"if ({root(i.Condition , body , conditionsThrow(i.Else))})");
+                int before = body.Position;
                 nested(c , i.Then , body);
+                int then = body.Position;
+                body.Position = before;
                 if (i.Else is not null)
                 {
                     c.Line("else");
@@ -311,27 +465,34 @@ sealed class CSharpGenerator
                         c.Close();
                     }
                 }
+                if (body.Position != then)
+                    body.Position = -1;
                 break;
+            }
             case BWhile w:
                 c.Line("while (true)");
                 c.Open();
-                c.Line($"{body.Ctx}.Position = {body.Base + w.Line};");
-                c.Line($"if (!({expr(w.Condition , body)})) break;");
-                c.Line($"{body.Ctx}.Tick();");
+                body.Position = -1;
+                at(c , body , w.Line , Effects.Throws(w.Condition));
+                c.Line($"if (!({root(w.Condition , body)})) break;");
+                c.Line($"{body.Ctx}.TickAt({body.Base + w.Line});");
                 nested(c , w.Body , body);
                 c.Close();
+                body.Position = -1;
                 break;
             case BRepeat r:
             {
                 string n = fresh("n"), i = fresh("i");
                 c.Open();
-                c.Line($"long {n} = {expr(r.Count , body)};");
+                c.Line($"long {n} = {root(r.Count , body)};");
                 c.Line($"for (long {i} = 0; {i} < {n}; {i}++)");
                 c.Open();
-                c.Line($"{body.Ctx}.Tick();");
+                c.Line($"{body.Ctx}.TickAt({body.Base + r.Line});");
+                body.Position = -1;
                 nested(c , r.Body , body);
                 c.Close();
                 c.Close();
+                body.Position = -1;
                 break;
             }
             case BFor f:
@@ -339,11 +500,12 @@ sealed class CSharpGenerator
                 string source = fresh("source"), i = fresh("i");
                 string count = f.Kind switch { ForKind.Array or ForKind.String => "Length" , _ => "Count" };
                 c.Open();
-                c.Line($"{type(f.Source.Clr)} {source} = {expr(f.Source , body)};");
+                c.Line($"{type(f.Source.Clr)} {source} = {root(f.Source , body , true)};");
                 c.Line($"for (int {i} = 0; {i} < {source}.{count}; {i}++)");
                 c.Open();
-                c.Line($"{body.Ctx}.Tick();");
+                c.Line($"{body.Ctx}.TickAt({body.Base + f.Line});");
                 c.Open();
+                body.Position = -1;
                 string item = f.CopyElement ? $"global::Jyuno.Execution.ScriptObject.CopyOf({source}[{i}])" : $"{source}[{i}]";
                 c.Line($"{type(f.Variable.Type.Find().Clr)} {newLocal(f.Variable)} = {item};");
                 body.Depth++;
@@ -352,6 +514,7 @@ sealed class CSharpGenerator
                 c.Close();
                 c.Close();
                 c.Close();
+                body.Position = -1;
                 break;
             }
             case BBreak:
@@ -361,19 +524,21 @@ sealed class CSharpGenerator
                 c.Line("continue;");
                 break;
             case BReturn ret:
-                if (ret.Value is null || body.Result is null)
+                if (body.DirectReturn)
+                    c.Line(ret.Value is null || body.Result is null ? "return;" : $"return {root(ret.Value , body)};");
+                else if (ret.Value is null || body.Result is null)
                     c.Line($"goto {body.ReturnLabel};");
                 else
                 {
-                    c.Line($"{body.Result} = {expr(ret.Value , body)};");
+                    c.Line($"{body.Result} = {root(ret.Value , body)};");
                     c.Line($"goto {body.ReturnLabel};");
                 }
                 break;
             case BThrow th:
                 if (th.Rethrow)
-                    c.Line($"throw global::Jyuno.Execution.ExecContext.Rethrow({expr(th.Value! , body)});");
+                    c.Line($"throw global::Jyuno.Execution.ExecContext.Rethrow({root(th.Value! , body)});");
                 else
-                    c.Line($"throw {body.Ctx}.Throw({expr(th.Value! , body)});");
+                    c.Line($"throw {body.Ctx}.Throw({root(th.Value! , body , true)});");
                 break;
             case BTry t:
                 tryStmt(c , t , body);
@@ -382,15 +547,16 @@ sealed class CSharpGenerator
             {
                 string frame = fresh("ttl"), ex = fresh("e");
                 c.Open();
-                c.Line($"object {frame} = {body.Ctx}.PushTtl({expr(t.Seconds , body)});");
+                c.Line($"object {frame} = {body.Ctx}.PushTtl({root(t.Seconds , body)});");
                 c.Line($"if ({frame} != null)");
                 c.Open();
                 c.Line("try");
                 nested(c , t.Body , body);
-                c.Line($"catch (global::System.Exception {ex}) when (global::Jyuno.Execution.ExecContext.IsTtlOf({ex}, {frame})) {{ }}");
+                c.Line($"catch (global::System.Exception {ex}) when (global::Jyuno.Execution.ExecContext.IsTtlOf({ex}, {frame})) {{ {body.Ctx}.Depth = {body.DepthVar}; }}");
                 c.Line($"finally {{ {body.Ctx}.PopTtl({frame}); }}");
                 c.Close();
                 c.Close();
+                body.Position = -1;
                 break;
             }
             case BYield y:
@@ -400,17 +566,19 @@ sealed class CSharpGenerator
                 nested(c , y.Body , body);
                 body.Yield--;
                 c.Line($"finally {{ {body.Ctx}.ExitYield(); }}");
+                body.Position = -1;
                 break;
             case BLock l:
             {
                 string o = fresh("lock");
-                string target = l.Target is null ? $"{body.Ctx}.GlobalLock" : $"(object)({expr(l.Target , body)})";
+                string target = l.Target is null ? $"{body.Ctx}.GlobalLock" : $"(object)({root(l.Target , body , true)})";
                 c.Open();
                 c.Line($"object {o} = {body.Ctx}.EnterLock({target});");
                 c.Line("try");
                 nested(c , l.Body , body);
                 c.Line($"finally {{ {body.Ctx}.ExitLock({o}); }}");
                 c.Close();
+                body.Position = -1;
                 break;
             }
             case BImport imp:
@@ -421,6 +589,7 @@ sealed class CSharpGenerator
                 if (!body.TopLevel || body.Depth > 0)
                     throw unsupported("함수나 블록 안의 import");
                 c.Line($"__p.Import({addUnit(imp.Unit)}, u{addUnit(imp.Unit)});");
+                body.Position = -1;
                 break;
             default:
                 throw new InvalidOperationException("알수 없는 문장: " + s.GetType().Name);
@@ -436,6 +605,8 @@ sealed class CSharpGenerator
             string ex = fresh("e");
             c.Line($"catch (global::System.Exception {ex}) when ({body.Ctx}.CatchFilter({ex}))");
             c.Open();
+            c.Line($"{body.Ctx}.Depth = {body.DepthVar};");
+            body.Position = -1;
             c.Line($"{type(t.CatchVariable!.Type.Find().Clr)} {newLocal(t.CatchVariable!)} = {body.Ctx}.ToError({ex});");
             nested(c , t.Catch , body);
             c.Close();
@@ -444,9 +615,12 @@ sealed class CSharpGenerator
         {
             c.Line("finally");
             c.Open();
+            c.Line($"{body.Ctx}.Depth = {body.DepthVar};");
+            body.Position = -1;
             nested(c , t.Finally , body);
             c.Close();
         }
+        body.Position = -1;
     }
 
     void assign(Code c , BAssign a , Body body)
@@ -454,23 +628,23 @@ sealed class CSharpGenerator
         switch (a.Target)
         {
             case BVar v:
-                c.Line($"{variable(v.Symbol)} = {expr(a.Value , body)};");
+                c.Line($"{variable(v.Symbol)} = {root(a.Value , body)};");
                 break;
             case BProperty p:
-                c.Line($"{setter(p.Symbol , p.Clr)}({expr(a.Value , body)});");
+                c.Line($"{setter(p.Symbol , p.Clr)}({root(a.Value , body , true)});");
                 break;
             case BIndex ix:
             {
                 string target = fresh("target"), index = fresh("index"), value = fresh("value");
                 c.Open();
-                c.Line($"{type(ix.Target.Clr)} {target} = {expr(ix.Target , body)};");
-                c.Line($"int {index} = {expr(ix.Index , body)};");
+                c.Line($"{type(ix.Target.Clr)} {target} = {root(ix.Target , body , true)};");
+                c.Line($"int {index} = {root(ix.Index , body , true)};");
                 if (a.Compound)
                 {
                     body.Subst[ix.Target] = target;
                     body.Subst[ix.Index] = index;
                 }
-                c.Line($"{type(ix.Clr)} {value} = {expr(a.Value , body)};");
+                c.Line($"{type(ix.Clr)} {value} = {root(a.Value , body , true)};");
                 body.Subst.Remove(ix.Target);
                 body.Subst.Remove(ix.Index);
                 c.Line($"{target}[{index}] = {value};");
@@ -481,10 +655,10 @@ sealed class CSharpGenerator
             {
                 string target = fresh("target"), value = fresh("value");
                 c.Open();
-                c.Line($"{objectType} {target} = {expr(fl.Target , body)};");
+                c.Line($"{objectType} {target} = {root(fl.Target , body , Effects.Throws(a.Value) || Effects.StoreThrows(fl))};");
                 if (a.Compound)
                     body.Subst[fl.Target] = target;
-                c.Line($"{type(fl.Clr)} {value} = {expr(a.Value , body)};");
+                c.Line($"{type(fl.Clr)} {value} = {root(a.Value , body , Effects.StoreThrows(fl))};");
                 body.Subst.Remove(fl.Target);
                 c.Line($"{objectType}.Set<{type(fl.Clr)}>({target}, {fl.Field.Index}, {value});");
                 c.Close();
@@ -526,7 +700,7 @@ sealed class CSharpGenerator
             for (int slot = 0 ; slot < t.Slots.Count ; slot++)
             {
                 var inst = program.Implementation(t , slot);
-                table.Add(functions.TryGetValue(inst , out var fn) ? $"new {type(inst.FuncType.Clr)}({fn})" : "null");
+                table.Add(functions.ContainsKey(inst) ? $"new {type(inst.FuncType.Clr)}({valueMethod(inst)})" : "null");
             }
             init.Add($"{name}.Table = new global::System.Delegate[] {{ {string.Join(", " , table)} }};");
             foreach (var (itf, map) in t.InterfaceSlots.OrderBy(p => p.Key.Index))
@@ -600,7 +774,7 @@ sealed class CSharpGenerator
     }
 
     /// <summary>새 객체를 만들고 생성자를 부르는 메서드</summary>
-    string newObject(BNew n , Body body)
+    string newObject(BNew n , Body body , bool after)
     {
         if (n.Ctor is null)
             return $"{classOf(n.Class)}.New()";
@@ -612,15 +786,22 @@ sealed class CSharpGenerator
             var args = new List<string> { "o" };
             args.AddRange(ps.Select((_ , i) => "a" + i));
             helpers.Line();
-            helpers.Line($"{objectType} {name}({string.Join(", " , ps)})");
+            args.Insert(0 , "ctx");
+            helpers.Line($"{objectType} {name}({string.Join(", " , ps.Prepend(contextType + " ctx"))})");
             helpers.Open();
             helpers.Line($"var o = {classOf(n.Class)}.New();");
             helpers.Line($"{functions[n.Ctor]}({string.Join(", " , args)});");
             helpers.Line("return o;");
             helpers.Close();
         }
-        return $"{name}({this.args(n.Args , body)})";
+        return moved($"{name}({withContext(body , this.args(n.Args , body))})" , n.Ctor , after , body);
     }
+
+    static string withContext(Body body , string args) => args.Length == 0 ? body.Ctx : body.Ctx + ", " + args;
+
+    /// <summary>실행 위치를 바꾸는 함수를 불렀는데 같은 문장에서 오류가 더 날수 있으면 위치를 다시 씀</summary>
+    static string moved(string call , FunctionInstance f , bool after , Body body) =>
+        after && f.Summary.Throws && f.ReturnType.Clr != typeof(void) ? $"{body.Ctx}.At({call}, {body.Current})" : call;
 
     // 가상 함수와 인터페이스 메서드: 받는 객체 → null 확인 → 실제 타입의 메서드 → 인자 (델리게이트를 먼저 계산함)
     string virtualCall(BCall c , Body body)
@@ -648,6 +829,20 @@ sealed class CSharpGenerator
     {
         if (body.Subst.Count > 0 && body.Subst.TryGetValue(e , out var sub))
             return sub;
+        // 이 식을 계산한 다음에 같은 문장에서 오류가 날수 있는지 (부분은 이 식 자신의 오류도 봐야 함)
+        bool after = body.After;
+        body.After = e switch {
+            BBinary or BConditional or BLet or BCopy or BSlice or BList => after,
+            BConvert cv => after || Effects.ConvertThrows(cv),
+            _ => true
+        };
+        string text = build(e , body , after);
+        body.After = after;
+        return text;
+    }
+
+    string build(BExpr e , Body body , bool after)
+    {
         switch (e)
         {
             case BLiteral lit:
@@ -679,18 +874,18 @@ sealed class CSharpGenerator
             case BConditional cd:
             {
                 string t = type(cd.Clr);
-                return $"({expr(cd.Condition , body)} ? ({t})({expr(cd.WhenTrue , body)}) : ({t})({expr(cd.WhenFalse , body)}))";
+                return $"({part(cd.Condition , body , Effects.Throws(cd.WhenTrue) || Effects.Throws(cd.WhenFalse))} ? ({t})({expr(cd.WhenTrue , body)}) : ({t})({expr(cd.WhenFalse , body)}))";
             }
             case BConstList cl:
                 return constantList(cl);
             case BThrowValue th:
                 return $"global::Jyuno.Execution.Values.Throw<{type(th.Clr)}>({body.Ctx}.Throw({expr(th.Value , body)}))";
             case BLet l:
-                return $"global::Jyuno.Execution.Values.Let<{type(l.Value.Clr)}, {type(l.Clr)}>({variable(l.Symbol)} = {expr(l.Value , body)}, {expr(l.Body , body)})";
+                return $"global::Jyuno.Execution.Values.Let<{type(l.Value.Clr)}, {type(l.Clr)}>({variable(l.Symbol)} = {part(l.Value , body , Effects.Throws(l.Body))}, {expr(l.Body , body)})";
             case BConvert cv:
                 return convert(cv , body);
             case BCall call:
-                return this.call(call , body);
+                return this.call(call , body , after);
             case BFuncValue fv:
                 return functionValue(fv);
             case BLambda l:
@@ -700,9 +895,9 @@ sealed class CSharpGenerator
             case BIndex ix:
                 return $"({expr(ix.Target , body)})[{expr(ix.Index , body)}]";
             case BList list:
-                return collection(list.Clr , list.Items.Select(i => expr(i , body)).ToList());
+                return collection(list.Clr , list.Items.Select((x , i) => part(x , body , list.Items.Skip(i + 1).Any(Effects.Throws))).ToList());
             case BNew n:
-                return newObject(n , body);
+                return newObject(n , body , after);
             case BField fl:
                 return $"{objectType}.{(fl.NullConditional ? "GetOrDefault" : "Get")}<{type(fl.Clr)}>({expr(fl.Target , body)}, {fl.Field.Index})";
             case BCopy cp:
@@ -758,8 +953,9 @@ sealed class CSharpGenerator
 
     string binary(BBinary b , Body body)
     {
-        string l = expr(b.Left , body);
-        string r = expr(b.Right , body);
+        bool throws = Effects.OperatorThrows(b);
+        string l = part(b.Left , body , throws || Effects.Throws(b.Right));
+        string r = part(b.Right , body , throws);
         string op;
         switch (b.Op)
         {
@@ -845,17 +1041,21 @@ sealed class CSharpGenerator
         return string.Join(", " , items);
     }
 
-    string call(BCall c , Body body)
+    string call(BCall c , Body body , bool after)
     {
         switch (c.Kind)
         {
             case CallKind.Script:
+            {
+                string list = args(c.Args , body);
                 if (c.NullCheck)
                 {
-                    string first = $"{objectType}.NotNull({expr(c.Args[0] , body)})";
-                    return c.Args.Count == 1 ? $"{functions[c.Function!]}({first})" : $"{functions[c.Function!]}({first}, {args(c.Args.Skip(1) , body)})";
+                    list = $"{objectType}.NotNull({expr(c.Args[0] , body)})";
+                    if (c.Args.Count > 1)
+                        list += ", " + args(c.Args.Skip(1) , body);
                 }
-                return $"{functions[c.Function!]}({args(c.Args , body)})";
+                return moved($"{functions[c.Function!]}({withContext(body , list)})" , c.Function! , after , body);
+            }
             case CallKind.Virtual:
             case CallKind.Interface:
                 return virtualCall(c , body);
@@ -1045,7 +1245,7 @@ sealed class CSharpGenerator
         if (fv.Function is not null)
         {
             string inner = type(fv.Function.FuncType.Clr);
-            string value = $"new {inner}({functions[fv.Function]})";
+            string value = $"new {inner}({valueMethod(fv.Function)})";
             return inner == dt ? value : $"(({dt})({value}))";
         }
         var o = fv.Overload!;
@@ -1084,7 +1284,7 @@ sealed class CSharpGenerator
         var c = new Code();
         c.Raw($"new {type(l.Clr)}(({string.Join(", " , ps)}) =>");
         c.Open();
-        function(c , l.Body , l.Block , ret , l.Params);
+        lambdaBody(c , l , ret);
         c.CloseRaw("})");
         return c.ToString().TrimEnd();
     }

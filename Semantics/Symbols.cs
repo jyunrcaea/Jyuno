@@ -264,6 +264,21 @@ public sealed class FunctionInstance
     /// <summary>본문을 검사할 때 쓰는 타입 매개변수의 값 (속한 타입의 것 포함)</summary>
     public Dictionary<string , JType>? TypeEnv;
     public FuncType FuncType => new(ParamTypes , ReturnType);
+    FunctionSummary? summary;
+    /// <summary>본문의 효과 (마무리가 끝난 뒤에 부름)</summary>
+    internal FunctionSummary Summary
+    {
+        get
+        {
+            if (summary is null)
+            {
+                // 자기를 다시 부르는 함수: 계산하는 동안은 보통 함수로 봄 (호출이 있는 함수는 어차피 그러함)
+                summary = FunctionSummary.Any;
+                summary = new FunctionSummary(Block);
+            }
+            return summary.Value;
+        }
+    }
     // 실행 엔진이 쓰는 값
     public object? InterpretCode;
     public object? JitBox;

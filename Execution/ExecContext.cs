@@ -179,6 +179,32 @@ public sealed class ExecContext
             slowTick();
     }
 
+    /// <summary>확인 지점. 실행 위치는 멈춰야 할 때만 씀</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void TickAt(int position)
+    {
+        if (Volatile.Read(ref checks) != 0)
+            slowTick(position);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    void slowTick(int position)
+    {
+        int saved = Position;
+        Position = position;
+        slowTick();
+        Position = saved;
+    }
+
+    /// <summary>값을 계산하는 동안 바뀐 실행 위치를 되돌림</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public T At<T>(T value , int position)
+    {
+        Position = position;
+        return value;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
     void slowTick()
     {
         Token.ThrowIfCancellationRequested();
@@ -325,6 +351,14 @@ public sealed class ExecContext
         depth = d;
         Tick();
         return d;
+    }
+
+    /// <summary>다른 함수를 부르지 않는 함수에 들어갈 때: 깊이를 세지 않고 한도만 확인</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void EnterLeaf()
+    {
+        if (depth >= CallDepthLimit)
+            throwDepth();
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
