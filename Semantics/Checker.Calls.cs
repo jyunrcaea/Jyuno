@@ -76,7 +76,9 @@ sealed partial class Checker
             case LibraryFunctionSymbol lf:
                 return callLibrary(lf , call.Args , c , call.Pos , expected);
             case NamespaceSymbol ns:
-                error(c , call.Pos , $"'{ns.FullName}'은(는) 네임스페이스라서 호출할수 없습니다.");
+                error(c , call.Pos , ns.Enum is not null
+                    ? $"'{ns.FullName}'은(는) enum이라서 호출할수 없습니다. 값은 '{ns.FullName}.이름'으로 쓰세요."
+                    : $"'{ns.FullName}'은(는) 네임스페이스라서 호출할수 없습니다.");
                 return bad(call);
             case VariableSymbol or PropertySymbol:
             {
@@ -232,9 +234,9 @@ sealed partial class Checker
             return new BProperty { Symbol = p , Type = p.Type , Pos = e.Pos };
         var v = (VariableSymbol)sym;
         if (c.Constexpr && v.Scope == VarScope.Global && !v.Const)
-            error(c , e.Pos , "constexpr 함수에서는 전역 변수를 쓸수 없습니다.");
+            error(c , e.Pos , $"{constantPlace(c)}에서는 전역 변수를 쓸수 없습니다.");
         checkLambdaHoist(v , c , e.Pos);
-        BExpr read = new BVar { Symbol = v , Type = v.Type , Pos = e.Pos };
+        BExpr read = v.Const ? readConst(v , c , e.Pos) : new BVar { Symbol = v , Type = v.Type , Pos = e.Pos };
         if (c.Narrowed is not null && c.Narrowed.TryGetValue(v , out var narrowed))
             read = new BConvert { Operand = read , Type = narrowed , Explicit = true , Pos = e.Pos };
         return read;
@@ -247,7 +249,7 @@ sealed partial class Checker
             return callGeneric(f , args , null , c , pos);
         ensureSignature(f);
         if (c.Constexpr && !f.Constexpr)
-            error(c , pos , $"constexpr 함수에서는 constexpr이 아닌 함수 '{f.Name}'을(를) 부를수 없습니다.");
+            error(c , pos , $"{constantPlace(c)}에서는 constexpr이 아닌 함수 '{f.Name}'을(를) 부를수 없습니다.");
         int n = f.DeclaredParams.Length;
         if (args.Count != n)
         {
@@ -270,21 +272,26 @@ sealed partial class Checker
                 bound[i] = coerce(bound[i] , declared , c , args[i].Pos , $"'{f.Name}'의 {i + 1}번째 인자");
             else if (Unifier.IsVoid(bound[i].Type))
                 error(c , args[i].Pos , "반환값이 없는 함수의 결과는 인자로 넘길수 없습니다.");
-            else
+            else if (!f.Decl.Params[i].Constexpr)
                 settle(bound[i].Type); // 타입을 적지 않은 매개변수에 넘긴 [1, 2]는 배열
         }
-        var inst = getInstance(f , bound.Select(b => b.Type).ToList() , c , pos);
+        ConstArg?[]? consts = null;
+        if (f.ConstParams && (consts = constArgs(f , bound , args , c)) is null)
+            return bad(new NameExpr { Name = f.Name , Pos = pos });
+        var inst = getInstance(f , bound.Select(b => b.Type).ToList() , c , pos , consts);
         for (int i = 0 ; i < n ; i++)
-            if (f.DeclaredParams[i] is null)
-                bound[i] = coerce(bound[i] , inst.ParamTypes[i] , c , args[i].Pos , $"'{f.Name}'의 {i + 1}번째 인자");
-        return new BCall { Kind = CallKind.Script , Function = inst , Args = bound.ToList() , Type = inst.ReturnType , Pos = pos };
+            if (f.DeclaredParams[i] is null && consts?[i] is null)
+                bound[i] = coerce(bound[i] , inst.AllParamTypes[i] , c , args[i].Pos , $"'{f.Name}'의 {i + 1}번째 인자");
+        return new BCall {
+            Kind = CallKind.Script , Function = inst , Args = (consts is null ? bound : runtimeOnly(bound , consts , 0)).ToList() , Type = inst.ReturnType , Pos = pos
+        };
     }
 
     // ---------- 델리게이트 (함수가 담긴 값) ----------
     BExpr invokeDelegate(BExpr callee , IReadOnlyList<Expr> args , Ctx c , SourcePos pos)
     {
         if (c.Constexpr)
-            error(c , pos , "constexpr 함수에서는 함수 값을 부를수 없습니다.");
+            error(c , pos , $"{constantPlace(c)}에서는 함수 값을 부를수 없습니다.");
         var t = callee.Type.Find();
         var bound = new BExpr[args.Count];
         if (t is FuncType ft)
@@ -371,7 +378,9 @@ sealed partial class Checker
             return bad(new NameExpr { Name = lf.Name , Pos = pos });
         }
         if (c.Constexpr && !best.Pure)
-            error(c , pos , $"constexpr 함수에서는 '{lf.FullName}'을(를) 부를수 없습니다. (순수 함수가 아님)");
+            error(c , pos , $"{constantPlace(c)}에서는 '{lf.FullName}'을(를) 부를수 없습니다. (순수 함수가 아님)");
+        if (changedArg(lf , best) is int changed && changed < bound.Length && bound[changed] is BExpr changedTarget && constantTarget(changedTarget) is VariableSymbol constant)
+            error(c , pos , $"constexpr 컬렉션 '{constant.Name}'은(는) 바꿀수 없습니다. ('{lf.FullName}') 변수에 넣으면 복사본이 됩니다. (xs = {constant.Name})");
         var call = new BCall { Kind = CallKind.Library , Library = lf , Overload = best , Method = best.Method , Pos = pos };
         if (best.Variadic)
         {
@@ -642,7 +651,9 @@ sealed partial class Checker
             {
                 ensureSignature(f);
                 if (c.Constexpr)
-                    error(c , fr.Pos , "constexpr 함수에서는 함수 값을 쓸수 없습니다.");
+                    error(c , fr.Pos , $"{constantPlace(c)}에서는 함수 값을 쓸수 없습니다.");
+                if (constParamValue(f , c , fr.Pos))
+                    return bad(fr);
                 int n = f.DeclaredParams.Length;
                 if (!f.Generic)
                 {
@@ -743,7 +754,9 @@ sealed partial class Checker
     BExpr methodValue(BExpr receiver , FunctionSymbol m , Ctx c , FuncType? eft , SourcePos pos , IReadOnlyList<TypeSyntax>? typeArgs = null)
     {
         if (c.Constexpr)
-            error(c , pos , "constexpr 함수에서는 함수 값을 쓸수 없습니다.");
+            error(c , pos , $"{constantPlace(c)}에서는 함수 값을 쓸수 없습니다.");
+        if (constParamValue(m , c , pos))
+            return bad(new NameExpr { Name = m.Name , Pos = pos });
         int n = m.DeclaredParams.Length - 1;
         FuncType inner;
         if (typeArgs is not null && m.TypeParams is null)
@@ -804,7 +817,7 @@ sealed partial class Checker
         // 실행 문맥을 받는 호스트 함수(델리게이트)는 함수 값으로 만들지 못함 (실행 엔진이 문맥을 묶을수 없음)
         var usable = lf.Overloads.Where(o => !o.Variadic && !o.Shape && !(o.Target is not null && o.NeedsContext)).ToList();
         if (c.Constexpr)
-            error(c , pos , "constexpr 함수에서는 함수 값을 쓸수 없습니다.");
+            error(c , pos , $"{constantPlace(c)}에서는 함수 값을 쓸수 없습니다.");
         LibraryOverload? chosen = null;
         if (eft is not null)
         {
@@ -846,7 +859,8 @@ sealed partial class Checker
     BExpr bindLambda(LambdaExpr l , Ctx c , JType? expected)
     {
         if (c.Constexpr)
-            error(c , l.Pos , "constexpr 함수에서는 람다를 쓸수 없습니다.");
+            error(c , l.Pos , $"{constantPlace(c)}에서는 람다를 쓸수 없습니다.");
+        rejectConstParams(c.Unit , l.Params , "람다");
         var eft = expected?.Find() as FuncType;
         if (eft is not null && eft.Params.Count != l.Params.Count)
             eft = null;

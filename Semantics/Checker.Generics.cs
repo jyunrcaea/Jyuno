@@ -308,6 +308,7 @@ sealed partial class Checker
     {
         sym.TypeParams = f.TypeParams;
         sym.Generic = true;
+        sym.ConstParams = f.Params.Any(p => p.Constexpr);
         sym.SignaturePending = false;
         sym.DeclaredParams = new JType?[f.Params.Count];
         foreach (var p in f.Params)
@@ -335,6 +336,8 @@ sealed partial class Checker
             return bindAll(args , c , pos , f.Name);
         FunctionInstance? inst;
         BExpr[] bound;
+        JType[]? typeArgs;
+        JType[] paramTypes;
         if (explicitArgs is not null)
         {
             if (explicitArgs.Count != tps.Count)
@@ -342,29 +345,41 @@ sealed partial class Checker
                 error(c , pos , $"'{f.Name}'에는 타입 인자 {tps.Count}개가 필요합니다.");
                 return bindAll(args , c , pos , f.Name);
             }
-            inst = genericInstance(f , explicitArgs.Select(a => resolveType(a , c.Unit , c.Namespace)).ToArray() , c , pos);
-            if (inst is null)
+            typeArgs = explicitArgs.Select(a => resolveType(a , c.Unit , c.Namespace)).ToArray();
+            // constexpr 매개변수가 있으면 상수를 정한 뒤에 인스턴스를 만듦
+            inst = f.ConstParams ? null : genericInstance(f , typeArgs , c , pos);
+            if (inst is null && !f.ConstParams)
                 return bindAll(args , c , pos , f.Name);
+            paramTypes = inst?.ParamTypes ?? genericParams(f , typeArgs);
             bound = new BExpr[ps.Count];
             for (int i = 0 ; i < ps.Count ; i++)
                 if (!deferred(args[i]))
-                    bound[i] = bindExpr(args[i] , c , expected: inst.ParamTypes[i + self]);
+                    bound[i] = bindExpr(args[i] , c , expected: paramTypes[i + self]);
             for (int i = 0 ; i < ps.Count ; i++)
                 if (deferred(args[i]))
-                    bound[i] = bindExpr(args[i] , c , expected: inst.ParamTypes[i + self]);
+                    bound[i] = bindExpr(args[i] , c , expected: paramTypes[i + self]);
         }
         else
         {
-            var typeArgs = infer(tps , ps , args , c , pos , f.Unit , f.Namespace , f.Env , $"'{f.Name}'" , out bound);
+            typeArgs = infer(tps , ps , args , c , pos , f.Unit , f.Namespace , f.Env , $"'{f.Name}'" , out bound);
             if (typeArgs is null)
                 return bad(new NameExpr { Name = f.Name , Pos = pos });
-            inst = genericInstance(f , typeArgs , c , pos);
+            inst = f.ConstParams ? null : genericInstance(f , typeArgs , c , pos);
+            if (inst is null && !f.ConstParams)
+                return bad(new NameExpr { Name = f.Name , Pos = pos });
+            paramTypes = inst?.ParamTypes ?? genericParams(f , typeArgs);
+        }
+        for (int i = 0 ; i < ps.Count ; i++)
+            bound[i] = coerce(bound[i] , paramTypes[i + self] , c , args[i].Pos , $"'{f.Name}'의 {i + 1}번째 인자");
+        ConstArg?[]? consts = null;
+        if (inst is null)
+        {
+            consts = constArgs(f , bound , args , c);
+            inst = consts is null ? null : genericInstance(f , typeArgs , c , pos , consts);
             if (inst is null)
                 return bad(new NameExpr { Name = f.Name , Pos = pos });
         }
-        for (int i = 0 ; i < ps.Count ; i++)
-            bound[i] = coerce(bound[i] , inst.ParamTypes[i + self] , c , args[i].Pos , $"'{f.Name}'의 {i + 1}번째 인자");
-        var all = bound.ToList();
+        var all = (consts is null ? bound : runtimeOnly(bound , consts , 0)).ToList();
         if (receiver is not null)
             all.Insert(0 , receiver);
         return new BCall { Kind = CallKind.Script , Function = inst , Args = all , Receiver = receiver is not null , Type = inst.ReturnType , Pos = pos };
@@ -515,37 +530,47 @@ sealed partial class Checker
     }
 
     /// <summary>타입 인자마다 하나인 제네릭 함수의 인스턴스 (없으면 만들고 검사)</summary>
-    FunctionInstance? genericInstance(FunctionSymbol f , JType[] typeArgs , Ctx caller , SourcePos pos)
+    /// <param name="consts">constexpr 매개변수에 넘긴 상수 (<see cref="getInstance"/>와 같음)</param>
+    FunctionInstance? genericInstance(FunctionSymbol f , JType[] typeArgs , Ctx caller , SourcePos pos , ConstArg?[]? consts = null)
     {
         var tps = f.TypeParams!;
         if (typeArgs.Any(hasVar))
             foreach (var a in typeArgs)
                 Unifier.Resolve(a);
         foreach (var inst in f.Instances)
-            if (inst.TypeArgs is JType[] ta && ta.Zip(typeArgs , Unifier.SameType).All(x => x))
+            if (inst.TypeArgs is JType[] ta && ta.Zip(typeArgs , Unifier.SameType).All(x => x)
+                && (consts is null || consts.Zip(inst.ConstArgs! , (a , b) => a?.Key == b?.Key).All(x => x)))
                 return inst;
         if (!satisfies(tps , typeArgs , f.Unit , f.Namespace , f.Env , $"'{f.Name}'" , caller.Unit , pos))
             return null;
         if (f.Instances.Count(i => i.Checking) >= MaxInstanceNesting)
         {
-            error(caller , pos , $"'{f.Name}'의 타입 인자가 재귀 호출마다 바뀌어서 끝나지 않습니다.");
+            error(caller , pos , consts is not null ? endlessConstants(f) : $"'{f.Name}'의 타입 인자가 재귀 호출마다 바뀌어서 끝나지 않습니다.");
             return null;
         }
         var env = makeEnv(f.Env , tps , typeArgs.Select(a => a.Find()).ToArray());
         var created = new FunctionInstance {
             Symbol = f , TypeArgs = typeArgs.Select(a => a.Find()).ToArray() , TypeEnv = env , Index = program.Instances.Count
         };
-        withEnv(env , () => {
-            var ps = f.Decl.Params.Select(p => resolveType(p.Type! , f.Unit , f.Namespace));
-            // 제네릭 메서드: 첫 매개변수는 this
-            created.ParamTypes = (f.Owner is TypeSymbol owner ? ps.Prepend(owner.Type) : ps).ToArray();
-            created.ReturnType = f.Decl.ReturnType is null ? new TypeVar() : resolveType(f.Decl.ReturnType , f.Unit , f.Namespace);
-            return 0;
-        });
+        created.ParamTypes = genericParams(f , typeArgs);
+        if (f.ConstParams)
+            checkConstParams(f , created.ParamTypes , f.Owner is null ? 0 : 1);
+        setConstArgs(created , consts);
+        created.ReturnType = f.Decl.ReturnType is null ? new TypeVar() : withEnv(env , () => resolveType(f.Decl.ReturnType , f.Unit , f.Namespace));
         f.Instances.Add(created);
         program.Instances.Add(created);
         checkInstance(created);
         return created;
+    }
+
+    /// <summary>타입 인자를 넣은 제네릭 함수의 매개변수 타입 (제네릭 메서드의 첫 매개변수는 this)</summary>
+    JType[] genericParams(FunctionSymbol f , JType[] typeArgs)
+    {
+        var env = makeEnv(f.Env , f.TypeParams! , typeArgs.Select(a => a.Find()).ToArray());
+        return withEnv(env , () => {
+            var ps = f.Decl.Params.Select(p => resolveType(p.Type! , f.Unit , f.Namespace));
+            return (f.Owner is TypeSymbol owner ? ps.Prepend(owner.Type) : ps).ToArray();
+        });
     }
 
     /// <summary>인자 타입만 아는 곳 (함수 값 <c>:Max</c>, 호스트)에서 제네릭 함수의 인스턴스</summary>
@@ -582,6 +607,8 @@ sealed partial class Checker
     /// <summary>제네릭 함수의 함수 값 <c>:Max</c>, <c>:Max&lt;int&gt;</c>: 타입 인자는 적은 것이나 받는 자리의 함수 타입으로 정함</summary>
     BExpr genericFuncValue(FunctionSymbol f , IReadOnlyList<TypeSyntax>? explicitArgs , FuncType? eft , Ctx c , SourcePos pos)
     {
+        if (constParamValue(f , c , pos))
+            return bad(new NameExpr { Name = f.Name , Pos = pos });
         int n = f.Decl.Params.Count;
         FunctionInstance? inst = null;
         if (explicitArgs is not null)

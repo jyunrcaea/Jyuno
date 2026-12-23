@@ -279,7 +279,7 @@ sealed class JavaScriptGenerator
         var order = new Dictionary<string , int>();
         return freshName.Replace(joined , m => {
             string prefix = m.Groups[1].Value;
-            if (prefix is "$C" or "$T" or "$S" or "$h" or "f" or "g" || !int.TryParse(m.Groups[2].Value , NumberStyles.None , CultureInfo.InvariantCulture , out int n) || n < start || n >= end)
+            if (prefix is "$C" or "$T" or "$S" or "$K" or "$h" or "f" or "g" || !int.TryParse(m.Groups[2].Value , NumberStyles.None , CultureInfo.InvariantCulture , out int n) || n < start || n >= end)
                 return m.Value;
             if (!order.TryGetValue(m.Value , out int k))
                 order[m.Value] = k = order.Count;
@@ -780,6 +780,12 @@ sealed class JavaScriptGenerator
                 return binary(b , body);
             case BConditional cd:
                 return $"({expr(cd.Condition , body)} ? {expr(cd.WhenTrue , body)} : {expr(cd.WhenFalse , body)})";
+            case BConstList cl:
+                return constantList(cl);
+            case BThrowValue th:
+                return $"(() => {{ throw $.thrown({expr(th.Value , body)}); }})()";
+            case BLet l:
+                return $"({variable(l.Symbol)} = {expr(l.Value , body)}, {expr(l.Body , body)})";
             case BConvert cv:
                 return convert(cv , body);
             case BCall call:
@@ -826,6 +832,25 @@ sealed class JavaScriptGenerator
             default:
                 throw new InvalidOperationException("알수 없는 식: " + e.GetType().Name);
         }
+    }
+
+    readonly Dictionary<(ConstantList, Type) , string> constantLists = new();
+
+    /// <summary>constexpr 컬렉션을 복사하지 않고 읽는 곳에서 같이 쓰는 배열</summary>
+    string constantList(BConstList cl)
+    {
+        string build(ConstantList list , Type clr)
+        {
+            check(clr);
+            var element = clr.IsArray ? clr.GetElementType()! : clr.GetGenericArguments()[0];
+            string items = "[" + string.Join(", " , list.Items.Select(i => i is BConstList inner ? build(inner.Value , element) : literal(((BLiteral)i).Value , element))) + "]";
+            return elementIsFloat(clr) ? $"$.floats({items})" : items;
+        }
+        if (constantLists.TryGetValue((cl.Value, cl.Clr) , out var name))
+            return name;
+        constantLists[(cl.Value, cl.Clr)] = name = fresh("$K");
+        prelude.Add($"const {name} = {build(cl.Value , cl.Clr)};");
+        return name;
     }
 
     // null 가능 값의 연산: 하나라도 null이면 null

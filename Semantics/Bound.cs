@@ -199,6 +199,67 @@ public sealed class BList : BExpr
     public bool IsArray => Clr.IsArray;
 }
 
+/// <summary>
+/// constexpr 컬렉션의 값. 원소는 <see cref="BLiteral"/>이거나 (컬렉션의 컬렉션이면) <see cref="BConstList"/>.
+/// 실행할 때 원소를 꺼내거나 for로 돌 때는 하나를 같이 쓰고, 값으로 읽으면 복사본을 만듦
+/// </summary>
+public sealed class ConstantList
+{
+    /// <summary>처음 담은 상수의 이름 (오류 메시지)</summary>
+    public string? Name;
+    public JType Element = null!;
+    public BExpr[] Items = Array.Empty<BExpr>();
+    /// <summary>같이 쓰는 값 (Interpret, JIT). .NET 타입(리스트나 배열)마다 하나</summary>
+    readonly Dictionary<Type , object> shared = new();
+
+    public object Shared(Type type)
+    {
+        lock (shared)
+        {
+            if (!shared.TryGetValue(type , out var value))
+                shared[type] = value = Copy(type);
+            return value;
+        }
+    }
+
+    /// <summary>새로 만든 값</summary>
+    public object Copy(Type type)
+    {
+        var element = type.IsArray ? type.GetElementType()! : type.GetGenericArguments()[0];
+        var array = Array.CreateInstance(element , Items.Length);
+        for (int i = 0 ; i < Items.Length ; i++)
+            array.SetValue(Items[i] is BConstList inner ? inner.Value.Copy(element) : ((BLiteral)Items[i]).Value , i);
+        return type.IsArray ? array : Activator.CreateInstance(type , new object[] { array })!;
+    }
+}
+
+/// <summary>constexpr 컬렉션을 복사하지 않고 읽음 (마무리 단계가 인덱스, for, 순수 함수의 인자에만 둠)</summary>
+public sealed class BConstList : BExpr
+{
+    public ConstantList Value = null!;
+}
+
+/// <summary>값을 임시 변수에 한번만 계산해 두고 <see cref="Body"/>를 계산 (값으로 쓰는 switch)</summary>
+public sealed class BLet : BExpr
+{
+    public VariableSymbol Symbol = null!;
+    public BExpr Value = null!;
+    public BExpr Body = null!;
+}
+
+/// <summary>값 자리의 throw (값으로 쓰는 switch의 케이스)</summary>
+public sealed class BThrowValue : BExpr
+{
+    public BExpr Value = null!;
+}
+
+/// <summary>switch의 값: 마무리 단계가 케이스의 상수를 확인한 뒤 값만 남김</summary>
+public sealed class BSwitchValue : BExpr
+{
+    public BExpr Operand = null!;
+    public List<BExpr> Cases = new();
+}
+
 /// <summary>오류 처리 중 다시 계산하지 않도록 둔 자리 (오류가 난 식)</summary>
 public sealed class BError : BExpr { }
 

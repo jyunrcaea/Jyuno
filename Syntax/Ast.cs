@@ -40,6 +40,8 @@ public sealed class Param : Node
 {
     public TypeSyntax? Type { get; init; }
     public required string Name { get; init; }
+    /// <summary><c>constexpr int x</c>: 인자가 컴파일할 때 정해지는 값이어야 하고, 본문 안에서는 상수</summary>
+    public bool Constexpr { get; init; }
 }
 
 // ---------- 식 ----------
@@ -182,6 +184,24 @@ public sealed class DictExpr : Expr
     public required IReadOnlyList<Expr> Values { get; init; }
 }
 
+/// <summary>
+/// <c>switch 값 [ 상수 => 식, 상수 { 본문 }, 기본값 ]</c>. 값 자리에서는 고른 케이스의 식이 값이고, 문장이면 고른 케이스를 실행
+/// </summary>
+public sealed class SwitchExpr : Expr
+{
+    public required Expr Value { get; init; }
+    public required IReadOnlyList<SwitchCase> Cases { get; init; }
+}
+
+/// <summary>switch의 케이스 하나</summary>
+public sealed class SwitchCase : Node
+{
+    /// <summary>비교할 상수. null이면 어느 케이스에도 맞지 않을 때의 기본 케이스 (항상 마지막)</summary>
+    public Expr? Constant { get; init; }
+    /// <summary><c>상수 => 식</c>의 식 (문장 하나), <c>상수 { 본문 }</c>의 본문. null이면 <c>상수 => continue</c> (다음 케이스로 이어짐)</summary>
+    public Stmt? Body { get; init; }
+}
+
 /// <summary>람다 <c>{ a, b => 본문 }</c></summary>
 public sealed class LambdaExpr : Expr
 {
@@ -219,6 +239,8 @@ public sealed class VarDeclStmt : Stmt
     public TypeSyntax? Type { get; init; }
     public bool Auto { get; init; }
     public bool Const { get; init; }
+    /// <summary><c>constexpr xs = [1, 2]</c>: 컬렉션도 될수 있는 상수 (<see cref="Const"/>도 참)</summary>
+    public bool Constexpr { get; init; }
     public required string Name { get; init; }
     public Expr? Init { get; init; }
     /// <summary><c>private int x = 1</c> (클래스와 구조체 본문의 필드)</summary>
@@ -284,6 +306,28 @@ public sealed class TypeDecl : Stmt
     public IReadOnlyList<MethodSig> Signatures { get; init; } = Array.Empty<MethodSig>();
     /// <summary>인터페이스의 <c>this IA IB</c> (부모 인터페이스)</summary>
     public IReadOnlyList<ImplementsStmt> Bases { get; init; } = Array.Empty<ImplementsStmt>();
+}
+
+/// <summary>
+/// <c>enum Num { One = 1, 4 = Four, const Two = 2, Three }</c>: 이름을 붙인 상수의 모음 (<c>Num.One</c>).
+/// <c>base = int</c>가 있으면 모든 값이 그 타입
+/// </summary>
+public sealed class EnumDecl : Stmt
+{
+    public required string Name { get; init; }
+    /// <summary><c>base = 타입</c> (없으면 null)</summary>
+    public TypeSyntax? Base { get; init; }
+    public required IReadOnlyList<EnumMember> Members { get; init; }
+}
+
+/// <summary>enum의 멤버 하나</summary>
+public sealed class EnumMember : Node
+{
+    public required string Name { get; init; }
+    /// <summary>타입을 적은 선언 <c>int One = 1</c>의 타입 (없으면 null)</summary>
+    public TypeSyntax? Type { get; init; }
+    /// <summary>null이면 앞의 멤버에 1을 더한 값 (첫 멤버는 0)</summary>
+    public Expr? Value { get; init; }
 }
 
 /// <summary>인터페이스의 메서드 선언 (본문 없음)</summary>

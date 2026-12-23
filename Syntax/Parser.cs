@@ -133,7 +133,7 @@ public sealed class Parser
                 if (parts.Count > 0)
                     usings.Add(string.Join("." , parts));
             }
-            else if (t.Kind == TokenKind.Keyword && t.Text is "class" or "struct" or "interface"
+            else if (t.Kind == TokenKind.Keyword && t.Text is "class" or "struct" or "interface" or "enum"
                 && i + 1 < tokens.Count && tokens[i + 1].Kind == TokenKind.Identifier)
             {
                 string name = tokens[i + 1].Text;
@@ -205,24 +205,36 @@ public sealed class Parser
         while (at(TokenKind.NewLine))
             next();
     }
-    bool atTerminator() => at(TokenKind.NewLine) || at(TokenKind.RBrace) || at(TokenKind.End);
+    /// <summary>지금 읽는 문장이 switch의 <c>상수 => 문장</c> (쉼표와 닫는 대괄호에서도 끝남)</summary>
+    bool inSwitchArm;
+    bool atTerminator() => at(TokenKind.NewLine) || at(TokenKind.RBrace) || at(TokenKind.End) || inSwitchArm && (at(TokenKind.Comma) || at(TokenKind.RBracket));
 
     // 오류가 난 문장을 건너뜀 (같은 깊이의 줄 끝이나 닫는 중괄호까지)
     void synchronize()
     {
-        int depth = 0;
+        // 줄바꿈이 토큰이 되는 괄호: '{'와 switch의 '[' (다른 대괄호는 짝을 맞추려고 넣음)
+        var open = new Stack<char>();
         while (!at(TokenKind.End))
         {
             var t = peek();
             if (t.Kind == TokenKind.LBrace)
-                depth++;
+                open.Push('{');
+            else if (t.Kind == TokenKind.LBracket)
+                open.Push(t.SwitchCases ? 's' : '[');
+            else if (t.Kind == TokenKind.RBracket)
+            {
+                if (open.Count > 0 && open.Peek() != '{')
+                    open.Pop();
+            }
             else if (t.Kind == TokenKind.RBrace)
             {
-                if (depth == 0)
+                while (open.Count > 0 && open.Peek() != '{')
+                    open.Pop();
+                if (open.Count == 0)
                     return;
-                depth--;
+                open.Pop();
             }
-            else if (t.Kind == TokenKind.NewLine && depth == 0)
+            else if (t.Kind == TokenKind.NewLine && !open.Any(c => c is '{' or 's'))
                 return;
             next();
         }
@@ -234,7 +246,8 @@ public sealed class Parser
         var list = new List<Stmt>();
         bool typeBody = enterTypeBody;
         enterTypeBody = false;
-        bool saved = typeBodyTop;
+        bool saved = typeBodyTop, savedArm = inSwitchArm;
+        inSwitchArm = false;
         try
         {
             statementsCore(list , top , typeBody);
@@ -242,6 +255,7 @@ public sealed class Parser
         finally
         {
             typeBodyTop = saved;
+            inSwitchArm = savedArm;
         }
         return list;
     }
@@ -265,6 +279,8 @@ public sealed class Parser
             try
             {
                 list.Add(statement());
+                if (atKeyword("switch"))
+                    throw error(peek().Pos , "switch를 인자로 넘기려면 괄호로 감싸세요. (Console.WriteLine (switch x [ ... ]))");
                 if (!atTerminator())
                     throw error(peek().Pos , $"문장이 끝난 뒤에 {peek()}이(가) 남아 있습니다.");
             }
@@ -368,8 +384,7 @@ public sealed class Parser
                 case "const":
                     return constDeclaration();
                 case "constexpr":
-                    next();
-                    return declaration(constexpr: true);
+                    return constexprDeclaration();
                 case "else":
                     throw error(pos , "else 앞에 if 블록이 없습니다.");
                 case "catch":
@@ -383,6 +398,8 @@ public sealed class Parser
                     return typeDeclaration(TypeDeclKind.Struct);
                 case "interface":
                     return typeDeclaration(TypeDeclKind.Interface);
+                case "enum":
+                    return enumDeclaration();
                 case "base" when peek(1).Kind == TokenKind.Assign:
                 {
                     next();
@@ -410,8 +427,11 @@ public sealed class Parser
         }
         if (t.Kind == TokenKind.LBrace)
             return block();
-        if (t.Kind == TokenKind.Identifier && looksLikeTypedDeclaration())
+        if (t.Kind == TokenKind.Identifier && !inSwitchArm && looksLikeTypedDeclaration())
             return declaration(constexpr: false);
+        // 'addconst { constexpr int x => ... }': 람다의 매개변수는 constexpr일수 없으니 반환 타입을 빼먹은 함수 선언
+        if (t.Kind == TokenKind.Identifier && peek(1).Kind == TokenKind.LBrace && peek(2).IsKeyword("constexpr") && arrowAhead(2))
+            throw error(pos , $"함수 선언에는 반환 타입이 필요합니다. ('auto {t.Text} {{ constexpr ... => ... }}')");
         // 식 문장 또는 대입
         var target = fullExpr(noLambda: false);
         var op = peek().Kind switch {
@@ -568,17 +588,268 @@ public sealed class Parser
 
     Stmt constDeclaration()
     {
+        bool constexpr = atKeyword("constexpr");
         var pos = next().Pos;
         TypeSyntax? type = null;
         var save = mark();
-        if (tryType(out var t) && at(TokenKind.Identifier))
+        if (atKeyword("auto"))
+            next();
+        else if (tryType(out var t) && at(TokenKind.Identifier))
             type = t;
         else
             reset(save);
         string name = declaredName("상수 이름");
         expect(TokenKind.Assign , "'='");
+        if (atTerminator())
+            throw error(peek().Pos , "상수에는 값이 필요합니다.");
         var value = fullExpr(noLambda: false);
-        return new VarDeclStmt { Type = type , Auto = type is null , Const = true , Name = name , Init = value , Pos = pos };
+        return new VarDeclStmt { Type = type , Auto = type is null , Const = true , Constexpr = constexpr , Name = name , Init = value , Pos = pos };
+    }
+
+    // 'constexpr fibo = [0, 1, 1]', 'constexpr int x = 5'는 상수, 'constexpr int Sq { int x => ... }'는 함수
+    Stmt constexprDeclaration()
+    {
+        var save = mark();
+        next();
+        bool variable = at(TokenKind.Identifier) && peek(1).Kind == TokenKind.Assign;
+        if (!variable)
+        {
+            if (atKeyword("auto"))
+                next();
+            else if (!tryType(out _))
+                throw error(peek().Pos , "constexpr 뒤에는 상수나 함수의 선언이 필요합니다. (constexpr xs = [1, 2], constexpr int F { int x => ... })");
+            variable = at(TokenKind.Identifier) && peek(1).Kind is TokenKind.Assign or TokenKind.NewLine or TokenKind.End or TokenKind.RBrace;
+        }
+        reset(save);
+        if (variable)
+            return constDeclaration();
+        next();
+        return declaration(constexpr: true);
+    }
+
+    /// <summary>
+    /// <c>enum Num { One = 1, 2 = Two, const int Three = 3, Four }</c>.
+    /// 상수 선언(<c>값 = 이름</c>, <c>const 이름 = 값</c>)이든 변수 선언(<c>이름 = 값</c>, <c>int 이름 = 값</c>)이든 모두 멤버
+    /// </summary>
+    Stmt enumDeclaration()
+    {
+        var pos = next().Pos;
+        string name = identifier("enum 이름");
+        if (at(TokenKind.Less))
+            throw error(peek().Pos , "enum은 제네릭일수 없습니다.");
+        if (!at(TokenKind.LBrace))
+            throw error(peek().Pos , "enum 본문의 여는 중괄호({)가 필요합니다. (enum Num { One = 1 })");
+        var open = next();
+        TypeSyntax? underlying = null;
+        var members = new List<EnumMember>();
+        while (true)
+        {
+            while (at(TokenKind.NewLine) || at(TokenKind.Comma) && members.Count > 0)
+                next();
+            if (at(TokenKind.RBrace) || at(TokenKind.End))
+                break;
+            try
+            {
+                if (atKeyword("base"))
+                {
+                    var bpos = next().Pos;
+                    expect(TokenKind.Assign , "'='");
+                    if (!tryType(out var bt))
+                        throw error(peek().Pos , "base = 뒤에는 값의 타입이 필요합니다. (base = int)");
+                    if (underlying is not null)
+                        throw error(bpos , "base가 두번 있습니다.");
+                    if (members.Count > 0)
+                        throw error(bpos , "base는 멤버보다 먼저 적어야 합니다.");
+                    underlying = bt;
+                }
+                else
+                    members.Add(enumMember());
+                if (!atTerminator() && !at(TokenKind.Comma))
+                    throw error(peek().Pos , $"enum의 멤버 뒤에 {peek()}이(가) 남아 있습니다. 멤버는 줄바꿈이나 쉼표로 나눕니다.");
+                if (at(TokenKind.Comma))
+                    next();
+            }
+            catch (ParseError)
+            {
+                synchronize();
+            }
+        }
+        if (!accept(TokenKind.RBrace))
+            throw error(open.Pos , "enum의 닫는 중괄호(})가 없습니다.");
+        return new EnumDecl { Name = name , Base = underlying , Members = members , Pos = pos };
+    }
+
+    EnumMember enumMember()
+    {
+        var pos = peek().Pos;
+        if (at(TokenKind.Identifier))
+        {
+            var after = peek(1).Kind;
+            // 'Four': 앞의 값에 1을 더함
+            if (after is TokenKind.NewLine or TokenKind.Comma or TokenKind.RBrace or TokenKind.End)
+                return new EnumMember { Name = next().Text , Pos = pos };
+            // 'One = 1'
+            if (after == TokenKind.Assign)
+                return new EnumMember { Name = next().Text , Value = enumValue() , Pos = pos };
+        }
+        bool constant = atKeyword("const") || atKeyword("constexpr");
+        if (constant)
+            next();
+        // 'const One = 1', 'int One = 1', 'auto One = 1'
+        TypeSyntax? type = null;
+        var save = mark();
+        if (atKeyword("auto"))
+            next();
+        else if (tryType(out var t) && at(TokenKind.Identifier))
+            type = t;
+        else
+            reset(save);
+        if (at(TokenKind.Identifier) && peek(1).Kind == TokenKind.Assign)
+            return new EnumMember { Name = next().Text , Type = type , Value = enumValue() , Pos = pos };
+        if (constant || type is not null)
+        {
+            if (at(TokenKind.Identifier) && peek(1).Kind == TokenKind.LBrace)
+                throw error(pos , "enum 안에는 값만 쓸수 있습니다. 함수는 밖에 선언하세요.");
+            string missing = identifier("enum의 멤버 이름");
+            throw error(peek().Pos , $"enum의 멤버 '{missing}'에 값이 필요합니다. ({missing} = 값)");
+        }
+        // '4 = Four': 값이 먼저인 상수 선언
+        var value = fullExpr(noLambda: true);
+        if (!accept(TokenKind.Assign))
+            throw error(pos , "enum 안에는 '이름 = 값', '값 = 이름', '이름'만 쓸수 있습니다.");
+        return new EnumMember { Name = identifier("enum의 멤버 이름") , Value = value , Pos = pos };
+    }
+
+    Expr enumValue()
+    {
+        var assign = next();
+        if (atTerminator() || at(TokenKind.Comma))
+            throw error(assign.Pos , "'=' 뒤에 값이 필요합니다.");
+        return fullExpr(noLambda: false);
+    }
+
+    // switch 값 [ 상수 => 식, 상수 { 본문 }, 기본값 ]
+    Expr switchExpr()
+    {
+        var pos = next().Pos;
+        if (atTerminator() || peek().SwitchCases)
+            throw error(pos , "switch 뒤에 값이 필요합니다. (switch x [ 1 => \"one\" ])");
+        var value = fullExpr(noLambda: true);
+        if (!peek().SwitchCases)
+            throw error(peek().Pos , at(TokenKind.LBrace)
+                ? "switch의 케이스는 대괄호 안에 씁니다. (switch x [ 1 => \"one\" ])"
+                : $"switch의 값 뒤에는 케이스 목록이 필요한데 {peek()}이(가) 있습니다. (switch x [ 1 => \"one\" ])");
+        int start = index;
+        next();
+        var cases = new List<SwitchCase>();
+        bool savedColon = keyColon, savedArm = inSwitchArm, savedTop = typeBodyTop;
+        keyColon = false;
+        inSwitchArm = false;
+        typeBodyTop = false;
+        try
+        {
+            while (true)
+            {
+                skipNewLines();
+                if (at(TokenKind.RBracket))
+                    break;
+                if (at(TokenKind.End) || at(TokenKind.RBrace))
+                    throw error(tokens[start].Pos , "switch의 닫는 대괄호(])가 없습니다.");
+                if (cases.Count > 0 && cases[^1].Constant is null)
+                    throw error(cases[^1].Pos , "상수가 없는 기본 케이스는 마지막에 하나만 쓸수 있습니다. (케이스는 '상수 => 식'이나 '상수 { 본문 }'이고, 여러 상수를 묶으려면 '1 => continue'로 다음 케이스에 잇습니다)");
+                cases.Add(switchCase());
+                if (!at(TokenKind.NewLine) && !at(TokenKind.RBracket) && !accept(TokenKind.Comma))
+                    throw error(peek().Pos , $"케이스 뒤에 {peek()}이(가) 남아 있습니다. 케이스는 줄바꿈이나 쉼표로 나눕니다.");
+            }
+            next();
+        }
+        catch (ParseError)
+        {
+            skipBrackets(start);
+            throw;
+        }
+        finally
+        {
+            keyColon = savedColon;
+            inSwitchArm = savedArm;
+            typeBodyTop = savedTop;
+        }
+        if (cases.Count == 0)
+            throw error(pos , "switch에 케이스가 없습니다.");
+        if (cases[^1] is { Constant: not null , Body: null } last)
+            throw error(last.Pos , "마지막 케이스의 '=> continue'는 이어질 다음 케이스가 없습니다. (아무것도 하지 않으려면 '상수 { }')");
+        return new SwitchExpr { Value = value , Cases = cases , Pos = pos };
+    }
+
+    SwitchCase switchCase()
+    {
+        var pos = peek().Pos;
+        // '{ 본문 }': 기본 케이스 ('{ x => ... }'는 값이 람다인 기본 케이스)
+        if (at(TokenKind.LBrace) && arrowAhead(1))
+            return new SwitchCase { Body = switchArm(isDefault: true) , Pos = pos };
+        if (at(TokenKind.LBrace))
+            return new SwitchCase { Body = block() , Pos = pos };
+        // 'return 0', 'throw "?"'도 기본 케이스가 될수 있음
+        if (peek().Kind == TokenKind.Keyword && peek().Text is "return" or "throw" or "break" or "continue")
+            return new SwitchCase { Body = switchArm(isDefault: true) , Pos = pos };
+        var save = mark();
+        var constant = fullExpr(noLambda: true);
+        if (accept(TokenKind.Arrow))
+            return new SwitchCase { Constant = constant , Body = switchArm(isDefault: false) , Pos = pos };
+        if (at(TokenKind.LBrace))
+            return new SwitchCase { Constant = constant , Body = block() , Pos = pos };
+        // 상수가 없으면 기본 케이스 ('"more"', 'x = 1'): 문장으로 다시 읽음
+        reset(save);
+        return new SwitchCase { Body = switchArm(isDefault: true) , Pos = pos };
+    }
+
+    /// <summary><c>=></c> 뒤의 문장 하나. <c>상수 => continue</c>면 null (다음 케이스로 이어짐)</summary>
+    Stmt? switchArm(bool isDefault)
+    {
+        var t = peek();
+        if (at(TokenKind.NewLine) || at(TokenKind.Comma) || at(TokenKind.RBracket))
+            throw error(t.Pos , "'=>' 뒤에 식이 필요합니다.");
+        inSwitchArm = true;
+        try
+        {
+            if (t.IsKeyword("break"))
+                throw error(t.Pos , "switch의 케이스는 저절로 끝나서 break가 필요없습니다. 아무것도 하지 않으려면 '상수 { }', 반복문을 끝내려면 '상수 { break }'로 쓰세요.");
+            if (t.IsKeyword("continue"))
+            {
+                next();
+                if (isDefault)
+                    throw error(t.Pos , "기본 케이스 뒤에는 이어질 케이스가 없습니다. 반복문의 다음 차례로 가려면 '{ continue }'로 쓰세요.");
+                return null;
+            }
+            if (at(TokenKind.LBrace))
+                return new ExprStmt { Expr = fullExpr(noLambda: false) , Pos = t.Pos };
+            var body = statement();
+            if (body is not (ExprStmt or AssignStmt or ReturnStmt or ThrowStmt))
+                throw error(t.Pos , "'=>' 뒤에는 식이나 문장 하나만 쓸수 있습니다. 여러 문장은 '상수 { 본문 }'으로 쓰세요.");
+            return body;
+        }
+        finally
+        {
+            inSwitchArm = false;
+        }
+    }
+
+    /// <summary>구문 오류가 난 대괄호를 닫는 곳까지 건너뜀 (짝이 없으면 그대로)</summary>
+    void skipBrackets(int start)
+    {
+        int depth = 0;
+        for (int i = start ; i < tokens.Count ; i++)
+        {
+            var k = tokens[i].Kind;
+            if (k is TokenKind.LBracket or TokenKind.LParen or TokenKind.LBrace)
+                depth++;
+            else if (k is TokenKind.RBracket or TokenKind.RParen or TokenKind.RBrace && --depth == 0)
+            {
+                if (k == TokenKind.RBracket)
+                    index = Math.Max(index , i + 1);
+                return;
+            }
+        }
     }
 
     Stmt declaration(bool constexpr)
@@ -627,7 +898,7 @@ public sealed class Parser
             return new FuncDecl { ReturnType = type , Constexpr = constexpr , Name = name , Params = fn.Params , Body = fn.Body , Pos = pos };
         }
         if (constexpr)
-            throw error(nameTok.Pos , "constexpr은 함수에만 쓸수 있습니다. 상수는 const로 선언하세요.");
+            throw error(peek().Pos , $"'{name}' 뒤에 {peek()}이(가) 있습니다. 상수는 'constexpr {name} = 값', 함수는 'constexpr int {name} {{ int x => ... }}'으로 선언합니다.");
         if (type is { Name: "void" })
             throw error(pos , "void는 함수의 반환 타입에만 쓸수 있습니다.");
         if (accept(TokenKind.Assign))
@@ -870,6 +1141,8 @@ public sealed class Parser
                 do
                 {
                     var ppos = peek().Pos;
+                    if (atKeyword("constexpr"))
+                        throw error(ppos , "인터페이스의 메서드에는 constexpr 매개변수를 쓸수 없습니다. (어느 메서드가 불릴지 실행할 때 정해집니다)");
                     var save = mark();
                     if (tryType(out var ptype) && at(TokenKind.Identifier))
                         ps.Add(new Param { Type = ptype , Name = next().Text , Pos = ppos });
@@ -1177,7 +1450,7 @@ public sealed class Parser
         return t.Kind switch {
             TokenKind.Identifier or TokenKind.Integer or TokenKind.Real or TokenKind.String or TokenKind.Char
                 or TokenKind.LParen or TokenKind.Colon or TokenKind.ColonColon or TokenKind.Bang or TokenKind.Tilde => true,
-            TokenKind.LBracket => t.SpaceBefore,
+            TokenKind.LBracket => t.SpaceBefore && !t.SwitchCases,
             TokenKind.LBrace => !noLambda,
             TokenKind.Keyword => t.Text is "true" or "false" or "null" or "this" or "base",
             _ => false
@@ -1388,6 +1661,8 @@ public sealed class Parser
                 if (!at(TokenKind.Dot))
                     throw error(t.Pos , "base는 'base.Sound'처럼 부모의 멤버를 쓸 때나 'base = Animal ...'로 부모를 정할 때만 씁니다.");
                 return new BaseExpr { Pos = t.Pos };
+            case TokenKind.Keyword when t.Text == "switch":
+                return switchExpr();
             case TokenKind.Keyword when t.Text == "null":
                 next();
                 return new LiteralExpr { Kind = LiteralKind.Null , Text = "null" , Pos = t.Pos };
@@ -1571,46 +1846,51 @@ public sealed class Parser
         return e;
     }
 
-    Expr lambda()
+    /// <summary>같은 줄, 같은 깊이에 <c>=></c>가 있는지 (중괄호 안의 매개변수)</summary>
+    bool arrowAhead(int offset)
     {
-        var open = next();
-        var ps = new List<Param>();
-        // 같은 줄에서 => 를 찾으면 매개변수가 있는 람다
         int depth = 0;
-        bool hasArrow = false;
-        for (int i = 0 ; ; i++)
+        for (int i = offset ; ; i++)
         {
             var k = peek(i).Kind;
             if (k is TokenKind.End or TokenKind.NewLine)
-                break;
+                return false;
             if (k is TokenKind.LBrace or TokenKind.LParen or TokenKind.LBracket)
                 depth++;
             else if (k is TokenKind.RBrace or TokenKind.RParen or TokenKind.RBracket)
             {
                 if (depth == 0)
-                    break;
+                    return false;
                 depth--;
             }
             else if (k == TokenKind.Arrow && depth == 0)
-            {
-                hasArrow = true;
-                break;
-            }
+                return true;
         }
-        if (hasArrow)
+    }
+
+    Expr lambda()
+    {
+        var open = next();
+        var ps = new List<Param>();
+        // 같은 줄에서 => 를 찾으면 매개변수가 있는 람다
+        if (arrowAhead(0))
         {
             if (!at(TokenKind.Arrow))
             {
                 do
                 {
                     var ppos = peek().Pos;
+                    // 'constexpr int x', 'constexpr y': 인자가 상수여야 하는 매개변수
+                    bool constant = atKeyword("constexpr");
+                    if (constant)
+                        next();
                     var save = mark();
                     if (tryType(out var ptype) && at(TokenKind.Identifier))
-                        ps.Add(new Param { Type = ptype , Name = next().Text , Pos = ppos });
+                        ps.Add(new Param { Type = ptype , Name = next().Text , Constexpr = constant , Pos = ppos });
                     else
                     {
                         reset(save);
-                        ps.Add(new Param { Name = identifier("람다의 매개변수 이름") , Pos = ppos });
+                        ps.Add(new Param { Name = identifier("람다의 매개변수 이름") , Constexpr = constant , Pos = ppos });
                     }
                 }
                 while (accept(TokenKind.Comma));

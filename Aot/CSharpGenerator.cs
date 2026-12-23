@@ -686,6 +686,12 @@ sealed class CSharpGenerator
                 string t = type(cd.Clr);
                 return $"({expr(cd.Condition , body)} ? ({t})({expr(cd.WhenTrue , body)}) : ({t})({expr(cd.WhenFalse , body)}))";
             }
+            case BConstList cl:
+                return constantList(cl);
+            case BThrowValue th:
+                return $"global::Jyuno.Execution.Values.Throw<{type(th.Clr)}>({body.Ctx}.Throw({expr(th.Value , body)}))";
+            case BLet l:
+                return $"global::Jyuno.Execution.Values.Let<{type(l.Value.Clr)}, {type(l.Clr)}>({variable(l.Symbol)} = {expr(l.Value , body)}, {expr(l.Body , body)})";
             case BConvert cv:
                 return convert(cv , body);
             case BCall call:
@@ -699,25 +705,7 @@ sealed class CSharpGenerator
             case BIndex ix:
                 return $"({expr(ix.Target , body)})[{expr(ix.Index , body)}]";
             case BList list:
-            {
-                var items = list.Items.Select(i => expr(i , body)).ToList();
-                if (list.Clr.IsArray)
-                {
-                    string et = type(list.Clr.GetElementType()!);
-                    if (items.Count > 0)
-                        return $"new {et}[] {{ {string.Join(", " , items)} }}";
-                    // 배열의 배열: new int[0][]
-                    string suffix = "";
-                    while (et.EndsWith("[]" , StringComparison.Ordinal))
-                    {
-                        et = et.Substring(0 , et.Length - 2);
-                        suffix += "[]";
-                    }
-                    return $"new {et}[0]{suffix}";
-                }
-                string t = type(list.Clr);
-                return items.Count == 0 ? $"new {t}(0)" : $"new {t}({items.Count}) {{ {string.Join(", " , items)} }}";
-            }
+                return collection(list.Clr , list.Items.Select(i => expr(i , body)).ToList());
             case BNew n:
                 return newObject(n , body);
             case BField fl:
@@ -733,6 +721,44 @@ sealed class CSharpGenerator
             default:
                 throw new InvalidOperationException("알수 없는 식: " + e.GetType().Name);
         }
+    }
+
+    // 새 리스트나 배열
+    string collection(Type clr , IReadOnlyList<string> items)
+    {
+        if (clr.IsArray)
+        {
+            string et = type(clr.GetElementType()!);
+            if (items.Count > 0)
+                return $"new {et}[] {{ {string.Join(", " , items)} }}";
+            // 배열의 배열: new int[0][]
+            string suffix = "";
+            while (et.EndsWith("[]" , StringComparison.Ordinal))
+            {
+                et = et.Substring(0 , et.Length - 2);
+                suffix += "[]";
+            }
+            return $"new {et}[0]{suffix}";
+        }
+        string t = type(clr);
+        return items.Count == 0 ? $"new {t}(0)" : $"new {t}({items.Count}) {{ {string.Join(", " , items)} }}";
+    }
+
+    readonly Dictionary<(ConstantList, Type) , string> constantLists = new();
+
+    /// <summary>constexpr 컬렉션을 복사하지 않고 읽는 곳에서 같이 쓰는 필드</summary>
+    string constantList(BConstList cl)
+    {
+        string build(ConstantList list , Type clr)
+        {
+            var element = clr.IsArray ? clr.GetElementType()! : clr.GetGenericArguments()[0];
+            return collection(clr , list.Items.Select(i => i is BConstList inner ? build(inner.Value , element) : literal(((BLiteral)i).Value , element)).ToList());
+        }
+        if (constantLists.TryGetValue((cl.Value, cl.Clr) , out var name))
+            return name;
+        constantLists[(cl.Value, cl.Clr)] = name = fresh("__list");
+        fields.Add($"static readonly {type(cl.Clr)} {name} = {build(cl.Value , cl.Clr)};");
+        return name;
     }
 
     string binary(BBinary b , Body body)

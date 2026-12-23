@@ -35,7 +35,7 @@ sealed partial class Checker
                         }
                         if (inner.Members.TryGetValue(part , out var existing))
                         {
-                            inner = existing as NamespaceSymbol;
+                            inner = existing is NamespaceSymbol { Enum: null } same ? same : null;
                             if (inner is null)
                                 break;
                             continue;
@@ -100,7 +100,10 @@ sealed partial class Checker
     // ---------- 타입 이름 ----------
 
     /// <summary>이름(점으로 이은 이름 포함)이 가리키는 타입 (없으면 null)</summary>
-    TypeSymbol? findType(IReadOnlyList<string> parts , UnitInfo unit , NamespaceSymbol ns)
+    TypeSymbol? findType(IReadOnlyList<string> parts , UnitInfo unit , NamespaceSymbol ns) => findSymbol(parts , unit , ns) as TypeSymbol;
+
+    /// <summary>타입을 적는 자리의 이름이 가리키는 것 (타입이나 enum. 없으면 null)</summary>
+    Symbol? findSymbol(IReadOnlyList<string> parts , UnitInfo unit , NamespaceSymbol ns)
     {
         Symbol? sym = null;
         for (var n = ns ; n is not null && n != program.Root && sym is null ; n = n.Parent)
@@ -119,7 +122,7 @@ sealed partial class Checker
         }
         for (int i = 1 ; i < parts.Count && sym is not null ; i++)
             sym = sym is NamespaceSymbol nsym && nsym.Members.TryGetValue(parts[i] , out var m) ? m : null;
-        return sym as TypeSymbol;
+        return sym;
     }
 
     static IReadOnlyList<string>? nameParts(Expr e)
@@ -295,6 +298,7 @@ sealed partial class Checker
                 error(unit , p.Pos , $"매개변수 '{p.Name}'이(가) 두번 있습니다.");
         if (d.Params.Count + 1 > DelegateTypes.MaxParams)
             error(unit , d.Pos , $"생성자의 매개변수는 {DelegateTypes.MaxParams - 1}개까지입니다.");
+        rejectConstParams(unit , d.Params , "생성자");
         var ctor = new FunctionSymbol {
             Name = t.Name , Decl = ctorDecl , Namespace = ns , Unit = unit , Owner = t , IsCtor = true ,
             DeclaredReturn = PrimType.Void ,
@@ -412,6 +416,10 @@ sealed partial class Checker
                 case BlockStmt b:
                     collectFields(t , b.Statements , ctorParams , hidden);
                     break;
+                case ExprStmt { Expr: SwitchExpr s }:
+                    foreach (var body in switchBodies(s))
+                        collectFields(t , body , ctorParams , hidden);
+                    break;
             }
         }
     }
@@ -490,7 +498,8 @@ sealed partial class Checker
         }
         var declaredParams = new JType?[] { t.Type }.Concat(f.Params.Select(p => p.Type is null ? null : resolveType(p.Type , unit , t.Namespace))).ToArray();
         var declaredReturn = f.ReturnType is null ? null : resolveType(f.ReturnType , unit , t.Namespace);
-        addMethod(t , f , declaredParams , declaredReturn , f.Private , null , false);
+        if (addMethod(t , f , declaredParams , declaredReturn , f.Private , null , false) is { ConstParams: true } m)
+            checkConstParams(m , declaredParams , 1);
     }
 
     /// <summary>
@@ -517,8 +526,10 @@ sealed partial class Checker
             Name = f.Name , Decl = f , Namespace = t.Namespace , Unit = unit , Owner = t ,
             DeclaredReturn = declaredReturn , DeclaredParams = declaredParams , Private = isPrivate , Property = property , IsSetter = setter ,
         };
+        // constexpr 매개변수가 있으면 넘긴 상수마다 인스턴스가 있어서 가상 함수가 될수 없음
+        m.ConstParams = property is null && f.Params.Any(p => p.Constexpr);
         // 반환 타입은 auto여도 됨 (매개변수 타입이 모두 있으면 인스턴스가 하나)
-        m.Generic = f.TypeParams.Count > 0 || m.DeclaredParams.Any(p => p is null);
+        m.Generic = f.TypeParams.Count > 0 || m.ConstParams || m.DeclaredParams.Any(p => p is null);
         string title = m.Title;
         if (t.Methods.TryGetValue(f.Name , out var inherited) && !inherited.Private)
         {
@@ -530,6 +541,11 @@ sealed partial class Checker
             if (f.TypeParams.Count > 0 || inherited.TypeParams is not null)
             {
                 error(unit , f.Pos , $"'{f.Name}'은(는) 부모 '{inherited.Owner!.FullName}'에 있는 메서드입니다. 제네릭 메서드는 가상 함수가 아니라서 다시 정의할수 없습니다. 다른 이름을 쓰세요.");
+                return null;
+            }
+            if (m.ConstParams || inherited.ConstParams)
+            {
+                error(unit , f.Pos , $"'{f.Name}'은(는) 부모 '{inherited.Owner!.FullName}'에 있는 메서드입니다. constexpr 매개변수가 있는 메서드는 가상 함수가 아니라서 다시 정의할수 없습니다.");
                 return null;
             }
             if (t.IsStruct)
@@ -635,6 +651,7 @@ sealed partial class Checker
                 error(unit , a.Pos , $"{title}의 매개변수는 {DelegateTypes.MaxParams - 1}개까지입니다.");
                 return null;
             }
+            rejectConstParams(unit , a.Params , title + "의 " + (setter ? "set" : "get"));
             var seen = new HashSet<string>();
             foreach (var ap in a.Params)
                 if (!seen.Add(ap.Name))
@@ -821,6 +838,12 @@ sealed partial class Checker
                         ok = false;
                         continue;
                     }
+                    if (cm.ConstParams)
+                    {
+                        error(unit , cm.Decl.Pos , $"'{t.FullName}'의 '{cm.Name}'은(는) constexpr 매개변수가 있어서 인터페이스 '{itf.FullName}'의 메서드가 될수 없습니다.");
+                        ok = false;
+                        continue;
+                    }
                     if (cm.Generic || cm.Slot < 0 || !sameParams(cm , im))
                     {
                         error(unit , cm.Decl.Pos , $"'{t.FullName}'의 '{cm.Name}'이(가) 인터페이스 '{itf.FullName}'의 메서드 '{signature(im)}'와(과) 매개변수가 다릅니다.");
@@ -885,7 +908,7 @@ sealed partial class Checker
             return bad(new NameExpr { Name = t.Name , Pos = pos });
         }
         if (c.Constexpr)
-            error(c , pos , "constexpr 함수에서는 객체를 만들수 없습니다.");
+            error(c , pos , $"{constantPlace(c)}에서는 객체를 만들수 없습니다.");
         var ctor = t.Ctor!;
         var bound = bindArgs(ctor , args , c , pos , $"'{t.Name}'의 생성자");
         if (bound is null)
@@ -932,7 +955,7 @@ sealed partial class Checker
     BExpr callMethod(BExpr receiver , FunctionSymbol m , IReadOnlyList<Expr> args , Ctx c , SourcePos pos , bool direct = false , IReadOnlyList<TypeSyntax>? typeArgs = null)
     {
         if (c.Constexpr)
-            error(c , pos , "constexpr 함수에서는 메서드를 부를수 없습니다.");
+            error(c , pos , $"{constantPlace(c)}에서는 메서드를 부를수 없습니다.");
         var owner = m.Owner!;
         if (typeArgs is not null && m.TypeParams is null)
         {
@@ -961,10 +984,15 @@ sealed partial class Checker
                 Type = sig.ReturnType , Pos = pos
             };
         }
-        var inst = getInstance(m , new JType[] { owner.Type }.Concat(bound.Select(b => b.Type)).ToList() , c , pos);
+        ConstArg?[]? consts = null;
+        if (m.ConstParams && (consts = constArgs(m , bound , args , c)) is null)
+            return bad(new NameExpr { Name = m.Name , Pos = pos });
+        var inst = getInstance(m , new JType[] { owner.Type }.Concat(bound.Select(b => b.Type)).ToList() , c , pos , consts);
         for (int i = 0 ; i < bound.Count ; i++)
-            if (m.DeclaredParams[i + 1] is null)
-                all[i + 1] = coerce(all[i + 1] , inst.ParamTypes[i + 1] , c , args[i].Pos , $"{m.Title}의 {i + 1}번째 인자");
+            if (m.DeclaredParams[i + 1] is null && consts?[i] is null)
+                all[i + 1] = coerce(all[i + 1] , inst.AllParamTypes[i + 1] , c , args[i].Pos , $"{m.Title}의 {i + 1}번째 인자");
+        if (consts is not null)
+            all = runtimeOnly(all , consts , 1).ToList();
         bool isVirtual = !direct && owner.IsClass && m.Slot >= 0;
         return new BCall {
             Kind = isVirtual ? CallKind.Virtual : CallKind.Script , Function = inst , Slot = m.Slot , Args = all , Receiver = true ,
@@ -989,6 +1017,8 @@ sealed partial class Checker
         BLiteral { Kind: LiteralKind.Null } => true,
         BConvert cv => isFresh(cv.Operand),
         BConditional cd => isFresh(cd.WhenTrue) && isFresh(cd.WhenFalse),
+        BLet l => isFresh(l.Body),
+        BThrowValue => true,
         _ => false
     };
 

@@ -47,6 +47,8 @@ sealed class ScriptProgram
     public readonly List<Diagnostic> Errors = new();
     public readonly List<UnitInfo> PendingUnits = new();
     public readonly List<FunctionInstance> PendingInstances = new();
+    /// <summary>타입과 변환은 채웠지만 상수 부분을 아직 미리 계산하지 않은 함수</summary>
+    public readonly HashSet<FunctionInstance> PendingFolds = new();
     public readonly List<FunctionInstance> Instances = new();
     public readonly List<FunctionSymbol> Functions = new();
     /// <summary>스크립트가 선언한 연산자 오버로드: 연산자("+", 단항은 "-x") → 함수</summary>
@@ -67,14 +69,20 @@ sealed class ScriptProgram
     public Backend Backend = null!;
     /// <summary>constexpr 미리 계산에 쓰는 Interpret 엔진 (실행 엔진과 따로)</summary>
     public Interpret.Interpreter? FoldInterpreter;
+    /// <summary>constexpr 매개변수와 enum의 값을 계산하는 동안: 아직 검사하지 않은 상수 (아래에 선언한 const)를 만나면 검사하게 함</summary>
+    public Action<VariableSymbol>? BindConst;
 
     /// <summary>아직 마무리하지 않은 함수 인스턴스를 지금 마무리 (컴파일 중에 미리 계산할 때)</summary>
     public void EnsureFinalized(FunctionInstance inst)
     {
         // 여러 스레드가 처음 부르는 함수를 함께 컴파일할수 있음
         lock (CompileLock)
+        {
             if (PendingInstances.Remove(inst))
                 Finalizer.FinalizeInstance(this , inst);
+            else if (PendingFolds.Remove(inst))
+                Finalizer.FoldInstance(this , inst);
+        }
     }
 
     /// <summary>lock { } (대상 없음)이 쓰는 프로그램 하나의 잠금</summary>
@@ -214,6 +222,7 @@ sealed class ScriptProgram
             p.Consts.RemoveRange(consts , p.Consts.Count - consts);
             p.PlainReads.RemoveRange(plainReads , p.PlainReads.Count - plainReads);
             p.PendingInstances.Clear();
+            p.PendingFolds.Clear();
             p.PendingUnits.Clear();
             p.Errors.RemoveRange(errors , p.Errors.Count - errors);
             root.RestoreInto(p.Root);

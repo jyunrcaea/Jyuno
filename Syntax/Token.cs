@@ -50,6 +50,8 @@ public sealed class Token
     public bool SpaceBefore { get; }
     /// <summary>숫자 상수의 접미사 (u, l, ul, f, d, m), 없으면 빈 문자열</summary>
     public string Suffix { get; init; } = "";
+    /// <summary><c>switch 값 [ 케이스 ]</c>의 케이스를 여는 대괄호 (안에서 줄바꿈이 케이스를 나눔)</summary>
+    public bool SwitchCases { get; init; }
 
     public bool Is(TokenKind kind) => Kind == kind;
     public bool IsKeyword(string word) => Kind == TokenKind.Keyword && Text == word;

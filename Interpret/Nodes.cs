@@ -470,6 +470,40 @@ sealed class Conditional<T> : Node<T>
     public override T Eval(Frame f) => c.Eval(f) ? a.Eval(f) : b.Eval(f);
 }
 
+/// <summary>값을 지역 변수에 넣고 식을 계산 (값으로 쓰는 switch)</summary>
+sealed class Let<V, T> : Node<T>
+{
+    readonly int slot;
+    readonly Node<V> value;
+    readonly Node<T> body;
+    public Let(int slot , Node value , Node body)
+    {
+        this.slot = slot;
+        this.value = (Node<V>)value;
+        this.body = (Node<T>)body;
+    }
+    public override T Eval(Frame f)
+    {
+        ((Cell<V>)f.Slots[slot]).Value = value.Eval(f);
+        return body.Eval(f);
+    }
+}
+
+sealed class ThrowValue<T> : Node<T>
+{
+    readonly Node<object> value;
+    public ThrowValue(Node value) => this.value = (Node<object>)value;
+    public override T Eval(Frame f) => throw f.Ctx.Throw(value.Eval(f));
+}
+
+/// <summary>constexpr 컬렉션의 복사본 (미리 계산하는 중인 함수를 그 안에서 부를 때만. 보통은 마무리 단계가 리스트로 바꿈)</summary>
+sealed class ConstCopy<T> : Node<T>
+{
+    readonly Semantics.ConstantList list;
+    public ConstCopy(Semantics.ConstantList list) => this.list = list;
+    public override T Eval(Frame f) => (T)list.Copy(typeof(T));
+}
+
 // ================= 변환 =================
 
 sealed class NumConv<S, T> : Node<T>

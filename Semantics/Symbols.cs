@@ -14,6 +14,10 @@ public sealed class NamespaceSymbol : Symbol
     public readonly Dictionary<string , Symbol> Members = new();
     /// <summary>스크립트가 멤버를 더할수 없음 (Jyuno)</summary>
     public bool Reserved;
+    /// <summary>enum이면 그 선언 (멤버는 모두 상수)</summary>
+    public EnumDecl? Enum;
+    /// <summary>enum의 값의 타입: <c>base = int</c>, 없으면 값에서 정한 타입 (여러 타입이 섞였으면 null)</summary>
+    public JType? EnumType;
     public string FullName => Parent is null || Parent.Parent is null && Parent.Name == "" ? Name : Parent.FullName + "." + Name;
 
     /// <summary>복사본이면 원본</summary>
@@ -21,7 +25,7 @@ public sealed class NamespaceSymbol : Symbol
 
     public NamespaceSymbol Clone(NamespaceSymbol? parent)
     {
-        var copy = new NamespaceSymbol { Name = Name , Parent = parent , Reserved = Reserved , Original = this };
+        var copy = new NamespaceSymbol { Name = Name , Parent = parent , Reserved = Reserved , Enum = Enum , EnumType = EnumType , Original = this };
         foreach (var (key, member) in Members)
             copy.Members[key] = member is NamespaceSymbol ns ? ns.Clone(copy) : member;
         return copy;
@@ -61,6 +65,19 @@ public sealed class VariableSymbol : Symbol
     public object? ConstValue;
     public bool ConstReady;
     public BExpr? ConstInit;
+    /// <summary>상수의 값이 컬렉션이 될수 있음 (<c>constexpr</c> 변수와 매개변수. <c>const</c>는 값 하나만)</summary>
+    public bool Constexpr;
+    /// <summary>상수의 값이 컬렉션이면 그 원소들 (마무리 단계에서 계산)</summary>
+    public ConstantList? ConstList;
+    /// <summary>
+    /// 검사 중에 이미 아는 값 (enum의 멤버, constexpr 매개변수): 읽는 자리마다 이 상수를 그대로 적은 것과 같음
+    /// (타입을 적지 않은 숫자 상수는 자리마다 타입이 따로 정해짐)
+    /// </summary>
+    public BLiteral? Inline;
+    /// <summary>타입을 적지 않은 constexpr 컬렉션: 읽는 자리마다 리스트나 배열이 됨 (값은 복사본이므로)</summary>
+    public bool AnyCollection;
+    /// <summary>constexpr 매개변수에 넘긴 상수가 같은 것인지 비교하는 글 (처음 넘길 때 정함)</summary>
+    public string? ConstKey;
     public SourcePos Pos;
     public UnitInfo? Unit;
     /// <summary>전역 변수의 저장소 (실행 준비 때 만듦)</summary>
@@ -81,6 +98,8 @@ public sealed class FunctionSymbol : Symbol
     /// <summary>반환 타입 (null이면 auto)</summary>
     public JType? DeclaredReturn;
     public bool Generic;
+    /// <summary>constexpr 매개변수가 있음: 넘긴 상수마다 인스턴스를 만들고, 그 매개변수는 실행할 때 넘기지 않음</summary>
+    public bool ConstParams;
     public readonly List<FunctionInstance> Instances = new();
     public string FullName => Owner is not null ? Owner.FullName + "." + Name
         : Namespace.Parent is null ? Name : Namespace.FullName + "." + Name;
@@ -226,7 +245,13 @@ public sealed class FieldSymbol : Symbol
 public sealed class FunctionInstance
 {
     public FunctionSymbol Symbol = null!;
+    /// <summary>실행할 때 넘기는 매개변수의 타입 (메서드는 this가 처음, constexpr 매개변수는 빠짐)</summary>
     public JType[] ParamTypes = null!;
+    JType[]? allParamTypes;
+    /// <summary>constexpr 매개변수까지 모두 있는 타입 (constexpr 매개변수가 없으면 <see cref="ParamTypes"/>와 같음)</summary>
+    public JType[] AllParamTypes { get => allParamTypes ?? ParamTypes; set => allParamTypes = value; }
+    /// <summary>constexpr 매개변수의 상수 (선언한 매개변수마다 하나, 그 밖의 매개변수는 null). constexpr 매개변수가 없으면 null</summary>
+    public ConstArg?[]? ConstArgs;
     public JType ReturnType = null!;
     public BodyInfo Body = null!;
     public BBlock Block = null!;
@@ -243,6 +268,15 @@ public sealed class FunctionInstance
     public object? InterpretCode;
     public object? JitBox;
     public override string ToString() => $"{Symbol.FullName}{(TypeArgs is null ? "" : "<" + string.Join(", " , TypeArgs.Select(a => a.Find().Show())) + ">")}({string.Join(", " , ParamTypes.Select(p => p.Find().Show()))})";
+}
+
+/// <summary>constexpr 매개변수에 넘긴 상수</summary>
+public sealed class ConstArg
+{
+    /// <summary>같은 상수인지 비교하는 글 (같으면 인스턴스를 같이 씀)</summary>
+    public string Key = "";
+    /// <summary>본문에서 매개변수의 이름이 가리키는 상수 (부르는 쪽의 상수를 그대로 넘겼으면 그 상수)</summary>
+    public VariableSymbol Symbol = null!;
 }
 
 /// <summary>.NET으로 만든 함수의 오버로드 하나 (라이브러리 또는 호스트)</summary>
