@@ -88,6 +88,7 @@ sealed class CSharpGenerator
         foreach (var g in program.Globals)
             if (g.Unit is UnitInfo gu)
                 addUnit(gu);
+        CopyElision.Apply(program , units);
         topLocals = BoundTree.PrivateGlobals(program , units);
         var body = new Code();
         for (int i = 0 ; i < units.Count ; i++)

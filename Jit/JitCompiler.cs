@@ -163,6 +163,7 @@ sealed class JitCompiler : Backend
         {
             foreach (var inst in program.Instances.ToList())
                 program.EnsureFinalized(inst);
+            CopyElision.Apply(program , program.Globals.Where(g => g.Unit is not null).Select(g => g.Unit!).Append(unit).Distinct().ToList());
             privateGlobals = BoundTree.PrivateGlobals(program , program.Globals.Where(g => g.Unit is not null).Select(g => g.Unit!).Append(unit).Distinct().ToList() , visible: true);
             return program.Globals.Where(g => g.Unit == unit && privateGlobals.Contains(g)).ToList();
         }

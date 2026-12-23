@@ -105,6 +105,7 @@ sealed class JavaScriptGenerator
             names[g] = fresh("g") + "_" + Safe(g.Name);
         }
 
+        CopyElision.Apply(program , units);
         topLocals = BoundTree.PrivateGlobals(program , units);
         numbers = new JavaScriptNumbers(units.Select(u => u.Block).Concat(program.Instances.Select(i => i.Block)) , program.Instances.SelectMany(i => i.Params));
 

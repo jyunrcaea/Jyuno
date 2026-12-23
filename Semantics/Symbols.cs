@@ -279,6 +279,7 @@ public sealed class FunctionInstance
             return summary.Value;
         }
     }
+    internal bool CopiesElided;
     // 실행 엔진이 쓰는 값
     public object? InterpretCode;
     public object? JitBox;
@@ -383,6 +384,7 @@ public sealed class UnitInfo
     public BodyInfo TopLevel = null!;
     public BBlock Block = null!;
     public bool Checking, Checked;
+    internal bool CopiesElided;
     public int Index;
     /// <summary>실행 위치 하나로 파일과 줄을 함께 나타내려고 파일마다 겹치지 않게 준 범위의 시작 (위치 = Base + 줄)</summary>
     public int Base;
