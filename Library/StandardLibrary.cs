@@ -196,8 +196,8 @@ public static class StringLibrary
     public static string[] Split(string s , string separator) => separator.Length == 1
         ? s.Split(separator[0])
         : s.Split(new[] { separator } , StringSplitOptions.None);
-    public static string Join<T>(string separator , List<T> items) => string.Join(separator , items.Select(i => Values.Show(i)));
-    public static string Join<T>(string separator , T[] items) => string.Join(separator , items.Select(i => Values.Show(i)));
+    public static string Join<T>(string separator , List<T> items) => string.Join(separator , items.Select(Values.ShowOf));
+    public static string Join<T>(string separator , T[] items) => string.Join(separator , items.Select(Values.ShowOf));
     public static string Repeat(string s , int count)
     {
         if (count < 0)
@@ -330,7 +330,7 @@ public static class ConvertLibrary
         "false" or "False" => false,
         _ => throw new FormatException()
     };
-    public static string ToString<T>(T value) => Values.Show(value);
+    public static string ToString<T>(T value) => Values.ShowOf(value);
     /// <summary>서식대로 (String.Format의 {0:서식}과 같음)</summary>
     public static string ToString<T>(T value , string format) => TextFormat.FormatValue(value , format);
     /// <summary>2~36진법 (음수는 앞에 -, 10 넘는 자리는 소문자)</summary>

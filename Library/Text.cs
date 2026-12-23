@@ -406,13 +406,13 @@ public static class StringBuilderLibrary
 
     public static StringBuilder New() => new();
     /// <summary>값을 출력 모양으로 붙임</summary>
-    public static void Append<T>(StringBuilder sb , T value) => add(sb , Values.Show(value));
+    public static void Append<T>(StringBuilder sb , T value) => add(sb , Values.ShowOf(value));
     /// <summary>줄바꿈(\n)을 붙임</summary>
     public static void AppendLine(StringBuilder sb) => add(sb , "\n");
-    public static void AppendLine<T>(StringBuilder sb , T value) => add(sb , Values.Show(value) + "\n");
+    public static void AppendLine<T>(StringBuilder sb , T value) => add(sb , Values.ShowOf(value) + "\n");
     public static void Insert<T>(StringBuilder sb , int index , T value)
     {
-        string s = Values.Show(value);
+        string s = Values.ShowOf(value);
         if (index < 0 || index > nn(sb).Length)
             throw new IndexOutOfRangeException();
         Limits.Length((long)sb.Length + s.Length);
