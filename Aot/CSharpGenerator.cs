@@ -919,7 +919,8 @@ sealed class CSharpGenerator
             helpers.Line("return o;");
             helpers.Close();
         }
-        return moved($"{name}({withContext(body , this.args(n.Args , body))})" , n.Ctor , after , body);
+        string made = $"{name}({withContext(body , this.args(n.Args , body))})";
+        return after && n.Ctor.Summary.Throws ? $"{body.Ctx}.At({made}, {body.Current})" : made;
     }
 
     static string withContext(Body body , string args) => args.Length == 0 ? body.Ctx : body.Ctx + ", " + args;
@@ -1121,8 +1122,13 @@ sealed class CSharpGenerator
             case BinaryOp.Add: op = "+"; break;
             case BinaryOp.Sub: op = "-"; break;
             case BinaryOp.Mul: op = "*"; break;
-            case BinaryOp.Div: op = "/"; break;
-            case BinaryOp.Rem: op = "%"; break;
+            case BinaryOp.Div:
+            case BinaryOp.Rem:
+                op = b.Op == BinaryOp.Div ? "/" : "%";
+                // C#은 상수 0으로 나누거나 상수끼리 넘치면 컴파일 오류를 냄: 실행할 때 오류가 나도록 상수가 아닌 것으로
+                if (b.Right is BLiteral { Value: not (double or float) })
+                    r = throws ? $"global::Jyuno.Execution.Values.Opaque({r})" : r;
+                break;
             case BinaryOp.And: op = "&"; break;
             case BinaryOp.Or: op = "|"; break;
             case BinaryOp.Xor: op = "^"; break;
