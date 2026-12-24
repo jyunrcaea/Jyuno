@@ -246,6 +246,7 @@ public sealed class Runtime
     /// AOT(Native C#): 코드를 컴파일해서 같은 일을 하는 C# 코드로 바꿈 (문법, 이름, 타입 오류는 <see cref="JyunoCompileException"/>).
     /// 만든 클래스의 <c>Run(runtime)</c>은 실행할 때 컴파일하지 않으므로 NativeAOT, IL2CPP처럼 JIT가 없는 곳에서도 빠르게 돕니다.
     /// 호스트 함수(<see cref="AddFunction"/> 등)는 실행할 때 넘긴 런타임에서 이름으로 찾습니다.
+    /// 상수 계산은 모두 올발라야 합니다: <c>5 / 0</c>처럼 언제나 오류가 나는 계산은 실행할 때로 미루지 않고 컴파일 오류입니다.
     /// </summary>
     /// <param name="file">오류 메시지와 import의 기준이 되는 파일 경로 (없으면 null)</param>
     public string GenerateCSharp(string source , string? file = null , CSharpOptions? options = null)
@@ -253,6 +254,7 @@ public sealed class Runtime
         var program = new ScriptProgram(this , ExecutionMode.Interpret);
         program.Backend = Script.CreateBackend(program);
         program.Conversion = options?.Conversion ?? Conversion;
+        program.ValidConstantsOnly = true;
         var unit = program.CompileUnit(source ?? throw new ArgumentNullException(nameof(source)) , file);
         return Aot.CSharpGenerator.Generate(program , unit , options ?? new CSharpOptions());
     }

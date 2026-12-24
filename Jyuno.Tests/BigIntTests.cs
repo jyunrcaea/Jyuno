@@ -123,11 +123,11 @@ public class BigIntTests
     [Fact]
     public void Errors()
     {
-        Assert.Equal("0으로 나눌수 없습니다." , J.Throws<JyunoException>("using Jyuno\na = 5n\nreturn a / 0").Message);
+        Assert.Equal("0으로 나눌수 없습니다." , J.Throws<JyunoException>("using Jyuno\na = 5n\nb = 0n\nreturn a / b").Message);
         Assert.Equal("값이 타입의 범위를 벗어났습니다." , J.Throws<JyunoException>("using Jyuno\na = 5000000000n\nreturn (int)a").Message);
-        Assert.Equal("문자열의 형식이 올바르지 않습니다." , J.Throws<JyunoException>("using Jyuno\nreturn BigInt.Parse \"1.5\"").Message);
-        Assert.Equal("지수는 0 이상이어야 합니다." , J.Throws<JyunoException>("using Jyuno\nreturn BigInt.Pow 2n (-1)").Message);
-        Assert.Equal("진법은 2부터 36까지입니다." , J.Throws<JyunoException>("using Jyuno\nreturn (5n).ToString 1").Message);
+        Assert.Equal("문자열의 형식이 올바르지 않습니다." , J.Throws<JyunoException>("using Jyuno\ns = \"1.5\"\nreturn BigInt.Parse s").Message);
+        Assert.Equal("지수는 0 이상이어야 합니다." , J.Throws<JyunoException>("using Jyuno\na = 2n\nreturn BigInt.Pow a (-1)").Message);
+        Assert.Equal("진법은 2부터 36까지입니다." , J.Throws<JyunoException>("using Jyuno\na = 5n\nreturn a.ToString 1").Message);
     }
 
     [Fact]

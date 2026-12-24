@@ -746,3 +746,64 @@ public class ConstantScopeTests
             """ , "[5, 2, 3]" , "[5, 2, 3]");
     }
 }
+
+/// <summary>AOT는 상수 계산이 모두 올바를 때만 빌드함. 다른 방식은 그 줄을 실행할 때 오류</summary>
+public class AotConstantTests
+{
+    [Theory]
+    [InlineData("5 / 0" , "0으로 나눌수 없습니다.")]
+    [InlineData("5 % 0" , "0으로 나눌수 없습니다.")]
+    [InlineData("5L / 0L" , "0으로 나눌수 없습니다.")]
+    [InlineData("1 + 2 * (3 / (4 - 4))" , "0으로 나눌수 없습니다.")]
+    [InlineData("5n / 0n" , "0으로 나눌수 없습니다.")]
+    [InlineData("(-9223372036854775807 - 1) / -1" , "값이 타입의 범위를 벗어났습니다.")]
+    [InlineData("n / 0" , "0으로 나눌수 없습니다.")]
+    [InlineData("n % Zero" , "0으로 나눌수 없습니다.")]
+    [InlineData("b / 0" , "0으로 나눌수 없습니다.")]
+    [InlineData("Divide Zero n" , "0으로 나눌수 없습니다.")]
+    [InlineData("\"abc\"[3]" , "인덱스가 범위를 벗어났습니다.")]
+    [InlineData("\"abc\".Substring 5" , null)]
+    [InlineData("Convert.ToInt32 \"abc\"" , "문자열의 형식이 올바르지 않습니다.")]
+    public void RejectsInvalidConstants(string expression , string? message)
+    {
+        string code = "using Jyuno\nconst int Zero = 0\nauto Divide { constexpr int d, x => return x / d }\nn = 7\nb = 7n\nConsole.WriteLine (" + expression + ")";
+        var run = J.Throws<JyunoException>(code , aot: false);
+        if (message is not null)
+            Assert.Equal(message , run.Message);
+        var build = J.AotCompileError(code);
+        var error = Assert.Single(build.Errors);
+        Assert.Equal(run.Line , error.Line);
+        Assert.Contains("상수 계산이 올바르지 않습니다: " + run.Message , error.Message);
+    }
+
+    [Fact]
+    public void RejectsEvenWhenCaughtOrNotReached()
+    {
+        foreach (string code in new[] { "try { x = 1 / 0 } catch e { }" , "n = 1\nif n == 2 { x = 1 / 0 }" , "int Never { => return 1 / 0 }" })
+        {
+            J.Output(code.Replace("1 / 0" , "1 / 1"));
+            J.AotCompileError(code);
+        }
+    }
+
+    [Fact]
+    public void ReportsOncePerPlace()
+    {
+        var e = J.AotCompileError("using Jyuno\nT Half<T> { T x =>\n    Console.WriteLine 1 / 0\n    return x\n}\nHalf 1\nHalf 1.5\nConsole.WriteLine 2 % 0");
+        Assert.Equal(new[] { 3 , 8 } , e.Errors.Select(x => x.Line).OrderBy(x => x));
+    }
+
+    [Fact]
+    public void ValidConstantsBuild() => J.Lines("""
+        using Jyuno
+        int n = 7
+        int? none = null
+        Console.WriteLine 5.0 / 0 + " " + (Math.IsNaN (0.0 / 0.0))
+        Console.WriteLine n / -1 + " " + n / 2 + " " + n % 3
+        Console.WriteLine (false && 1 / 0 == 0) + " " + (true ? 1 : 1 / 0)
+        if false { Console.WriteLine 1 / 0 }
+        Console.WriteLine (none / 0) ?? 3
+        int[] zero = [0]
+        try { Console.WriteLine n / zero[0] } catch e { Console.WriteLine e }
+        """ , "Infinity true" , "-7 3 1" , "false 1" , "3" , "0으로 나눌수 없습니다.");
+}

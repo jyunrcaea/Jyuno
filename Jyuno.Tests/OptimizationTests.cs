@@ -59,14 +59,6 @@ public class OptimizationTests
         Assert.Equal(9 , e.Line);
     }
 
-    /// <summary>상수를 상수 0으로 나누면 실행할 때 오류 (만든 C# 코드가 컴파일 오류가 아니어야 함)</summary>
-    [Theory]
-    [InlineData("5 / 0")]
-    [InlineData("5 % 0")]
-    [InlineData("5L / 0L")]
-    public void ConstantDivisionByZero(string expression) =>
-        J.Throws<JyunoException>($"using Jyuno\nConsole.WriteLine 1\nConsole.WriteLine ({expression})");
-
     /// <summary>구조체를 복사하지 않고 넘겨도 값이 섞이지 않음</summary>
     [Fact]
     public void StructValuesStaySeparate() => J.Lines("""

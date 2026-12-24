@@ -36,6 +36,7 @@ public class UtilTests
     {
         J.Lines("""
             using Jyuno
+            auto V { x => return x }     // 상수가 아닌 값 (AOT는 잘못된 상수 계산을 빌드하지 않음)
             Console.WriteLine (String.Format "{0:0.00} {0:#,##0.0} {0:000} {1:#.##} {2:0.0%}" 1234.5678 0.5 0.256)
             Console.WriteLine (Convert.ToString 1234567 "#,#")
             Console.WriteLine (Convert.ToString 3.14159 "F2")
@@ -45,11 +46,11 @@ public class UtilTests
             Console.WriteLine (Convert.ToString 0.5 "#")
             Console.WriteLine (Convert.ToString 12.3456 "00.0##")
             Console.WriteLine (Convert.ToString "text" "F2")
-            try { String.Format "{0" 1 } catch ex { Console.WriteLine ex }
-            try { String.Format "{1}" 1 } catch ex { Console.WriteLine ex }
-            try { String.Format "}" 1 } catch ex { Console.WriteLine ex }
-            try { Convert.ToString 1.5 "D" } catch ex { Console.WriteLine ex }
-            try { Convert.ToString 1 "'abc" } catch ex { Console.WriteLine ex }
+            try { String.Format (V "{0") 1 } catch ex { Console.WriteLine ex }
+            try { String.Format (V "{1}") 1 } catch ex { Console.WriteLine ex }
+            try { String.Format (V "}") 1 } catch ex { Console.WriteLine ex }
+            try { Convert.ToString 1.5 (V "D") } catch ex { Console.WriteLine ex }
+            try { Convert.ToString 1 (V "'abc") } catch ex { Console.WriteLine ex }
             """ ,
             "1234.57 1,234.6 1235 .5 25.6%" , "1,234,567" , "3.14" , "#042" , "0.00" , "[7]" , "1" , "12.346" , "text" ,
             "서식 문자열이 올바르지 않습니다." , "서식의 인자 번호 1이(가) 범위를 벗어났습니다." , "서식 문자열이 올바르지 않습니다." ,
@@ -111,6 +112,7 @@ public class UtilTests
     {
         J.Lines("""
             using Jyuno
+            auto V { x => return x }     // 상수가 아닌 값 (AOT는 잘못된 상수 계산을 빌드하지 않음)
             Console.WriteLine (String.IsNullOrWhiteSpace "  \t")
             Console.WriteLine (String.IsNullOrWhiteSpace " a ")
             string? s = null
@@ -127,8 +129,8 @@ public class UtilTests
             Console.WriteLine ("Hello".EqualsIgnoreCase "hELLO")
             Console.WriteLine ("Straße".EqualsIgnoreCase "STRASSE")
             Console.WriteLine (String.EqualsIgnoreCase s t)
-            try { "abc".IndexOf "a" 4 } catch ex { Console.WriteLine ex }
-            try { "abc".Remove 2 2 } catch ex { Console.WriteLine ex }
+            try { (V "abc").IndexOf "a" 4 } catch ex { Console.WriteLine ex }
+            try { (V "abc").Remove 2 2 } catch ex { Console.WriteLine ex }
             """ ,
             "true" , "false" , "true" , "4" , "6" , "heXXllo" , "he" , "ho" , "007" , "7.." , "long" , "true" , "false" , "true" ,
             "인덱스가 범위를 벗어났습니다." , "인덱스가 범위를 벗어났습니다.");
@@ -139,6 +141,7 @@ public class UtilTests
     {
         J.Lines("""
             using Jyuno
+            auto V { x => return x }     // 상수가 아닌 값 (AOT는 잘못된 상수 계산을 빌드하지 않음)
             Console.WriteLine (Convert.ToString 255L 16)
             Console.WriteLine (Convert.ToString (-255) 2)
             Console.WriteLine (Convert.ToString 35 36)
@@ -159,10 +162,10 @@ public class UtilTests
             Console.WriteLine (Convert.TryToInt32 s)
             int? v = Convert.TryToInt32 "41"
             Console.WriteLine ((v ?? 0) + 1)
-            try { Convert.ToString 1L 37 } catch ex { Console.WriteLine ex }
-            try { Convert.ToInt64 "12" 2 } catch ex { Console.WriteLine ex }
-            try { Convert.ToInt64 "8000000000000000" 16 } catch ex { Console.WriteLine ex }
-            try { Convert.ToInt64 "-" 10 } catch ex { Console.WriteLine ex }
+            try { Convert.ToString (V 1L) 37 } catch ex { Console.WriteLine ex }
+            try { Convert.ToInt64 (V "12") 2 } catch ex { Console.WriteLine ex }
+            try { Convert.ToInt64 (V "8000000000000000") 16 } catch ex { Console.WriteLine ex }
+            try { Convert.ToInt64 (V "-") 10 } catch ex { Console.WriteLine ex }
             """ ,
             "ff" , "-11111111" , "z" , "-8000000000000000" , "255" , "-1295" , "-9223372036854775808" , "9223372036854775807" ,
             "12" , "null" , "null" , "99999999999" , "1500" , "null" , "true" , "null" , "null" , "42" ,
@@ -174,6 +177,7 @@ public class UtilTests
     {
         J.Lines("""
             using Jyuno
+            auto V { x => return x }     // 상수가 아닌 값 (AOT는 잘못된 상수 계산을 빌드하지 않음)
             Console.WriteLine [Math.Cbrt 27.0, Math.Cbrt (-8.0), Math.Cbrt 2.0, Math.Cbrt 1e-310, Math.Cbrt 0.001]
             Console.WriteLine [Math.Log2 8.0, Math.Log2 1024.0, Math.Hypot 3.0 4.0, Math.Hypot 1e300 1e300]
             Console.WriteLine [Math.Sinh 0.0, Math.Cosh 0.0, Math.Tanh 0.5]
@@ -181,8 +185,8 @@ public class UtilTests
             Console.WriteLine (Math.Lerp 10.0 20.0 0.25)
             Console.WriteLine [Math.Gcd 12 18, Math.Gcd (-12) 18, Math.Gcd 0 0, Math.Lcm 4 6, Math.Lcm (-4) 6, Math.Lcm 0 5]
             Console.WriteLine (Math.Gcd 9007199254740993 3)
-            try { Math.Lcm 9223372036854775807 2 } catch ex { Console.WriteLine ex }
-            try { Math.Gcd (-9223372036854775807L - 1) 0 } catch ex { Console.WriteLine ex }
+            try { Math.Lcm (V 9223372036854775807) 2 } catch ex { Console.WriteLine ex }
+            try { Math.Gcd (V (-9223372036854775807L - 1)) 0 } catch ex { Console.WriteLine ex }
             """ ,
             "[3, -2, 1.2599210498948732, 4.641588833612774E-104, 0.1]" , "[3, 10, 5, 1.4142135623730952E+300]" ,
             "[0, 1, 0.46211715726000974]" , "[true, true, true, false]" , "12.5" , "[6, 6, 0, 12, 12, 0]" , "3" ,
@@ -221,6 +225,7 @@ public class UtilTests
     {
         J.Lines("""
             using Jyuno
+            auto V { x => return x }     // 상수가 아닌 값 (AOT는 잘못된 상수 계산을 빌드하지 않음)
             Console.WriteLine (Base64.Encode "안녕 Jyuno!")
             Console.WriteLine (Base64.Decode (Base64.Encode "안녕 Jyuno! 😀"))
             Console.WriteLine [Base64.Encode "", Base64.Encode "f", Base64.Encode "fo", Base64.Encode "foo"]
@@ -231,11 +236,11 @@ public class UtilTests
             Console.WriteLine (Hash.Sha256 "가나다")
             Console.WriteLine (Hash.Crc32 "The quick brown fox jumps over the lazy dog")
             Console.WriteLine (Hash.Crc32 "")
-            try { Base64.Decode "QUJ=" } catch ex { Console.WriteLine ex }
-            try { Base64.Decode "QU I" } catch ex { Console.WriteLine ex }
-            try { Base64.Decode "QQ" } catch ex { Console.WriteLine ex }
-            try { Base64.Decode "wA==" } catch ex { Console.WriteLine ex }
-            try { Base64.Decode "7aCA" } catch ex { Console.WriteLine ex }
+            try { Base64.Decode (V "QUJ=") } catch ex { Console.WriteLine ex }
+            try { Base64.Decode (V "QU I") } catch ex { Console.WriteLine ex }
+            try { Base64.Decode (V "QQ") } catch ex { Console.WriteLine ex }
+            try { Base64.Decode (V "wA==") } catch ex { Console.WriteLine ex }
+            try { Base64.Decode (V "7aCA") } catch ex { Console.WriteLine ex }
             """ ,
             "7JWI64WVIEp5dW5vIQ==" , "안녕 Jyuno! 😀" , "[, Zg==, Zm8=, Zm9v]" , "AB" ,
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" ,

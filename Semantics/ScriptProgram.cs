@@ -39,6 +39,8 @@ sealed class ScriptProgram
     public ConversionMode Conversion;
     /// <summary>값을 만드는 식마다 크기를 셈 (컴파일할 때 <see cref="Runtime.MemoryLimit"/>이 켜져 있었음)</summary>
     public bool TrackMemory;
+    /// <summary>상수 계산이 모두 올발라야 함 (AOT): 다른 방식처럼 실행할 때의 오류로 미루지 않고 컴파일 오류</summary>
+    public bool ValidConstantsOnly;
     /// <summary>대화형 (조각마다 컴파일해서 앞 조각의 변수를 뒤 조각이 봄)</summary>
     public bool Interactive;
     public readonly NamespaceSymbol Root;

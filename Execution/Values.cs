@@ -183,9 +183,6 @@ public static class Values
     /// <summary>변수에 넣은 뒤 계산한 값 (<c>Let(tmp = 값, 식)</c>. C#으로 만든 코드의 값으로 쓰는 switch)</summary>
     public static T Let<V, T>(V _ , T body) => body;
 
-    /// <summary>C#의 컴파일러가 상수로 보지 않는 값 (상수 0으로 나누는 코드는 C#의 컴파일 오류이므로)</summary>
-    public static T Opaque<T>(T value) => value;
-
     /// <summary>값 자리의 throw (C#으로 만든 코드)</summary>
     public static T Throw<T>(Exception error) => throw error;
 

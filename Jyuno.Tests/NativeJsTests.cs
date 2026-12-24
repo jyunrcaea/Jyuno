@@ -5,13 +5,13 @@ public class NativeJsTests
 {
     // 오류 메시지와 줄 번호가 네 방식에서 같은지
     public static TheoryData<string> Errors => new() {
-        "Console.WriteLine \"a\"\nConsole.WriteLine (Convert.ToInt32 \"abc\")",
-        "Console.WriteLine (Convert.ToInt32 \"3000000000\")",
+        "Console.WriteLine \"a\"\ns = \"abc\"\nConsole.WriteLine (Convert.ToInt32 s)",
+        "s = \"3000000000\"\nConsole.WriteLine (Convert.ToInt32 s)",
         "x = 0\nConsole.WriteLine (10 / x)",
         "int a = -2147483648\nint b = -1\nConsole.WriteLine (a / b)",
         "long m = -9223372036854775807 - 1\nConsole.WriteLine (m / -1)",
         "xs = [1, 2]\nConsole.WriteLine xs[5]",
-        "Console.WriteLine (\"abc\".Substring 5)",
+        "s = \"abc\"\nConsole.WriteLine (s.Substring 5)",
         "List<long> xs = [1]\nxs.RemoveAt 0\nConsole.WriteLine xs.First",
         "double z = 0\nConsole.WriteLine (Math.Sign (z / z))",
         "int m = -2147483648\nConsole.WriteLine (Math.Abs m)",
@@ -21,7 +21,7 @@ public class NativeJsTests
         "try {\n    x = 0\n    Console.WriteLine 1 / x\n} finally {\n    Console.WriteLine \"cleanup\"\n}",
         "int? n = null\nint v = n.Value\nConsole.WriteLine v",
         "List<long> xs = [1, 2]\nxs.Insert 5 1",
-        "Console.WriteLine (\"a\".Repeat (-1))",
+        "n = -1\nConsole.WriteLine (\"a\".Repeat n)",
         "long ms = -1\nWait ms",
         "int[] a = Array.New (-1)",
         "xs = List.New\nConsole.WriteLine (List.Max xs)",

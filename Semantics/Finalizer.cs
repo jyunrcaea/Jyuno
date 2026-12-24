@@ -1393,7 +1393,12 @@ sealed class Finalizer
                 b.Right = F(b.Right);
                 if (b.Op is BinaryOp.AndAlso or BinaryOp.OrElse && b.Left is BLiteral { Value: bool })
                     return b.Right;
-                return isConst(b.Left) && isConst(b.Right) ? track(tryEval(b) , b) : track(b);
+                if (isConst(b.Left) && isConst(b.Right))
+                    return track(tryEval(b) , b);
+                // null 가능 타입은 왼쪽이 null이면 결과가 null이므로 오류가 아닐수 있음
+                if (program.ValidConstantsOnly && b.Op is BinaryOp.Div or BinaryOp.Rem && b.Right is BLiteral { Value: { } divisor } && isZero(divisor) && Nullable.GetUnderlyingType(b.Clr) is null)
+                    invalidConstant(b.Pos , Errors.Describe(new DivideByZeroException()));
+                return track(b);
             case BConditional c:
                 c.Condition = F(c.Condition);
                 if (c.Condition is BLiteral { Value: bool cond })
@@ -1472,8 +1477,13 @@ sealed class Finalizer
                                 : lit(((BLiteral)all.Items[at]).Value , ix);
                         error(ix.Pos , $"인덱스 {at}이(가) constexpr 컬렉션{(all.Name is null ? "" : $" '{all.Name}'")}의 범위를 벗어났습니다. (원소 {all.Items.Length}개)");
                     }
-                    else if (ix.Target is BLiteral { Value: string text } && (uint)at < (uint)text.Length)
-                        return lit(text[at] , ix);
+                    else if (ix.Target is BLiteral { Value: string text })
+                    {
+                        if ((uint)at < (uint)text.Length)
+                            return lit(text[at] , ix);
+                        if (program.ValidConstantsOnly)
+                            invalidConstant(ix.Pos , Errors.Describe(new IndexOutOfRangeException()));
+                    }
                 }
                 return ix;
             case BList list:
@@ -1560,7 +1570,23 @@ sealed class Finalizer
 
     static bool immutable(Type t) => immutableScalar(t) || t == typeof(string) || Nullable.GetUnderlyingType(t) is Type u && immutableScalar(u);
 
-    // 미리 계산 (요청하지 않은 최적화라서 오류가 나면 실행할 때로 미룸)
+    /// <summary>언제나 오류가 나는 상수 계산 (AOT). 제네릭 함수의 인스턴스마다 같은 오류를 넣지 않음</summary>
+    void invalidConstant(SourcePos pos , string reason)
+    {
+        string message = $"상수 계산이 올바르지 않습니다: {reason} (AOT는 상수 계산이 모두 올바를 때만 빌드합니다)";
+        if (!program.Errors.Exists(d => d.Pos.Equals(pos) && d.File == unit?.File && d.Message == message))
+            error(pos , message);
+    }
+
+    /// <summary>나누면 오류가 나는 0 (실수의 0은 Infinity나 NaN이 됨)</summary>
+    static bool isZero(object value) => value switch {
+        float or double or bool or char or string => false,
+        BigInteger b => b.IsZero,
+        IConvertible c => c.ToDecimal(CultureInfo.InvariantCulture) == 0,
+        _ => false
+    };
+
+    // 미리 계산 (요청하지 않은 최적화라서 오류가 나면 실행할 때로 미룸. AOT는 컴파일 오류)
     BExpr tryEval(BExpr e)
     {
         if (e.Clr == typeof(void))
@@ -1571,6 +1597,9 @@ sealed class Finalizer
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
+            // 한도에 걸리거나 호스트 함수가 낸 오류는 계산이 틀린 것이 아니므로 실행할 때로
+            if (program.ValidConstantsOnly && Errors.Catchable(ex))
+                invalidConstant(e.Pos , Errors.Describe(ex));
             return e;
         }
     }
