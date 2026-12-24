@@ -24,6 +24,7 @@ Jyuno 스크립트는 프로그램이 넣어준 함수만 쓸수 있으므로, �
 - 실행 방식 두 가지 (Interpret, JIT). 결과는 같고, JIT가 더 빠릅니다.
 - 멤버 호출 `s.Trim`, `xs.Add 4`와 스레드 `Jyuno.Thread { }`, `yield { }`, `lock { }` (프리뷰)
 - AOT(Native C#)와 Native JS: 스크립트를 C# 코드나 JavaScript 파일 하나로 바꿈 (프리뷰)
+- 최적화: 측정 프로그램 24개의 평균으로 preview.7보다 JIT는 4.6배, AOT는 5.3배, Native JS는 3.9배 빠름. AOT는 상수 계산이 모두 올바를 때만 빌드하고(`5 / 0`은 컴파일 오류), 이전 버전으로 만든 C# 코드는 다시 만들어야 합니다 (preview.8)
 - 클래스, 구조체, 인터페이스: 상속 `base = Animal "meow"`, 가상 함수, 형변환 `a -> Cat`, `this` (프리뷰)
 - 구조체의 인터페이스 구현 (인터페이스에 넣으면 C#처럼 복사본), 인터페이스의 프로퍼티 `int Count, get, set`, 메서드를 함수 값으로 `:p.Move` (만든 순간의 값을 붙잡음)
 - 사용자 제네릭 `T Max<INumber T> { T a, T b => ... }`, `class Box<T> { ... }`, `interface ISource<T> { ... }`: 타입 인자는 부를 때 추론하고 못 하면 `Max<int> a b`. 제약은 꺾쇠 안에 `<IEnumerable T, struct U, class V>` (`where` 없음). .NET 7+ generic math 인터페이스(`INumberBase`, `INumber` 등)는 netstandard2.1 빌드에서도 Jyuno가 대신 제공
