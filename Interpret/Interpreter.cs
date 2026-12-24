@@ -33,7 +33,7 @@ sealed class Interpreter : Backend
         var code = UnitCode(unit);
         var frame = new Frame<object?>(code.SlotCount , ctx);
         code.InitLocals(frame);
-        ctx.Unit = unit;
+        ctx.Position = unit.Base;
         code.Body.Exec(frame);
         return frame.Ret;
     }
@@ -46,11 +46,9 @@ sealed class Interpreter : Backend
         {
             if (!ctx.Executed.Add(unit))
                 return;
-            int line = ctx.Line;
-            var saved = ctx.Unit;
+            int line = ctx.Position;
             runUnit(ctx , unit);
-            ctx.Line = line;
-            ctx.Unit = saved;
+            ctx.Position = line;
         }
         finally
         {
@@ -151,6 +149,8 @@ sealed class Interpreter : Backend
         public readonly Dictionary<VariableSymbol , int> Slots = new();
         public int Count;
         public UnitInfo Unit = null!;
+        /// <summary>이 파일의 위치가 시작하는 값 (<see cref="UnitInfo.Base"/>)</summary>
+        public int Base => Unit?.Base ?? 0;
         public Type Ret = typeof(object);
         public readonly Dictionary<BExpr , Node> Subst = new(RefEq.Instance);
         /// <summary>yield 블록 안 (문장마다 확인 지점)</summary>
@@ -235,9 +235,9 @@ sealed class Interpreter : Backend
         for (int i = 0 ; i < list.Length ; i++)
         {
             list[i] = stmt(b.Statements[i] , body);
-            list[i].Line = b.Statements[i].Line;
+            list[i].Line = b.Statements[i].Line + body.Base;
         }
-        SNode result = body.Yield > 0 ? new SafeBlock(list) { Line = b.Line } : new Block(list) { Line = b.Line };
+        SNode result = body.Yield > 0 ? new SafeBlock(list) { Line = b.Line + body.Base } : new Block(list) { Line = b.Line + body.Base };
         return result;
     }
 
@@ -254,7 +254,7 @@ sealed class Interpreter : Backend
             case BIf i:
                 return new If(expr(i.Condition , body) , block(i.Then , body) , i.Else is null ? null! : stmt(i.Else , body));
             case BWhile w:
-                return new While(expr(w.Condition , body) , block(w.Body , body)) { Line = w.Line };
+                return new While(expr(w.Condition , body) , block(w.Body , body)) { Line = w.Line + body.Base };
             case BRepeat r:
                 return new Repeat(expr(r.Count , body) , block(r.Body , body));
             case BFor f:
@@ -340,7 +340,7 @@ sealed class Interpreter : Backend
                 body.Subst.Remove(ix.Target);
                 body.Subst.Remove(ix.Index);
                 var store = makeS(def , new[] { element } , readTarget , readIndex , value);
-                setTarget.Line = setIndex.Line = store.Line = a.Line;
+                setTarget.Line = setIndex.Line = store.Line = a.Line + body.Base;
                 return new Block(new[] { setTarget , setIndex , store });
             }
             case BField fl:
@@ -356,7 +356,7 @@ sealed class Interpreter : Backend
                 var value = expr(a.Value , body);
                 body.Subst.Remove(fl.Target);
                 var store = makeS(typeof(AssignField<>) , new[] { fl.Clr } , readTarget , fl.Field.Index , value);
-                setTarget.Line = store.Line = a.Line;
+                setTarget.Line = store.Line = a.Line + body.Base;
                 return new Block(new[] { setTarget , store });
             }
             default:

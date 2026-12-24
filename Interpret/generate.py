@@ -155,8 +155,7 @@ for n in range(0, MAX + 1):
             w(f"        var v{i} = a{i}.Eval(f);")
         call = "fn(" + ", ".join(f"v{i}" for i in range(1, n + 1)) + ")"
         w("        var ctx = f.Ctx;")
-        w("        int line = ctx.Line;")
-        w("        var unit = ctx.Unit;")
+        w("        int line = ctx.Position;")
         if kind == "F":
             w("        R r;")
             w("        if (host)")
@@ -172,8 +171,7 @@ for n in range(0, MAX + 1):
             w("        }")
             w("        else")
             w(f"            r = {call};")
-            w("        ctx.Line = line;")
-            w("        ctx.Unit = unit;")
+            w("        ctx.Position = line;")
             w("        return r;")
         else:
             w("        if (host)")
@@ -189,8 +187,7 @@ for n in range(0, MAX + 1):
             w("        }")
             w("        else")
             w(f"            {call};")
-            w("        ctx.Line = line;")
-            w("        ctx.Unit = unit;")
+            w("        ctx.Position = line;")
             w("        return null;")
         w("    }")
         w("}")

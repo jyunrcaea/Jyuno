@@ -100,6 +100,8 @@ string js = runtime.GenerateJavaScriptFile("main.uno");   // `node main.js`, or 
 - AOT supports threads, ttl and cancellation. Imports work like C/C++ includes: the path must be constant and the import must be at the top level of a file
   (imports with run-time paths or inside functions/blocks are rejected when generating, so nothing is compiled at run time).
   The generated code references the same Jyuno package version; error file names are relative to the main file.
+- AOT builds only when every constant computation is valid: `5 / 0`, `n / 0` or `Convert.ToInt32 "abc"` is a compile error when generating
+  (the other modes report it when the line runs).
 - Use AOT for NativeAOT apps (the interpreter and JIT generate code at run time and do not work there). The compiler is not linked into the executable and Jyuno produces no trimming/AOT warnings there.
   Pass host classes as `AddType(typeof(Api))` so trimming keeps their members; public static fields and properties are accessed directly by the generated code.
 - Native JS: `long`/`ulong` are numbers below 2^53 and BigInt above; boxed numbers remember their type.

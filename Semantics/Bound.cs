@@ -13,6 +13,8 @@ public abstract class BExpr
     public Type Clr = null!;
     /// <summary>마무리 단계를 이미 거침 (같은 노드가 두 곳에 있을 때)</summary>
     public bool Done;
+    /// <summary>계산할 때 일어날수 있는 일 (<see cref="Effects"/>가 처음 볼 때 계산)</summary>
+    internal Effect Effect;
 }
 
 public sealed class BLiteral : BExpr

@@ -30,6 +30,7 @@ sealed class ScriptProgram
         TrackMemory = runtime.MemoryLimit > 0;
         Root = runtime.Root.Clone(null);
         Context = new ExecContext(runtime) { Program = this , Mode = mode };
+        HasThreads = Root.Members.TryGetValue("Jyuno" , out var jyuno) && jyuno is NamespaceSymbol ns && (ns.Members.ContainsKey("Thread") || ns.Members.ContainsKey("Threading"));
     }
 
     public readonly Runtime Runtime;
@@ -38,8 +39,14 @@ sealed class ScriptProgram
     public ConversionMode Conversion;
     /// <summary>값을 만드는 식마다 크기를 셈 (컴파일할 때 <see cref="Runtime.MemoryLimit"/>이 켜져 있었음)</summary>
     public bool TrackMemory;
+    /// <summary>상수 계산이 모두 올발라야 함 (AOT): 다른 방식처럼 실행할 때의 오류로 미루지 않고 컴파일 오류</summary>
+    public bool ValidConstantsOnly;
+    /// <summary>대화형 (조각마다 컴파일해서 앞 조각의 변수를 뒤 조각이 봄)</summary>
+    public bool Interactive;
     public readonly NamespaceSymbol Root;
     public readonly ExecContext Context;
+    /// <summary>스크립트가 스레드를 만들수 있음 (스레드 라이브러리를 넣음). 아니면 이 프로그램의 실행 문맥은 언제나 <see cref="Context"/> 하나</summary>
+    public readonly bool HasThreads;
     // 검사기는 처음 컴파일할 때 만듦 (AOT로 만든 코드를 실행할 때는 만들지 않음)
     Checker? checkerInstance;
     Checker checker => checkerInstance ??= new Checker(this);
@@ -124,7 +131,44 @@ sealed class ScriptProgram
     UnitInfo parse(string source , string? file , UnitInfo? previous = null)
     {
         var syntax = Parser.Parse(source , file , Errors , Runtime.Registry.Names.Where(n => !n.Value.IsGenericTypeDefinition).Select(n => n.Key));
-        return new UnitInfo { File = file , Syntax = syntax , Previous = previous };
+        var unit = new UnitInfo { File = file , Syntax = syntax , Previous = previous };
+        AddPositions(unit , source.Count(c => c is '\n' or '\r') + 2);
+        return unit;
+    }
+
+    // ---------- 실행 위치 (파일 + 줄을 int 하나로) ----------
+
+    readonly List<UnitInfo> positions = new();
+    int nextPosition;
+
+    /// <summary>파일에 위치의 범위를 줌 (줄 수만큼)</summary>
+    public void AddPositions(UnitInfo unit , int lines)
+    {
+        lock (positions)
+        {
+            unit.Base = nextPosition;
+            nextPosition += lines + 1;
+            positions.Add(unit);
+        }
+    }
+
+    /// <summary>AOT로 만든 코드: 만들 때 정한 위치를 그대로 씀</summary>
+    public void SetPositions(IEnumerable<UnitInfo> units)
+    {
+        lock (positions)
+            positions.AddRange(units.OrderBy(u => u.Base));
+    }
+
+    /// <summary>실행 위치의 파일과 줄 (오류가 났을 때만 부름)</summary>
+    public (UnitInfo? unit, int line) Locate(int position)
+    {
+        lock (positions)
+        {
+            for (int i = positions.Count - 1 ; i >= 0 ; i--)
+                if (positions[i].Base <= position)
+                    return (positions[i], position - positions[i].Base);
+        }
+        return (null, position);
     }
 
     /// <summary>처음 파일 (또는 REPL 조각)을 검사하고 마무리. 오류가 있으면 <see cref="JyunoCompileException"/></summary>
@@ -234,6 +278,9 @@ sealed class ScriptProgram
 
     // ---------- 클래스와 구조체의 실행 정보 ----------
 
+    int selectors;
+    Jit.ObjectTypes? objectTypes;
+
     /// <summary>타입의 실행 정보 (Interpret, JIT). 필드 타입이 정해진 뒤에 부름</summary>
     public Execution.ScriptClass RuntimeClass(TypeSymbol t)
     {
@@ -259,9 +306,19 @@ sealed class ScriptProgram
             if (!t.IsInterface)
             {
                 rc.Table = new Delegate?[t.Slots.Count];
-                rc.Resolver = slot => Backend.GetDelegate(Implementation(t , slot));
+                rc.Resolver = slot => Backend.GetMethod(Implementation(t , slot));
                 foreach (var (itf, map) in t.InterfaceSlots)
                     rc.InterfaceSlots[RuntimeClass(itf)] = map;
+            }
+            if (t.IsInterface)
+            {
+                rc.Selector = selectors;
+                selectors += t.Slots.Count;
+            }
+            else if (Mode == ExecutionMode.Jit && Jit.ObjectTypes.Supported && (baseClass is null || baseClass.Layout is not null))
+            {
+                var layout = (objectTypes ??= new Jit.ObjectTypes()).Create(t , (Jit.ObjectLayout?)baseClass?.Layout);
+                rc.SetLayout(layout , (Execution.ScriptObject)layout.Constructor.Invoke(new object[] { rc }));
             }
             t.Runtime = rc;
             return rc;
@@ -390,4 +447,6 @@ abstract class Backend
     public abstract object? RunUnit(UnitInfo unit);
     /// <summary>스크립트 함수를 델리게이트로 (호스트가 부를수 있음)</summary>
     public abstract Delegate GetDelegate(FunctionInstance instance);
+    /// <summary>가상 함수 표에 넣는 델리게이트 (JIT는 첫 매개변수로 실행 문맥을 받음)</summary>
+    public virtual Delegate GetMethod(FunctionInstance instance) => GetDelegate(instance);
 }

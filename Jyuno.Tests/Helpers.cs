@@ -120,11 +120,22 @@ static class J
         Assert.Contains(text , e.Message);
     }
 
+    /// <summary>AOT(Native C#)를 만들 때의 컴파일 오류</summary>
+    public static JyunoCompileException AotCompileError(string code , Action<Runtime>? setup = null)
+    {
+        var rt = NewRuntime();
+        setup?.Invoke(rt);
+        return Assert.Throws<JyunoCompileException>(() => rt.GenerateCSharp(code));
+    }
+
     /// <summary>네 방식 모두 같은 예외 (메시지와 줄도 같음)</summary>
-    public static TException Throws<TException>(string code , Action<Runtime>? setup = null) where TException : Exception
+    /// <param name="aot">AOT에서도 실행 (잘못된 상수 계산은 AOT에서 컴파일 오류라서 실행할수 없음)</param>
+    public static TException Throws<TException>(string code , Action<Runtime>? setup = null , bool aot = true) where TException : Exception
     {
         TException? first = null;
-        var runs = Modes.Select(mode => (Func<object>)(() => Run(code , mode , setup))).Append(() => RunAot(code , setup));
+        var runs = Modes.Select(mode => (Func<object>)(() => Run(code , mode , setup)));
+        if (aot)
+            runs = runs.Append(() => RunAot(code , setup));
         foreach (var run in runs)
         {
             var e = Assert.Throws<TException>(run);

@@ -8,6 +8,31 @@ namespace Jyuno.Execution;
 public static class Values
 {
     /// <summary>
+    /// JIT: 타입을 이미 아는 델리게이트 (확인하지 않음)
+    /// </summary>
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    public static T AsDelegate<T>(Delegate value) where T : class =>
+#if NETSTANDARD2_1
+        (T)(object)value;
+#else
+        System.Runtime.CompilerServices.Unsafe.As<T>(value);
+#endif
+
+    /// <summary><see cref="Show"/>와 같음 (타입을 아는 값: 숫자를 상자에 담지 않음)</summary>
+    public static string ShowOf<T>(T value)
+    {
+        if (typeof(T) == typeof(int))
+            return ((int)(object)value!).ToString(CultureInfo.InvariantCulture);
+        if (typeof(T) == typeof(long))
+            return ((long)(object)value!).ToString(CultureInfo.InvariantCulture);
+        if (typeof(T) == typeof(double))
+            return ((double)(object)value!).ToString("R" , CultureInfo.InvariantCulture);
+        if (typeof(T) == typeof(char))
+            return ((char)(object)value!).ToString();
+        return Show(value);
+    }
+
+    /// <summary>
     /// 출력과 문자열 이어붙이기에 쓰는 모양. 문화권과 관계없이 같습니다.
     /// bool은 <c>true</c>/<c>false</c>, null은 <c>null</c>, 리스트와 배열은 <c>[1, 2, 3]</c>.
     /// </summary>

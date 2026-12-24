@@ -264,6 +264,22 @@ public sealed class FunctionInstance
     /// <summary>본문을 검사할 때 쓰는 타입 매개변수의 값 (속한 타입의 것 포함)</summary>
     public Dictionary<string , JType>? TypeEnv;
     public FuncType FuncType => new(ParamTypes , ReturnType);
+    FunctionSummary? summary;
+    /// <summary>본문의 효과 (마무리가 끝난 뒤에 부름)</summary>
+    internal FunctionSummary Summary
+    {
+        get
+        {
+            if (summary is null)
+            {
+                // 자기를 다시 부르는 함수: 계산하는 동안은 보통 함수로 봄 (호출이 있는 함수는 어차피 그러함)
+                summary = FunctionSummary.Any;
+                summary = new FunctionSummary(Block);
+            }
+            return summary.Value;
+        }
+    }
+    internal bool CopiesElided;
     // 실행 엔진이 쓰는 값
     public object? InterpretCode;
     public object? JitBox;
@@ -368,7 +384,10 @@ public sealed class UnitInfo
     public BodyInfo TopLevel = null!;
     public BBlock Block = null!;
     public bool Checking, Checked;
+    internal bool CopiesElided;
     public int Index;
+    /// <summary>실행 위치 하나로 파일과 줄을 함께 나타내려고 파일마다 겹치지 않게 준 범위의 시작 (위치 = Base + 줄)</summary>
+    public int Base;
     /// <summary>REPL에서 줄마다 만드는 조각 (이전 조각의 이름이 보임)</summary>
     public UnitInfo? Previous;
     public override string ToString() => File ?? "(코드)";
