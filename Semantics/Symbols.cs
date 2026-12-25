@@ -383,6 +383,8 @@ public sealed class UnitInfo
     /// <summary>아직 없는 네임스페이스의 using (같은 파일의 뒤쪽이나 import한 파일이 선언하면 그때 연결)</summary>
     public readonly List<(IReadOnlyList<string> name, Syntax.SourcePos pos)> PendingUsings = new();
     public readonly List<VariableSymbol> Globals = new();
+    /// <summary>최상위의 블록(if, for 등) 안에서 선언한 지역 변수의 이름과 자리 (블록 밖에서 쓰면 알려줌)</summary>
+    internal readonly Dictionary<string , Syntax.SourcePos> BlockLocals = new();
     public BodyInfo TopLevel = null!;
     public BBlock Block = null!;
     public bool Checking, Checked;

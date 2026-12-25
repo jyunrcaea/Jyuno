@@ -54,7 +54,7 @@ sealed partial class Checker
                         bindExpr(a , c);
                     return bad(call);
                 }
-                return invokeDelegate(field(self , fs , false , call.Callee.Pos) , call.Args , c , call.Pos);
+                return invokeDelegate(narrowMember(field(self , fs , false , call.Callee.Pos) , call.Callee , c) , call.Args , c , call.Pos);
             }
             case ScriptPropertySymbol prop:
             {
@@ -67,7 +67,7 @@ sealed partial class Checker
                         bindExpr(a , c);
                     return read;
                 }
-                return invokeDelegate(read , call.Args , c , call.Pos);
+                return invokeDelegate(narrowMember(read , call.Callee , c) , call.Args , c , call.Pos);
             }
             case FunctionSymbol { TypeParams: not null } gf:
                 return callGeneric(gf , call.Args , typeArgs , c , call.Pos);
@@ -134,14 +134,14 @@ sealed partial class Checker
         else if (t.FieldMap.TryGetValue(m.Name , out var fs))
         {
             if (checkAccess(fs , c , m.Pos))
-                return invokeDelegate(field(target , fs , false , m.Pos) , args , c , pos);
+                return invokeDelegate(narrowMember(field(target , fs , false , m.Pos) , m , c) , args , c , pos);
         }
         else if (t.Properties.TryGetValue(m.Name , out var prop))
         {
             // 프로퍼티에 담긴 함수 값을 부름
             var read = readProperty(target , prop , Array.Empty<Expr>() , c , m.Pos);
             if (read is not BError)
-                return invokeDelegate(read , args , c , pos);
+                return invokeDelegate(narrowMember(read , m , c) , args , c , pos);
         }
         else
             error(c , m.Pos , $"'{t.FullName}'에는 '{m.Name}'이(가) 없습니다.");
@@ -237,8 +237,8 @@ sealed partial class Checker
             error(c , e.Pos , $"{constantPlace(c)}에서는 전역 변수를 쓸수 없습니다.");
         checkLambdaHoist(v , c , e.Pos);
         BExpr read = v.Const ? readConst(v , c , e.Pos) : new BVar { Symbol = v , Type = v.Type , Pos = e.Pos };
-        if (c.Narrowed is not null && c.Narrowed.TryGetValue(v , out var narrowed))
-            read = new BConvert { Operand = read , Type = narrowed , Explicit = true , Pos = e.Pos };
+        if (c.Narrowed is not null && c.Narrowed.TryGetValue(new Place(v) , out var narrowed))
+            read = new BConvert { Operand = read , Type = narrowed , Explicit = true , Narrowed = true , Pos = e.Pos };
         return read;
     }
 
@@ -357,21 +357,29 @@ sealed partial class Checker
                 bestScore = score;
             }
         }
-        // 맞는 오버로드가 없으면 C 계열의 넓은 숫자 변환(long → int, int → bool 등)으로 받을수 있는 것 (관대)
-        if (best is null && lenient)
+        // 맞는 오버로드가 없으면 null일수 있는 인자를 null이 아닌 것으로 보고 받을수 있는 것 (기본, 관대),
+        // 그 다음은 C 계열의 넓은 숫자 변환(long → int, int → bool 등)으로 받을수 있는 것 (관대)
+        List<int>? assumed = null;
+        for (int pass = 0 ; best is null && pass < (strict ? 0 : lenient ? 3 : 1) ; pass++)
             foreach (var o in candidates)
             {
-                int score = applicable(o , bound , args , loose: true);
+                var some = pass == 1 ? null : new List<int>();
+                int score = applicable(o , bound , args , loose: pass > 0 , assumed: some);
                 if (score > bestScore)
                 {
                     best = o;
                     bestScore = score;
+                    assumed = some;
                 }
             }
+        if (assumed is not null)
+            foreach (int i in assumed)
+                bound[i] = assumeNonNull(bound[i]! , null , c , args[i].Pos , $"'{lf.FullName}'의 {i + 1}번째 인자") ?? bound[i];
         if (best is null)
         {
             var shown = string.Join(", " , bound.Select((b , i) => b is null ? "(함수)" : b.Type.Find().Show()));
-            error(c , pos , $"'{lf.FullName}'에 ({shown})를 받는 오버로드가 없습니다.");
+            string hint = strict && candidates.Exists(o => applicable(o , bound , args , assumed: new List<int>()) >= 0) ? $" null일수 있는 값입니다. {nullHint}{strictHint}" : "";
+            error(c , pos , $"'{lf.FullName}'에 ({shown})를 받는 오버로드가 없습니다.{hint}");
             foreach (var a in args)
                 if (deferred(a))
                     bindExpr(a , c);
@@ -438,7 +446,8 @@ sealed partial class Checker
     }
 
     // 오버로드가 이 인자들을 받을수 있는지 (점수가 높을수록 잘 맞음, -1이면 안 됨)
-    int applicable(LibraryOverload o , BExpr?[] bound , IReadOnlyList<Expr> args , bool loose = false)
+    // assumed가 있으면 T를 받는 자리의 T?도 받고 그 번호를 넣음 (null이 아닌 것으로 봄)
+    int applicable(LibraryOverload o , BExpr?[] bound , IReadOnlyList<Expr> args , bool loose = false , List<int>? assumed = null)
     {
         if (o.Variadic)
             return 0;
@@ -478,6 +487,11 @@ sealed partial class Checker
                 s = nullable && a is TypeVar { Nullable: true } ? 1 : match(p , a , local);
                 if (s < 0 && loose && looseMatch(p , a , local))
                     s = 0;
+                if (s < 0 && assumed is not null && withoutNull(a) is JType some && (match(p , some , local) >= 0 || loose && looseMatch(p , some , local)))
+                {
+                    s = 0;
+                    assumed.Add(i);
+                }
             }
             if (s < 0)
                 return -1;
@@ -485,6 +499,13 @@ sealed partial class Checker
         }
         return total;
     }
+
+    /// <summary>null일수 있는 타입에서 null을 뺀 모양 (고르기만 하고 타입은 정하지 않음). null일수 없거나 null뿐이면 null</summary>
+    static JType? withoutNull(JType t) => t switch {
+        NullableType n => n.Inner,
+        TypeVar { Nullable: true , Kind: not VarKind.Any } v => new TypeVar(v.Kind) { Min = v.Min , Max = v.Max },
+        _ => null
+    };
 
     /// <summary>C 계열의 넓은 숫자 변환으로만 받을수 있는 인자 (<see cref="Unifier.Arithmetic"/>)</summary>
     static bool looseMatch(Type p , JType a , Dictionary<Type , JType> local)
@@ -503,12 +524,15 @@ sealed partial class Checker
         a = a.Find();
         if (p.IsGenericParameter)
         {
+            bool integral = p.GetCustomAttributes(typeof(IntegralAttribute) , false).Length > 0;
+            bool numeric = p.GetCustomAttributes(typeof(NumericAttribute) , false).Length > 0;
+            // 숫자만 받는 T에는 null일수 있는 숫자를 넣을수 없음 (앞 인자가 아직 정해지지 않은 상수여도)
+            if ((integral || numeric) && a is NullableType or TypeVar { Nullable: true })
+                return -1;
             if (local.TryGetValue(p , out var bound))
                 return Unifier.SameType(bound , a) || a is TypeVar || bound is TypeVar ? 3
                     : implicitConversion(a , bound) ? 1
                     : structurallyCompatible(a , bound) ? 2 : -1;
-            bool integral = p.GetCustomAttributes(typeof(IntegralAttribute) , false).Length > 0;
-            bool numeric = p.GetCustomAttributes(typeof(NumericAttribute) , false).Length > 0;
             if (integral && !(a is TypeVar tv1 ? Unifier.KindAccepts(tv1 , PrimType.Long) && tv1.Kind != VarKind.RealLit : Unifier.IsIntegral(a)))
                 return -1;
             if (numeric && !(a is TypeVar tv2 ? Unifier.KindAccepts(tv2 , PrimType.Double) || Unifier.KindAccepts(tv2 , PrimType.Long) : Unifier.IsNumeric(a)))
@@ -880,7 +904,7 @@ sealed partial class Checker
         lc.CatchVariable = null;
         lc.InCtor = false;
         if (c.Reassigned is not null && c.Narrowed is not null)
-            lc.Narrowed = c.Narrowed.Where(p => !c.Reassigned.Contains(p.Key)).ToDictionary(p => p.Key , p => p.Value);
+            lc.Narrowed = c.Narrowed.Where(p => !p.Key.IsVariable || !c.Reassigned.Contains(p.Key)).ToDictionary(p => p.Key , p => p.Value);
         var node = new BLambda { Body = body , Return = ret , Pos = l.Pos };
         var types = new List<JType>();
         for (int i = 0 ; i < l.Params.Count ; i++)
@@ -909,6 +933,7 @@ sealed partial class Checker
             bindExpressionBody(es , block , lc , "람다");
         else
         {
+            collectLater(l.Body.Statements , scope , nested: true);
             bindStatements(l.Body.Statements , block , lc , topLevel: false);
             finishReturns(lc , l.Body , auto: ret.Find() is TypeVar , l.Pos , "람다");
         }

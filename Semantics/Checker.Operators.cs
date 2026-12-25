@@ -96,6 +96,10 @@ sealed partial class Checker
         }
         var l = bindExpr(b.Left , c);
         var r = bindExpr(b.Right , c);
+        if (isNullLiteral(r))
+            l = unnarrow(l);
+        else if (isNullLiteral(l))
+            r = unnarrow(r);
         return binaryOp(b.Op , l , r , c , b.Pos);
     }
 
@@ -482,6 +486,10 @@ sealed partial class Checker
     /// <param name="wider">오른쪽이 왼쪽의 타입이 아니면 둘을 함께 담는 타입(부모 클래스 등)으로 함 ('??='는 왼쪽의 타입 그대로)</param>
     BExpr bindCoalesce(BExpr l , BExpr r , Ctx c , SourcePos pos , bool wider = false , JType? expected = null)
     {
+        l = unnarrow(l);
+        // 이미 확인한 값 형식의 변수에 '??'를 써도 됨 (C#처럼)
+        if (l is BConvert { Narrowed: true } checkedValue && Unifier.IsValueType(l.Type))
+            l = checkedValue.Operand;
         var node = new BBinary { Op = BinaryOp.Coalesce , Left = l , Right = r , Pos = pos };
         var lt = l.Type.Find();
         JType? inner = lt is NullableType n ? n.Inner : lt is TypeVar { Nullable: true } ? nonNull(l.Type) : null;

@@ -27,8 +27,8 @@ sealed partial class Checker
                 block.Statements.Add(b);
             }
             forgetAssigned(stmt , c , after: true);
-            if (stmt is IfStmt check && i + 1 < statements.Count)
-                narrowRest(check , c , statements , i + 1);
+            if (i + 1 < statements.Count)
+                narrowRest(stmt , c , statements , i + 1);
         }
         c.Narrowed = narrowed;
         c.Reassigned = reassigned;
@@ -75,6 +75,8 @@ sealed partial class Checker
     {
         var inner = c.Copy();
         inner.Scope = new Scope(c.Scope , c.Body);
+        if (c.Body.IsTopLevel)
+            collectLater(block.Statements , inner.Scope , nested: false);
         prepare?.Invoke(inner);
         var b = new BBlock { Line = block.Pos.Line };
         bindStatements(block.Statements , b , inner , topLevel: false);
@@ -143,7 +145,7 @@ sealed partial class Checker
             case WhileStmt w:
             {
                 var cond = condition(w.Condition , c);
-                var loop = narrow(c , nullChecks(w.Condition , c).whenTrue , w.Body);
+                var loop = narrow(insideCheck(c , w.Condition) , nullChecks(w.Condition , c).whenTrue , w.Body);
                 if (ReferenceEquals(loop , c))
                     loop = c.Copy();
                 loop.Loops++;
@@ -235,6 +237,8 @@ sealed partial class Checker
 
     BExpr integral(BExpr x , Ctx c , SourcePos pos , string what)
     {
+        if (withoutNull(x.Type.Find()) is JType some && (Unifier.IsIntegral(some) || some is TypeVar { Kind: VarKind.IntLit or VarKind.Integral }))
+            x = assumeNonNull(x , null , c , pos , what) ?? x;
         var t = x.Type.Find();
         if (t is TypeVar v)
         {
@@ -252,142 +256,20 @@ sealed partial class Checker
     {
         var cond = condition(i.Condition , c);
         var (whenTrue, whenFalse) = nullChecks(i.Condition , c);
-        var thenCtx = narrow(c , whenTrue , i.Then);
+        var branch = insideCheck(c , i.Condition);
+        var thenCtx = narrow(branch , whenTrue , i.Then);
         var then = bindBlock(i.Then , thenCtx);
         c.HasValueReturn |= thenCtx.HasValueReturn;
         BStmt? otherwise = null;
         if (i.Else is not null)
         {
-            var elseCtx = narrow(c , whenFalse , i.Else);
+            var elseCtx = narrow(branch , whenFalse , i.Else);
             otherwise = i.Else is IfStmt ei ? bindIf(ei , elseCtx) : bindBlock((BlockStmt)i.Else , elseCtx);
             if (otherwise is not null)
                 otherwise.Line = i.Else.Pos.Line;
             c.HasValueReturn |= elseCtx.HasValueReturn;
         }
         return new BIf { Condition = cond , Then = then , Else = otherwise };
-    }
-
-    // 조건이 참/거짓일 때 null이 아닌 변수 (x != null, x == null, a && b)
-    (List<VariableSymbol> whenTrue, List<VariableSymbol> whenFalse) nullChecks(Expr cond , Ctx c)
-    {
-        var t = new List<VariableSymbol>();
-        var f = new List<VariableSymbol>();
-        switch (cond)
-        {
-            case BinaryExpr { Op: BinaryOp.Ne or BinaryOp.Eq } b:
-            {
-                Expr? other = b.Right is LiteralExpr { Kind: LiteralKind.Null } ? b.Left : b.Left is LiteralExpr { Kind: LiteralKind.Null } ? b.Right : null;
-                if (other is NameExpr n && lookup(n.Name , c , n.Global , n.Pos , quiet: true) is VariableSymbol v)
-                    (b.Op == BinaryOp.Ne ? t : f).Add(v);
-                break;
-            }
-            case BinaryExpr { Op: BinaryOp.AndAlso } and:
-                t.AddRange(nullChecks(and.Left , c).whenTrue);
-                t.AddRange(nullChecks(and.Right , c).whenTrue);
-                break;
-            case BinaryExpr { Op: BinaryOp.OrElse } or:
-                f.AddRange(nullChecks(or.Left , c).whenFalse);
-                f.AddRange(nullChecks(or.Right , c).whenFalse);
-                break;
-            case UnaryExpr { Op: UnaryOp.Not } not:
-                var inner = nullChecks(not.Operand , c);
-                t.AddRange(inner.whenFalse);
-                f.AddRange(inner.whenTrue);
-                break;
-        }
-        return (t, f);
-    }
-
-    Ctx narrow(Ctx c , List<VariableSymbol> vars , Stmt body)
-    {
-        if (vars.Count == 0)
-            return c;
-        var n = c.Copy();
-        foreach (var v in vars)
-            narrowVariable(n , v , assigns(body , v.Name) , body is BlockStmt || body is IfStmt i && !lambdaAssigns(i.Condition , v.Name));
-        return n;
-    }
-
-    /// <param name="reassigned">좁힌 곳 안에서 그 변수에 대입함: 대입하는 문장까지만 좁힘 (<see cref="forgetAssigned"/>)</param>
-    /// <param name="flows">대입하는 문장을 만나면 좁히기를 그만둘수 있는 곳 (블록)</param>
-    static void narrowVariable(Ctx c , VariableSymbol v , bool reassigned , bool flows)
-    {
-        // 타입이 아직 정해지지 않은 변수는 대입이 타입을 정할수 있으므로 건드리지 않음
-        if (reassigned && (!flows || v.Type.Find() is not NullableType) || nonNull(v.Type) is not JType inner)
-            return;
-        c.Narrowed = c.Narrowed is null ? new() : new(c.Narrowed);
-        c.Narrowed[v] = inner;
-        if (reassigned)
-            c.Reassigned = c.Reassigned is null ? new() { v } : new(c.Reassigned) { v };
-        else if (c.Reassigned?.Contains(v) == true)
-        {
-            c.Reassigned = new(c.Reassigned);
-            c.Reassigned.Remove(v);
-        }
-    }
-
-    /// <summary>
-    /// 좁힌 변수에 대입하는 문장부터는 원래 타입으로. <c>n = n.Next</c>처럼 바로 대입하는 문장의 오른쪽은 대입하기 전이므로 좁힌 그대로
-    /// </summary>
-    static void forgetAssigned(Stmt stmt , Ctx c , bool after)
-    {
-        if (c.Narrowed is null || c.Narrowed.Count == 0)
-            return;
-        List<VariableSymbol>? gone = null;
-        foreach (var v in c.Narrowed.Keys)
-        {
-            bool plain = stmt is AssignStmt { Target: NameExpr } a && !lambdaAssigns(a.Value , v.Name);
-            if (plain == after && assigns(stmt , v.Name))
-                (gone ??= new()).Add(v);
-        }
-        if (gone is null)
-            return;
-        c.Narrowed = new(c.Narrowed);
-        foreach (var v in gone)
-            c.Narrowed.Remove(v);
-    }
-
-    /// <summary><c>if x == null { return }</c> 뒤의 문장에서 x는 null이 아님 (블록이 return, throw, break, continue로 끝날 때)</summary>
-    void narrowRest(IfStmt check , Ctx c , IReadOnlyList<Stmt> statements , int next)
-    {
-        var vars = new List<VariableSymbol>();
-        checkedBy(check , c , vars);
-        foreach (var v in vars.Distinct())
-            narrowVariable(c , v , statements.Skip(next).Any(s => assigns(s , v.Name)) , flows: true);
-    }
-
-    // if가 끝나고 다음 문장으로 왔으면 null이 아닌 변수
-    void checkedBy(IfStmt i , Ctx c , List<VariableSymbol> vars)
-    {
-        var (whenTrue, whenFalse) = nullChecks(i.Condition , c);
-        if (leaves(i.Then))
-        {
-            vars.AddRange(whenFalse.Where(v => i.Else is null || !assigns(i.Else , v.Name)));
-            if (i.Else is IfStmt rest)
-                checkedBy(rest , c , vars);
-        }
-        else if (i.Else is not null && leaves(i.Else))
-            vars.AddRange(whenTrue.Where(v => !assigns(i.Then , v.Name)));
-    }
-
-    // null 가능 타입의 안쪽 타입 (아직 변수인데 null이 들어온 적이 있으면 T?로 정함)
-    static JType? nonNull(JType type)
-    {
-        var t = type.Find();
-        if (t is NullableType n)
-            return n.Inner;
-        if (t is TypeVar { Nullable: true } v)
-        {
-            var inner = new TypeVar(v.Kind) { Min = v.Min , Max = v.Max };
-            v.Nullable = false;
-            var kind = v.Kind;
-            v.Kind = VarKind.Any;
-            if (Unifier.Unify(v , new NullableType(inner)))
-                return inner;
-            v.Nullable = true;
-            v.Kind = kind;
-        }
-        return null;
     }
 
     // 'a.b.c'의 맨 앞 이름 (a). 맨 앞이 이름이 아니면 null
@@ -407,45 +289,46 @@ sealed partial class Checker
     };
 
     // 블록이 그 이름에 대입하는지 (안의 람다가 대입하는 것도: 블록 안에서 부르면 바뀜)
-    static bool assigns(Stmt s , string name) => s switch {
-        AssignStmt a => a.Target is NameExpr n && n.Name == name || lambdaAssigns(a.Target , name) || lambdaAssigns(a.Value , name),
-        VarDeclStmt d => d.Name == name || lambdaAssigns(d.Init , name),
-        ExprStmt e => lambdaAssigns(e.Expr , name),
-        ReturnStmt r => lambdaAssigns(r.Value , name),
-        ThrowStmt t => lambdaAssigns(t.Value , name),
-        BlockStmt b => b.Statements.Any(x => assigns(x , name)),
-        IfStmt i => lambdaAssigns(i.Condition , name) || assigns(i.Then , name) || (i.Else is not null && assigns(i.Else , name)),
-        WhileStmt w => lambdaAssigns(w.Condition , name) || assigns(w.Body , name),
-        RepeatStmt r => lambdaAssigns(r.Count , name) || assigns(r.Body , name),
-        ForStmt f => f.Variable == name || lambdaAssigns(f.Source , name) || assigns(f.Body , name),
-        TtlStmt t => lambdaAssigns(t.Seconds , name) || assigns(t.Body , name),
-        YieldStmt y => assigns(y.Body , name),
-        LockStmt l => lambdaAssigns(l.Target , name) || assigns(l.Body , name),
-        TryStmt t => assigns(t.Body , name) || (t.Catch is not null && assigns(t.Catch , name)) || (t.Finally is not null && assigns(t.Finally , name)),
+    // path: name에서 시작하는 필드의 경로 ("a.Next.Next"면 'a.Next = ...'과 'a.Next.Next = ...'도)
+    static bool assigns(Stmt s , string name , string? path = null) => s switch {
+        AssignStmt a => a.Target is NameExpr n && n.Name == name || path is not null && pathOf(a.Target) is string to && (path == to || path.StartsWith(to + "." , StringComparison.Ordinal)) || lambdaAssigns(a.Target , name , path) || lambdaAssigns(a.Value , name , path),
+        VarDeclStmt d => d.Name == name || lambdaAssigns(d.Init , name , path),
+        ExprStmt e => lambdaAssigns(e.Expr , name , path),
+        ReturnStmt r => lambdaAssigns(r.Value , name , path),
+        ThrowStmt t => lambdaAssigns(t.Value , name , path),
+        BlockStmt b => b.Statements.Any(x => assigns(x , name , path)),
+        IfStmt i => lambdaAssigns(i.Condition , name , path) || assigns(i.Then , name , path) || (i.Else is not null && assigns(i.Else , name , path)),
+        WhileStmt w => lambdaAssigns(w.Condition , name , path) || assigns(w.Body , name , path),
+        RepeatStmt r => lambdaAssigns(r.Count , name , path) || assigns(r.Body , name , path),
+        ForStmt f => f.Variable == name || lambdaAssigns(f.Source , name , path) || assigns(f.Body , name , path),
+        TtlStmt t => lambdaAssigns(t.Seconds , name , path) || assigns(t.Body , name , path),
+        YieldStmt y => assigns(y.Body , name , path),
+        LockStmt l => lambdaAssigns(l.Target , name , path) || assigns(l.Body , name , path),
+        TryStmt t => assigns(t.Body , name , path) || (t.Catch is not null && assigns(t.Catch , name , path)) || (t.Finally is not null && assigns(t.Finally , name , path)),
         _ => false
     };
 
     // 식 안의 람다가 그 이름(람다의 매개변수가 가리지 않은 것)에 대입하는지
-    static bool lambdaAssigns(Expr? e , string name) => e switch {
+    static bool lambdaAssigns(Expr? e , string name , string? path = null) => e switch {
         null => false,
-        LambdaExpr l => !l.Params.Any(p => p.Name == name) && assigns(l.Body , name),
-        MemberExpr m => lambdaAssigns(m.Target , name),
-        IndexExpr ix => lambdaAssigns(ix.Target , name) || ix.Items.Any(x => lambdaAssigns(x , name)),
-        ArrayCreationExpr ac => ac.Items.Any(x => lambdaAssigns(x , name)),
-        SpreadExpr sp => lambdaAssigns(sp.Operand , name),
-        RangeExpr r => lambdaAssigns(r.Start , name) || lambdaAssigns(r.End , name),
-        FromEndExpr fe => lambdaAssigns(fe.Operand , name),
-        CallExpr call => lambdaAssigns(call.Callee , name) || call.Args.Any(a => lambdaAssigns(a , name)),
-        FuncRefExpr fr => lambdaAssigns(fr.Target , name),
-        UnaryExpr u => lambdaAssigns(u.Operand , name),
-        BinaryExpr b => lambdaAssigns(b.Left , name) || lambdaAssigns(b.Right , name),
-        ConditionalExpr ce => lambdaAssigns(ce.Condition , name) || lambdaAssigns(ce.WhenTrue , name) || lambdaAssigns(ce.WhenFalse , name),
-        CastExpr ce => lambdaAssigns(ce.Operand , name),
-        AsExpr ae => lambdaAssigns(ae.Operand , name),
-        NonNullExpr nn => lambdaAssigns(nn.Operand , name),
-        ListExpr le => le.Items.Any(x => lambdaAssigns(x , name)),
-        DictExpr de => de.Keys.Any(x => lambdaAssigns(x , name)) || de.Values.Any(x => lambdaAssigns(x , name)),
-        SwitchExpr sw => lambdaAssigns(sw.Value , name) || sw.Cases.Any(k => lambdaAssigns(k.Constant , name) || k.Body is not null && assigns(k.Body , name)),
+        LambdaExpr l => !l.Params.Any(p => p.Name == name) && assigns(l.Body , name , path),
+        MemberExpr m => lambdaAssigns(m.Target , name , path),
+        IndexExpr ix => lambdaAssigns(ix.Target , name , path) || ix.Items.Any(x => lambdaAssigns(x , name , path)),
+        ArrayCreationExpr ac => ac.Items.Any(x => lambdaAssigns(x , name , path)),
+        SpreadExpr sp => lambdaAssigns(sp.Operand , name , path),
+        RangeExpr r => lambdaAssigns(r.Start , name , path) || lambdaAssigns(r.End , name , path),
+        FromEndExpr fe => lambdaAssigns(fe.Operand , name , path),
+        CallExpr call => lambdaAssigns(call.Callee , name , path) || call.Args.Any(a => lambdaAssigns(a , name , path)),
+        FuncRefExpr fr => lambdaAssigns(fr.Target , name , path),
+        UnaryExpr u => lambdaAssigns(u.Operand , name , path),
+        BinaryExpr b => lambdaAssigns(b.Left , name , path) || lambdaAssigns(b.Right , name , path),
+        ConditionalExpr ce => lambdaAssigns(ce.Condition , name , path) || lambdaAssigns(ce.WhenTrue , name , path) || lambdaAssigns(ce.WhenFalse , name , path),
+        CastExpr ce => lambdaAssigns(ce.Operand , name , path),
+        AsExpr ae => lambdaAssigns(ae.Operand , name , path),
+        NonNullExpr nn => lambdaAssigns(nn.Operand , name , path),
+        ListExpr le => le.Items.Any(x => lambdaAssigns(x , name , path)),
+        DictExpr de => de.Keys.Any(x => lambdaAssigns(x , name , path)) || de.Values.Any(x => lambdaAssigns(x , name , path)),
+        SwitchExpr sw => lambdaAssigns(sw.Value , name , path) || sw.Cases.Any(k => lambdaAssigns(k.Constant , name , path) || k.Body is not null && assigns(k.Body , name , path)),
         _ => false
     };
 
@@ -632,7 +515,7 @@ sealed partial class Checker
     BStmt? bindVarDecl(VarDeclStmt d , Ctx c , bool topLevel)
     {
         VariableSymbol v;
-        if (c.Body.IsTopLevel)
+        if (c.Body.IsTopLevel && c.Scope == c.BodyScope)
         {
             // 최상위의 선언은 미리 만든 전역 변수 (네임스페이스 안이면 그 네임스페이스의 변수)
             var declared = c.Namespace == program.Root ? c.Unit.Root : c.Namespace.Members;
@@ -666,12 +549,16 @@ sealed partial class Checker
         }
         else
         {
-            if (lookupLocal(d.Name , c) is not null)
+            // 언제나 새 지역 변수: 함수와 람다 안이면 그 본문 전체의 것, 최상위의 블록 안이면 그 블록의 것
+            if (lookupLocal(d.Name , c) is VariableSymbol taken)
             {
-                error(c , d.Pos , $"'{d.Name}'은(는) 이미 있는 변수입니다." + constructorHint(d));
+                string hint = constructorHint(d);
+                if (hint == "" && taken.Scope == VarScope.Local && outerHint(d.Name , c) is { Length: > 0 } outer)
+                    hint = $" ({taken.Pos.Line}번째 줄에서 이미 지역 변수로 만들었습니다.{outer})";
+                error(c , d.Pos , $"'{d.Name}'은(는) 이미 있는 변수입니다." + hint);
                 return null;
             }
-            v = declareLocal(d.Name , d.Type is null ? new TypeVar() : resolveType(d.Type , c.Unit , c.Namespace) , c , d.Pos);
+            v = declareLocal(d.Name , d.Type is null ? new TypeVar() : resolveType(d.Type , c.Unit , c.Namespace) , c , d.Pos , ownScope: c.Body.IsTopLevel);
             v.Const = d.Const;
         }
         if (d.Const)
@@ -687,12 +574,17 @@ sealed partial class Checker
         if (d.Init is null)
             return new BAssign { Target = new BVar { Symbol = v , Type = v.Type , Pos = d.Pos } , Value = new BDefault { Type = v.Type , Pos = d.Pos } };
         var expected = d.Type is null ? null : v.Type;
+        var around = initializing;
+        initializing = v.Scope == VarScope.Local ? v : null;
         var value = bindExpr(d.Init , c , expected: expected);
+        initializing = around;
         if (Unifier.IsVoid(value.Type))
         {
             error(c , d.Init.Pos , "반환값이 없는 함수의 결과는 대입할수 없습니다.");
             return null;
         }
+        if (d.Auto)
+            value = keepNullable(value , v.Type , d);
         if (d.Auto)
         {
             // auto는 오른쪽 값의 타입으로 바로 정함
@@ -704,6 +596,7 @@ sealed partial class Checker
 
     BStmt? bindAssign(AssignStmt a , Ctx c)
     {
+        nonNullAssigns.Remove(a);
         BExpr target;
         BBlock? prefix = null;
         if (a.Target is NameExpr n)
@@ -720,6 +613,8 @@ sealed partial class Checker
                 }
                 if (c.Constexpr && c.Body.IsTopLevel)
                     error(c , a.Pos , "constexpr에서는 전역 변수를 쓸수 없습니다.");
+                var type = new TypeVar();
+                value0 = keepNullable(value0 , type , a);
                 var v = declareLocal(n.Name , value0.Type , c , n.Pos);
                 return new BAssign { Target = new BVar { Symbol = v , Type = v.Type , Pos = n.Pos } , Value = value0 };
             }
@@ -755,7 +650,7 @@ sealed partial class Checker
                     return self is null ? null : assignProperty(a , self , prop , Array.Empty<Expr>() , c , n.Pos);
                 }
                 case null:
-                    error(c , n.Pos , $"'{n.Name}'이(가) 없습니다.");
+                    error(c , n.Pos , $"'{n.Name}'이(가) 없습니다." + missingHint(n.Name , n.Global , c));
                     return null;
                 default:
                     error(c , n.Pos , $"'{n.Name}'은(는) 변수가 아니라서 대입할수 없습니다.");
@@ -767,7 +662,9 @@ sealed partial class Checker
             // 1.x처럼 점이 들어간 이름에 처음 대입 ('me.name = 1'): 맨 앞 이름이 없으면 변수를 만들지 않는다고 알려줌
             if (leftmostName(m) is NameExpr { Global: false } head && lookup(head.Name , c , false , head.Pos , quiet: true) is null)
             {
-                error(c , head.Pos , $"'{head.Name}'이(가) 정의되지 않았습니다. (2.0에서 점은 멤버 접근이라 '{dottedText(m)} = ...'은 변수 '{dottedText(m)}'을(를) 만들지 않습니다)");
+                error(c , head.Pos , missingHint(head.Name , false , c) is { Length: > 0 } hint
+                    ? $"'{head.Name}'이(가) 정의되지 않았습니다." + hint
+                    : $"'{head.Name}'이(가) 정의되지 않았습니다. (2.0에서 점은 멤버 접근이라 '{dottedText(m)} = ...'은 변수 '{dottedText(m)}'을(를) 만들지 않습니다)");
                 return null;
             }
             var sym = m.Target is BaseExpr ? null : tryResolveSymbol(m , c);
@@ -910,9 +807,20 @@ sealed partial class Checker
             var right = bindExpr(a.Value , c);
             var current = readAgain(target);
             if (op == BinaryOp.Coalesce)
+            {
                 value = bindCoalesce(current , right , c , a.Pos);
+                if (neverNull(right))
+                    nonNullAssigns.Add(a);
+            }
             else
+            {
+                // null이 아닌 것을 확인한 자리면 좁힌 값으로 계산 (결과도 null이 아님)
+                if (c.Narrowed is not null && current.Type.Find() is NullableType && placeOf(a.Target , c) is Place at && c.Narrowed.TryGetValue(at , out var inner))
+                    current = new BConvert { Operand = current , Type = inner , Explicit = true , Kind = at.IsVariable ? default : ConvKind.NonNull , Narrowed = true , Pos = a.Pos };
                 value = binaryOp(op , current , right , c , a.Pos);
+                if (neverNull(value))
+                    nonNullAssigns.Add(a);
+            }
             // 복합 대입: 결과를 대상의 타입으로 (C#처럼 명시적 변환, 단 오른쪽 값은 대상 타입으로 암시적 변환이 되어야 함)
             var tt = target.Type.Find();
             var vt = value.Type.Find();
@@ -927,6 +835,9 @@ sealed partial class Checker
         {
             var expected = target.Type.Find();
             value = bindExpr(a.Value , c , expected: expected is TypeVar ? null : expected);
+            if (neverNull(value))
+                nonNullAssigns.Add(a);
+            value = keepNullable(value , target.Type , a);
         }
         if (Unifier.IsVoid(value.Type))
         {

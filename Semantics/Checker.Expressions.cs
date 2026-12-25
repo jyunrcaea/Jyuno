@@ -30,7 +30,7 @@ sealed partial class Checker
                 var sym = lookup(n.Name , c , n.Global , n.Pos);
                 if (sym is null)
                 {
-                    error(c , n.Pos , $"'{(n.Global ? "::" : "")}{n.Name}'이(가) 정의되지 않았습니다.");
+                    error(c , n.Pos , $"'{(n.Global ? "::" : "")}{n.Name}'이(가) 정의되지 않았습니다." + missingHint(n.Name , n.Global , c));
                     return bad(e);
                 }
                 return useSymbol(sym , e , c , n.Name , expected);
@@ -54,6 +54,8 @@ sealed partial class Checker
                 if (resolveFailed)
                     return bad(e);
                 var target = bindExpr(m.Target , c);
+                if (m.NullConditional)
+                    target = unnarrow(target);
                 settle(target.Type);
                 // 클래스, 구조체, 인터페이스의 필드와 메서드
                 if (target is not BError && Unifier.UserOf(target.Type) is TypeSymbol ut)
@@ -63,7 +65,9 @@ sealed partial class Checker
                         error(c , m.Pos , $"null일수 있는 값('{target.Type.Find().Show()}')의 멤버는 '?.{m.Name}'로 쓰거나 null을 먼저 확인하세요.");
                         return bad(e);
                     }
-                    return bindUserMember(target , ut , m.Name , m.NullConditional , c , m.Pos , m.TypeArgs);
+                    var member = bindUserMember(target , ut , m.Name , m.NullConditional , c , m.Pos , m.TypeArgs);
+                    var known = narrowMember(member , m , c);
+                    return known != member && known.Type.Find() is FuncType ? invokeDelegate(known , new List<Expr>() , c , m.Pos) : known;
                 }
                 if (target is not BError && !noTypeArgs(m.TypeArgs , m.Name , c , m.Pos))
                     return bad(e);
@@ -158,7 +162,7 @@ sealed partial class Checker
     /// <summary><c>x!</c>: null이면 실행 오류, 아니면 <c>?</c>가 빠진 타입의 값 (이미 null일수 없으면 그대로)</summary>
     BExpr bindNonNull(NonNullExpr e , Ctx c)
     {
-        var operand = bindExpr(e.Operand , c);
+        var operand = bindExpr(e.Operand , withoutNarrowing(e.Operand , c));
         if (operand is BError)
             return operand;
         if (e.Operand is LiteralExpr { Kind: LiteralKind.Null })
@@ -172,18 +176,6 @@ sealed partial class Checker
             return bad(e);
         }
         return new BConvert { Operand = operand , Type = nonNull(operand.Type) ?? operand.Type , Kind = ConvKind.NonNull , Pos = e.Pos };
-    }
-
-    Ctx narrowExpr(Ctx c , List<VariableSymbol> vars)
-    {
-        if (vars.Count == 0)
-            return c;
-        var n = c.Copy();
-        n.Narrowed = c.Narrowed is null ? new() : new(c.Narrowed);
-        foreach (var v in vars)
-            if (nonNull(v.Type) is JType inner)
-                n.Narrowed[v] = inner;
-        return n;
     }
 
     // ---------- 상수 ----------
@@ -240,7 +232,7 @@ sealed partial class Checker
                 var sym = lookup(n.Name , c , n.Global , n.Pos);
                 if (sym is null)
                 {
-                    error(c , n.Pos , $"'{(n.Global ? "::" : "")}{n.Name}'이(가) 정의되지 않았습니다.");
+                    error(c , n.Pos , $"'{(n.Global ? "::" : "")}{n.Name}'이(가) 정의되지 않았습니다." + missingHint(n.Name , n.Global , c));
                     resolveFailed = true;
                 }
                 return sym;
@@ -290,8 +282,8 @@ sealed partial class Checker
                 if (v.Const)
                     return readConst(v , c , e.Pos);
                 BExpr read = new BVar { Symbol = v , Type = v.Type , Pos = e.Pos };
-                if (c.Narrowed is not null && c.Narrowed.TryGetValue(v , out var narrowed))
-                    read = new BConvert { Operand = read , Type = narrowed , Explicit = true , Pos = e.Pos };
+                if (c.Narrowed is not null && c.Narrowed.TryGetValue(new Place(v) , out var narrowed))
+                    read = new BConvert { Operand = read , Type = narrowed , Explicit = true , Narrowed = true , Pos = e.Pos };
                 if (read.Type.Find() is FuncType ft)
                     return invokeDelegate(read , new List<Expr>() , c , e.Pos);
                 if (read.Type.Find() is TypeVar)
@@ -307,7 +299,7 @@ sealed partial class Checker
                 var self = thisRead(c , e.Pos);
                 if (self is null || !checkAccess(fs , c , e.Pos))
                     return bad(e);
-                var read = field(self , fs , false , e.Pos);
+                var read = narrowMember(field(self , fs , false , e.Pos) , e , c);
                 return read.Type.Find() is FuncType ? invokeDelegate(read , new List<Expr>() , c , e.Pos) : read;
             }
             case FunctionSymbol { Owner: not null } method:
@@ -320,7 +312,7 @@ sealed partial class Checker
                 var self = thisRead(c , e.Pos);
                 if (self is null)
                     return bad(e);
-                var read = readProperty(self , prop , Array.Empty<Expr>() , c , e.Pos);
+                var read = narrowMember(readProperty(self , prop , Array.Empty<Expr>() , c , e.Pos) , e , c);
                 return read.Type.Find() is FuncType ? invokeDelegate(read , new List<Expr>() , c , e.Pos) : read;
             }
             case TypeSymbol { IsTemplate: true } gt:
@@ -444,6 +436,8 @@ sealed partial class Checker
             return new BError { Type = PrimType.Int , Pos = index.Pos };
         }
         var idx = bindExpr(index , c);
+        if (withoutNull(idx.Type.Find()) is JType some && (Unifier.IsIntegral(some) || some is TypeVar { Kind: VarKind.IntLit or VarKind.Integral }))
+            idx = assumeNonNull(idx , null , c , index.Pos , what) ?? idx;
         var t = idx.Type.Find();
         if (t is TypeVar v)
         {
@@ -468,8 +462,10 @@ sealed partial class Checker
     /// </summary>
     BExpr coerce(BExpr value , JType target , Ctx c , SourcePos pos , string what)
     {
-        var s = value.Type.Find();
         var t = target.Find();
+        if (Unifier.AcceptsNull(t))
+            value = unnarrow(value);
+        var s = value.Type.Find();
         if (value is BError)
             return value;
         if (ReferenceEquals(s , t))
@@ -517,6 +513,9 @@ sealed partial class Checker
                     return value;
                 }
             }
+            // 숫자 자리(auto n = 1)에 null일수 있는 숫자
+            if (Unifier.NumericVar(tv) && numberish(Unifier.Underlying(s)) && assumeNonNull(value , null , c , pos , what) is BExpr number)
+                return coerce(number , target , c , pos , what);
             error(c , pos , $"{what}의 타입 '{s.Show()}'이(가) '{t.Show()}'와(과) 맞지 않습니다.");
             return value;
         }
@@ -548,6 +547,8 @@ sealed partial class Checker
             {
                 if (numericConstant(value , sv , t , c , pos) is BExpr converted)
                     return converted;
+                if (assumeNonNull(value , t , c , pos , what) is BExpr some)
+                    return coerce(some , t , c , pos , what);
                 if (sv.Nullable && !Unifier.AcceptsNull(t))
                     error(c , pos , $"{what}: null을 '{t.Show()}'에 넣을수 없습니다. null을 넣으려면 '{t.Show()}?'로 선언하세요.");
                 else if (sv.Kind == VarKind.RealLit && t is PrimType { IsIntegral: true })
@@ -573,15 +574,53 @@ sealed partial class Checker
             return value;
         if (lenient && arithmetic(value , t , c , pos) is BExpr loose)
             return loose;
-        string hint = Unifier.UserOf(t) is TypeSymbol ut && (Unifier.UserOf(s) is { IsStruct: false } || Unifier.IsObject(Unifier.Underlying(s))) && !ut.IsStruct
-            ? $" 'x -> {ut.Name}'로 바꾸세요. (실패하면 null)"
-            : s is NullableType { Inner: var inside } && t is not NullableType && implicitConversion(inside , t)
-                ? " null일수 있는 값입니다. null을 먼저 확인하거나 'x ?? 기본값', null이 아닌 것이 확실하면 'x!'로 쓰세요."
+        if (assumeNonNull(value , t , c , pos , what) is BExpr assumed)
+            return coerce(assumed , t , c , pos , what);
+        string hint = s is NullableType { Inner: var inside } && t is not NullableType && implicitConversion(inside , t)
+            ? $" null일수 있는 값입니다. {nullHint}" + strictHint
+            : Unifier.UserOf(t) is TypeSymbol ut && (Unifier.UserOf(s) is { IsStruct: false } || Unifier.IsObject(Unifier.Underlying(s))) && !ut.IsStruct
+                ? $" 'x -> {ut.Name}'로 바꾸세요. (실패하면 null)"
             : Unifier.Explicit(s , t) && Unifier.UserOf(t) is null ? $" ({t.Show()})x 처럼 형변환하세요." + conversionHint()
             : Unifier.Underlying(t) is PrimType { Kind: Prim.Bool } && Unifier.Arithmetic(s , t) ? " 'x != 0'처럼 비교하세요." + conversionHint()
             : Unifier.Arithmetic(s , t) ? conversionHint() : "";
         error(c , pos , $"{what}: '{s.Show()}'을(를) '{t.Show()}'(으)로 바꿀수 없습니다.{hint}");
         return value;
+    }
+
+    const string nullHint = "null을 먼저 확인하거나 'x ?? 기본값', null이 아닌 것이 확실하면 'x!'로 쓰세요.";
+    string strictHint => strict ? " (형변환 옵션이 엄격이라 자동으로 바뀌지 않습니다)" : "";
+
+    /// <summary>
+    /// null일수 있는 값(<c>T?</c>)을 null이 아닌 타입이 필요한 곳에 넣음: 엄격은 안 됨(null을 돌려주고 부른 쪽이 오류),
+    /// 기본은 경고하고 바꿈, 관대는 그냥 바꿈. 바꾼 값은 <c>x!</c>와 같으므로 실행할 때 정말 null이면 그 자리에서 오류입니다.
+    /// 안쪽 타입도 <paramref name="target"/>에 맞지 않거나 null일수 없는 값이면 null (<paramref name="target"/>이 null이면 안쪽 타입 그대로)
+    /// </summary>
+    BExpr? assumeNonNull(BExpr value , JType? target , Ctx c , SourcePos pos , string what)
+    {
+        var s = value.Type.Find();
+        var t = target?.Find();
+        if (strict || value is BError || t is not null && Unifier.AcceptsNull(t))
+            return null;
+        string shown = s.Show();
+        JType inner;
+        if (s is NullableType n)
+        {
+            inner = n.Inner;
+            if (t is not null && !(inner.Find() is TypeVar v ? Unifier.KindAccepts(v , t)
+                : Unifier.SameType(inner , t) || implicitConversion(inner , t) || structurallyCompatible(inner , t) || lenient && Unifier.Arithmetic(inner , t)))
+                return null;
+        }
+        // null과 상수가 섞인 값 (c ? 1 : null). null뿐인 값은 언제나 오류이므로 바꾸지 않음
+        else if (s is TypeVar { Nullable: true , Kind: not VarKind.Any } && nonNull(s) is JType number)
+        {
+            inner = number;
+            shown = (t ?? number).Show() + "?";
+        }
+        else
+            return null;
+        if (!lenient)
+            warning(c , pos , $"{what}: null일수 있는 '{shown}' 값을 '{(t ?? inner).Show()}'(으)로 바꿉니다. null이면 실행 중에 오류가 납니다. {nullHint}");
+        return new BConvert { Operand = value , Type = inner , Kind = ConvKind.NonNull , Pos = pos };
     }
 
     // ---------- 형변환 옵션 (Runtime.Conversion) ----------

@@ -52,6 +52,8 @@ sealed class ScriptProgram
     Checker checker => checkerInstance ??= new Checker(this);
 
     public readonly List<Diagnostic> Errors = new();
+    /// <summary>성공한 컴파일(실행 중 import와 호스트가 만든 인스턴스 포함)의 경고</summary>
+    public readonly List<Diagnostic> Warnings = new();
     public readonly List<UnitInfo> PendingUnits = new();
     public readonly List<FunctionInstance> PendingInstances = new();
     /// <summary>타입과 변환은 채웠지만 상수 부분을 아직 미리 계산하지 않은 함수</summary>
@@ -235,8 +237,31 @@ sealed class ScriptProgram
     /// <summary>처음 파일 (또는 REPL 조각)을 검사하고 마무리. 오류가 있으면 <see cref="JyunoCompileException"/></summary>
     public UnitInfo CompileUnit(string source , string? file , bool interactive = false , UnitInfo? previous = null)
     {
+        return compile(() => compileUnit(source , file , interactive , previous));
+    }
+
+    /// <summary>한번에 하나씩 컴파일하고, 끝나면 (잠금을 푼 뒤에) 새로 생긴 경고를 <see cref="Runtime.OnWarning"/>에 알림</summary>
+    T compile<T>(Func<T> work)
+    {
+        T result;
+        Diagnostic[] found;
         lock (CompileLock)
-            return compileUnit(source , file , interactive , previous);
+        {
+            int before = Warnings.Count;
+            result = work();
+            found = Warnings.Skip(before).ToArray();
+        }
+        if (Runtime.OnWarning is Action<Diagnostic> report)
+            foreach (var w in found)
+                report(w);
+        return result;
+    }
+
+    /// <summary>경고의 복사본 (<paramref name="from"/>번째부터)</summary>
+    public IReadOnlyList<Diagnostic> WarningsFrom(int from)
+    {
+        lock (CompileLock)
+            return Warnings.Skip(from).ToArray();
     }
 
     UnitInfo compileUnit(string source , string? file , bool interactive , UnitInfo? previous)
@@ -300,7 +325,7 @@ sealed class ScriptProgram
     sealed class Snapshot
     {
         readonly ScriptProgram p;
-        readonly int instances, functions, globals, consts, plainReads, errors, types;
+        readonly int instances, functions, globals, consts, plainReads, errors, warnings, types;
         readonly NamespaceSymbol root;
         /// <summary>그때까지 불러온 파일 (실패한 컴파일 중에 불러온 파일은 되돌릴 때 잊음)</summary>
         readonly HashSet<string> files;
@@ -315,6 +340,7 @@ sealed class ScriptProgram
             consts = p.Consts.Count;
             plainReads = p.PlainReads.Count;
             errors = p.Errors.Count;
+            warnings = p.Warnings.Count;
             root = p.Root.Clone(null);
         }
         public void Restore()
@@ -335,6 +361,7 @@ sealed class ScriptProgram
             p.PendingFolds.Clear();
             p.PendingUnits.Clear();
             p.Errors.RemoveRange(errors , p.Errors.Count - errors);
+            p.Warnings.RemoveRange(warnings , p.Warnings.Count - warnings);
             root.RestoreInto(p.Root);
             // 되돌린 컴파일이 불러온 파일: 그 함수와 전역 변수도 지웠으므로 다음 import는 처음부터 다시 검사
             foreach (var key in p.files.Keys.Where(k => !files.Contains(k)).ToList())
@@ -453,8 +480,7 @@ sealed class ScriptProgram
     /// <summary>경로에 변수를 쓴 import: 실행 중에 불러와 컴파일 (한번 불러온 파일은 다시 쓰지 않음)</summary>
     public UnitInfo ImportAtRunTime(string written , UnitInfo importer)
     {
-        lock (CompileLock)
-            return importAtRunTime(written , importer);
+        return compile(() => importAtRunTime(written , importer));
     }
 
     UnitInfo importAtRunTime(string written , UnitInfo importer)
@@ -465,14 +491,13 @@ sealed class ScriptProgram
         if (importing.Contains(req.FullPath))
             throw new JyunoException($"순환 import입니다: {Path.GetFileName(req.FullPath)}");
         string source = load(req);
-        return CompileUnit(source , req.FullPath);
+        return compileUnit(source , req.FullPath , interactive: false , previous: null);
     }
 
     /// <summary>호스트가 델리게이트 타입으로 달라고 한 함수의 인스턴스 (만들수 없으면 null)</summary>
     public FunctionInstance? InstantiateForHost(FunctionSymbol f , FuncType type)
     {
-        lock (CompileLock)
-            return instantiateForHost(f , type);
+        return compile(() => instantiateForHost(f , type));
     }
 
     FunctionInstance? instantiateForHost(FunctionSymbol f , FuncType type)

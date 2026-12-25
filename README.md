@@ -30,6 +30,8 @@ Jyuno 스크립트는 프로그램이 넣어준 함수만 쓸수 있으므로, �
 - 사용자 제네릭 `T Max<INumber T> { T a, T b => ... }`, `class Box<T> { ... }`, `interface ISource<T> { ... }`: 타입 인자는 부를 때 추론하고 못 하면 `Max<int> a b`. 제약은 꺾쇠 안에 `<IEnumerable T, struct U, class V>` (`where` 없음). .NET 7+ generic math 인터페이스(`INumberBase`, `INumber` 등)는 netstandard2.1 빌드에서도 Jyuno가 대신 제공
 - `private` 멤버, 프로퍼티 `int Day, get { day }, private set { x => day = x }`, 인덱서 `bool this[], get { i => ... }`, 식 하나인 본문의 `return` 생략 `auto Twice { x => x * 2 }` (preview.5)
 - 형변환 옵션 `Runtime.Conversion`: 기본(`Widening`)은 C#처럼 넓어지는 변환만 자동(`int` → `long`, `int` → `double`, `char` → `int`), 엄격(`Strict`)은 타입이 다른 숫자끼리 모두 형변환을 적음, 관대(`Lenient`)는 C 계열처럼 좁아지는 쪽(`int i = someLong`)과 숫자 ↔ `bool`(`bool on = 2`, `if count { }`, `true + 1`)도 자동. AOT와 Native JS를 만들 때도 같은 옵션
+- null을 확인하지 않은 값을 null이 아닌 타입에 넣기 (`string s = Console.ReadLine`): 엄격은 오류, 기본은 경고(`Script.Warnings`, `Runtime.OnWarning`)하고 변환, 관대는 그냥 변환. 정말 null이면 그 줄에서 실행 오류. 필드(`a.Next`)도 null을 확인한 뒤에는 `?`가 빠진 타입
+- 선언(`auto x`, `int x`)은 언제나 지역 변수: 같은 이름의 전역 변수가 있어도 바뀌지 않고, 최상위의 `if`, `for` 블록 안에서 선언한 변수는 그 블록에만 있음. 선언하지 않은 `x = 값`은 전처럼 같은 이름의 전역 변수를 바꿈
 - 표준 API: Dictionary 리터럴 `["a": 1]`과 HashSet, Queue, Stack, PriorityQueue, 크기 제한 없는 정수 `bigint`(`10n`), Json(`Parse`, `Stringify`, 타입으로 읽는 `Deserialize`), `DateTime`/`TimeSpan`/`Stopwatch`, `String.Format`과 `StringBuilder`, 시드를 정한 `Random.New 42`, Base64, SHA-256 (프리뷰)
 
 언어 문법은 [Language/README.md](Language/README.md)를 보세요.
@@ -88,7 +90,8 @@ object? result = script.Run();                       // 최상위의 return 값
 | `MemoryLimit` | 실행 한 번이 만드는 값의 어림 크기 합계 상한 (바이트, 기본 0 = 끔). 넘으면 `JyunoLimitException` (아래) |
 | `Import`, `ImportBase` | import 허용 설정 (아래) |
 | `DefaultMode` | 실행 방식의 기본값 (Interpret) |
-| `Conversion` | 숫자, `char`, `bool` 사이의 암묵적 형변환 규칙 (아래) |
+| `Conversion` | 숫자, `char`, `bool` 사이와 `T?` → `T`의 암묵적 형변환 규칙 (아래) |
+| `OnWarning` | 컴파일 경고마다 부르는 함수 (`Action<Diagnostic>`, 기본 null) |
 | `Compile(source, file, mode)`, `CompileFile(path, mode)`, `Run(source)` | 컴파일과 실행 |
 | `CreateRepl(mode)` | 대화형 실행 (아래) |
 
@@ -109,9 +112,9 @@ Score += 10
 
 ### 형변환 옵션 (ConversionMode)
 ```cs
-runtime.Conversion = ConversionMode.Widening;   // 기본값: C#처럼 넓어지는 변환만 자동 (int → long, int → double, char → int)
-runtime.Conversion = ConversionMode.Strict;     // 엄격: 타입이 다른 숫자는 넓어지든 좁아지든 (long)x 처럼 형변환
-runtime.Conversion = ConversionMode.Lenient;    // 관대: C 계열처럼 좁아지는 쪽(잘림)과 숫자 ↔ bool도 자동
+runtime.Conversion = ConversionMode.Widening;   // 기본값: C#처럼 넓어지는 변환만 자동 (int → long, int → double, char → int), T? → T는 경고하고 변환
+runtime.Conversion = ConversionMode.Strict;     // 엄격: 타입이 다른 숫자는 넓어지든 좁아지든 (long)x 처럼 형변환, T? → T는 오류
+runtime.Conversion = ConversionMode.Lenient;    // 관대: C 계열처럼 좁아지는 쪽(잘림)과 숫자 ↔ bool, T? → T도 자동
 ```
 - 컴파일할 때 쓰는 규칙이라서 Interpret, JIT, AOT, Native JS의 결과가 같습니다. 바꾼 뒤에 컴파일한 스크립트부터 적용됩니다.
 - `GenerateCSharp`와 `GenerateJavaScript`도 런타임의 옵션을 쓰고, `CSharpOptions.Conversion`, `JavaScriptOptions.Conversion`으로 따로 정할 수도 있습니다.
@@ -124,6 +127,7 @@ runtime.Conversion = ConversionMode.Lenient;    // 관대: C 계열처럼 좁아
 | `GetFunction<TDelegate>(name)` | 스크립트 함수를 델리게이트로 (`auto` 함수는 그 타입으로 새로 만듦) |
 | `GetGlobal(name)`, `SetGlobal(name, value)` | 전역 변수 (네임스페이스의 변수는 `"Game.score"`처럼 점이 있는 이름) |
 | `Mode` | 실행 방식 |
+| `Warnings` | 컴파일 경고 (`Diagnostic`마다 파일, 줄, 칸, 메시지) |
 
 한 `Script`를 여러 스레드에서 동시에 실행하지 마세요. (전역 변수와 실행 상태를 함께 씁니다) 스크립트가 `Jyuno.Thread`로 만든 스레드는 괜찮습니다.
 
@@ -219,6 +223,7 @@ Console.WriteLine(script.MemoryUsed);     // 마지막 실행이 만든 값의 �
 
 ### 실행 중단과 오류
 - 컴파일 오류: `JyunoCompileException` (`Errors`에 오류마다 파일, 줄, 칸)
+- 컴파일 경고: 컴파일과 실행은 그대로 됩니다. `Script.Warnings`(REPL은 마지막 조각의 `ReplSession.Warnings`)로 보거나 `runtime.OnWarning = w => Console.Error.WriteLine(w)`처럼 받습니다. `OnWarning`은 실행 중의 `import`와 AOT, Native JS 코드를 만들 때의 경고도 받습니다.
 - 스크립트의 실행 오류: `JyunoException` (`Line`, `File`). 스크립트의 `catch`로 잡을수 있음
 - 잡지 않은 `throw`: `JyunoThrownException` (`Value`)
 - 한도(호출 깊이, 스택, 스레드 수, 문자열 길이, 원소 수, bigint 비트 수, Json 깊이, 메모리): `JyunoLimitException`. 스크립트가 잡을수 없음
