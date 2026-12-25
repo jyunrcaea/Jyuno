@@ -269,4 +269,26 @@ public class SelfHostTests
             Jyuno.Console.WriteLine (S 4)
             """ , "큰 짝수");
     }
+
+    [Fact]
+    public void EmptyIfInNestedTry()
+    {
+        // 할 일이 없는 if가 겹친 try의 처음에 있으면 .NET 11의 JIT(clrjit)가 죽어서 프로세스가 끝났음
+        J.Lines("""
+            using Jyuno
+            int F { int n =>
+                try {
+                    if (n + 3) > 1 { }
+                    try {
+                        Console.WriteLine "본문"
+                    } catch e {
+                    } finally {
+                    }
+                } finally {
+                }
+                return n
+            }
+            Console.WriteLine (F 4)
+            """ , "본문" , "4");
+    }
 }
