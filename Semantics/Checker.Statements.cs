@@ -10,12 +10,54 @@ sealed partial class Checker
         {
             if (lambdaDefinitions.Remove(stmt , out var defined))
                 lambdaPending.Remove(defined);
+            if (topLevel && c.Body.IsTopLevel && stmt is NamespaceDecl ns)
+            {
+                bindNamespaceVariables(ns , c.Namespace , block , c);
+                continue;
+            }
             var b = bindStatement(stmt , c , topLevel);
             if (b is not null)
             {
                 b.Line = stmt.Pos.Line;
                 block.Statements.Add(b);
             }
+        }
+    }
+
+    /// <summary>
+    /// 네임스페이스 안의 변수 선언과 대입: 파일의 최상위 코드에서 그 네임스페이스 블록의 자리에 위에서부터 실행함.
+    /// 이름은 그 네임스페이스 기준으로 찾음 (함수 안에서처럼 지금 네임스페이스 → 바깥 네임스페이스 → 파일의 전역 이름 ...)
+    /// </summary>
+    void bindNamespaceVariables(NamespaceDecl decl , NamespaceSymbol outer , BBlock block , Ctx c)
+    {
+        NamespaceSymbol? ns = outer;
+        foreach (var part in decl.Name)
+            ns = ns is not null && ns.Members.TryGetValue(part , out var m) ? m as NamespaceSymbol : null;
+        if (ns is null || ns.Enum is not null)
+            return; // 선언할 때 이미 오류
+        var inner = c.Copy();
+        inner.Namespace = ns;
+        inner.Interactive = false;
+        foreach (var stmt in decl.Body.Statements)
+        {
+            if (stmt is NamespaceDecl n)
+            {
+                bindNamespaceVariables(n , ns , block , c);
+                continue;
+            }
+            // 선언할 때 오류였던 이름 (함수나 타입과 겹침)은 다시 알리지 않음
+            string? name = stmt switch {
+                VarDeclStmt { Const: false } d => d.Name,
+                AssignStmt { Target: NameExpr { Global: false } t , Op: null } => t.Name,
+                _ => null
+            };
+            if (name is null || !ns.Members.TryGetValue(name , out var sym) || sym is not VariableSymbol { Const: false })
+                continue;
+            var b = stmt is VarDeclStmt vd ? bindVarDecl(vd , inner , topLevel: true) : bindAssign((AssignStmt)stmt , inner);
+            if (b is null)
+                continue;
+            b.Line = stmt.Pos.Line;
+            block.Statements.Add(b);
         }
     }
 
@@ -513,8 +555,9 @@ sealed partial class Checker
         VariableSymbol v;
         if (c.Body.IsTopLevel)
         {
-            // 최상위의 선언은 미리 만든 전역 변수
-            if (c.Unit.Root.TryGetValue(d.Name , out var existing) && existing is VariableSymbol gv
+            // 최상위의 선언은 미리 만든 전역 변수 (네임스페이스 안이면 그 네임스페이스의 변수)
+            var declared = c.Namespace == program.Root ? c.Unit.Root : c.Namespace.Members;
+            if (declared.TryGetValue(d.Name , out var existing) && existing is VariableSymbol gv
                 && gv.Scope == VarScope.Global && gv.Unit == c.Unit && gv.Pos == d.Pos)
                 v = gv;
             else
