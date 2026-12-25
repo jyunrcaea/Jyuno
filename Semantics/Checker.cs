@@ -190,12 +190,19 @@ sealed partial class Checker
                     else
                         declareNamespaceConst(unit , (VarDeclStmt)stmt , ns);
                     break;
+                case VarDeclStmt d when !topLevel:
+                    // 네임스페이스의 변수 (전역 변수처럼 쓰고, 밖에서는 'Ns.x')
+                    declareNamespaceVariable(unit , d.Name , d.Pos , d.Type , ns , declaration: true , d.Private);
+                    break;
+                case AssignStmt { Target: NameExpr { Global: false } n , Op: null } a when !topLevel:
+                    declareNamespaceVariable(unit , n.Name , n.Pos , null , ns , declaration: false , a.Private);
+                    break;
                 case EnumDecl e:
                     declareEnum(unit , e , ns , topLevel);
                     break;
                 default:
                     if (!topLevel)
-                        error(unit , stmt.Pos , "네임스페이스 안에는 함수, 타입, enum, 네임스페이스, const, constexpr만 쓸수 있습니다.");
+                        error(unit , stmt.Pos , "네임스페이스 안에는 함수, 타입, enum, 네임스페이스, 변수 선언과 대입(x = 값), const, constexpr만 쓸수 있습니다.");
                     break;
             }
             usingsAllowed = false;
@@ -513,6 +520,48 @@ sealed partial class Checker
         };
         unit.Root[name] = sym;
         unit.Exports[name] = sym;
+        unit.Globals.Add(sym);
+        program.Globals.Add(sym);
+    }
+
+    /// <summary>
+    /// 네임스페이스 안의 변수 (<c>namespace Game { int score = 0 }</c>): 전역 변수와 같이 프로그램에 하나이고,
+    /// 네임스페이스 안(안쪽 네임스페이스 포함)에서는 짧은 이름, 밖에서는 <c>Game.score</c>로 씀.
+    /// 값은 실행이 그 네임스페이스 블록에 왔을 때 위에서부터 넣음 (그 전에는 타입의 기본값).
+    /// 네임스페이스 안의 <c>x = 값</c>은 바깥 이름에 대입하지 않고 그 네임스페이스의 변수를 만듦 (이미 있으면 대입)
+    /// </summary>
+    void declareNamespaceVariable(UnitInfo unit , string name , SourcePos pos , TypeSyntax? typeSyntax , NamespaceSymbol ns , bool declaration , bool isPrivate)
+    {
+        if (isPrivate)
+        {
+            error(unit , pos , "네임스페이스의 변수에는 private을 쓸수 없습니다. (private은 클래스와 구조체의 필드에만)");
+            return;
+        }
+        if (ns.Members.TryGetValue(name , out var existing))
+        {
+            if (existing is VariableSymbol { Const: false , Scope: VarScope.Global } ev)
+            {
+                // REPL: 이전 조각의 변수를 다시 선언하면 새 변수로 가림
+                bool replace = declaration && unit.Previous is not null && ev.Unit != unit;
+                if (!replace)
+                {
+                    // 대입이면 그 변수에 대입 (검사할 때), 같은 파일의 두번째 선언은 검사할 때 오류
+                    if (declaration && ev.Unit != unit)
+                        error(unit , pos , $"'{ns.FullName}.{name}'이(가) 이미 있습니다.");
+                    return;
+                }
+            }
+            else
+            {
+                error(unit , pos , $"'{name}'이(가) 이미 있습니다.");
+                return;
+            }
+        }
+        var sym = new VariableSymbol {
+            Name = name , Scope = VarScope.Global , Pos = pos , Unit = unit ,
+            Type = (typeSyntax is null ? null : tryResolveType(typeSyntax , unit , ns)) ?? new TypeVar()
+        };
+        ns.Members[name] = sym;
         unit.Globals.Add(sym);
         program.Globals.Add(sym);
     }

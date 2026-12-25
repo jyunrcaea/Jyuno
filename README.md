@@ -122,7 +122,7 @@ runtime.Conversion = ConversionMode.Lenient;    // 관대: C 계열처럼 좁아
 |---|---|
 | `Run(CancellationToken)` | 전역 변수를 처음 상태로 두고 처음부터 실행. 최상위의 `return` 값을 돌려줌 |
 | `GetFunction<TDelegate>(name)` | 스크립트 함수를 델리게이트로 (`auto` 함수는 그 타입으로 새로 만듦) |
-| `GetGlobal(name)`, `SetGlobal(name, value)` | 전역 변수 |
+| `GetGlobal(name)`, `SetGlobal(name, value)` | 전역 변수 (네임스페이스의 변수는 `"Game.score"`처럼 점이 있는 이름) |
 | `Mode` | 실행 방식 |
 
 한 `Script`를 여러 스레드에서 동시에 실행하지 마세요. (전역 변수와 실행 상태를 함께 씁니다) 스크립트가 `Jyuno.Thread`로 만든 스레드는 괜찮습니다.
