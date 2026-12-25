@@ -461,7 +461,7 @@ public class NullTests
     public void LambdaAssigningInsideIfStopsNarrowing()
     {
         // if 블록 안의 람다가 변수에 대입하면 (블록 안에서 부를수 있으므로) 좁히지 않음
-        J.CompileErrorContains("""
+        J.CompileErrorContains(J.Strict , """
             long? x = 5
             if x != null {
                 f = { x = null }
@@ -469,7 +469,7 @@ public class NullTests
                 long y = x
             }
             """ , "'long?'");
-        J.CompileErrorContains("""
+        J.CompileErrorContains(J.Strict , """
             void Run { f => f }
             long? x = 5
             if x != null {

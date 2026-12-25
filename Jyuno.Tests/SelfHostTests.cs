@@ -59,7 +59,7 @@ public class SelfHostTests
             """;
         Assert.Equal("[a]\n[]\n[b]\n3\nend\ntrue\n" , J.Output(code , input: "a\n\nb"));
         J.CompileErrorContains("Jyuno.Console.WriteLine Jyuno.Console.ReadLine.Length" , "null일수 있는 값('string?')의 멤버는 '?.Length'로 쓰거나 null을 먼저 확인하세요.");
-        J.CompileErrorContains("string s = Jyuno.Console.ReadLine" , "'x ?? 기본값'");
+        J.CompileErrorContains(J.Strict , "string s = Jyuno.Console.ReadLine" , "'x ?? 기본값'");
     }
 
     static readonly Dictionary<string , string> files = new()

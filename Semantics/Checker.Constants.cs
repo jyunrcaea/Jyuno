@@ -118,8 +118,8 @@ sealed partial class Checker
                 } };
             read = new BVar { Symbol = v , Type = type , Pos = pos };
         }
-        if (c.Narrowed is not null && c.Narrowed.TryGetValue(v , out var narrowed) && read.Type.Find() is NullableType)
-            read = new BConvert { Operand = read , Type = narrowed , Explicit = true , Pos = pos };
+        if (c.Narrowed is not null && c.Narrowed.TryGetValue(new Place(v) , out var narrowed) && read.Type.Find() is NullableType)
+            read = new BConvert { Operand = read , Type = narrowed , Explicit = true , Narrowed = true , Pos = pos };
         return read;
     }
 

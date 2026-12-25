@@ -35,12 +35,14 @@ sealed partial class Checker
         public VariableSymbol Value = null!;
         public BSwitchValue Init = null!;
         /// <summary>본문마다 하나: 고르는 조건 (기본 케이스는 null), 그 안에서 null이 아닌 변수</summary>
-        public readonly List<(BExpr? condition, SwitchCase body, List<VariableSymbol> notNull)> Arms = new();
+        public readonly List<(BExpr? condition, SwitchCase body, List<Place> notNull)> Arms = new();
     }
 
     SwitchArms bindCases(SwitchExpr s , Ctx c)
     {
         var operand = bindExpr(s.Value , c);
+        if (s.Cases.Any(k => k.Constant is LiteralExpr { Kind: LiteralKind.Null }))
+            operand = unnarrow(operand);
         if (Unifier.IsVoid(operand.Type))
         {
             error(c , s.Value.Pos , "반환값이 없는 함수의 결과는 switch의 값으로 쓸수 없습니다.");
@@ -51,7 +53,7 @@ sealed partial class Checker
         c.Body.Locals.Add(v);
         var result = new SwitchArms { Value = v , Init = new BSwitchValue { Operand = operand , Type = operand.Type , Pos = s.Value.Pos } };
         // null일수 있는 변수: 앞의 null 케이스에 맞지 않았거나 null이 아닌 상수와 같으면 null이 아님
-        var subject = s.Value is NameExpr n ? lookup(n.Name , c , n.Global , n.Pos , quiet: true) as VariableSymbol : null;
+        Place? subject = placeOf(s.Value , c);
         bool nullTaken = false, groupNull = false, groupNullable = false;
         var tests = new List<BExpr>();
         foreach (var k in s.Cases)
@@ -77,9 +79,9 @@ sealed partial class Checker
             if (k.Body is null)
                 continue; // 다음 케이스로 이어짐
             bool matched = k.Constant is not null;
-            var notNull = new List<VariableSymbol>();
-            if (subject is not null && (nullTaken || matched && !groupNullable))
-                notNull.Add(subject);
+            var notNull = new List<Place>();
+            if (subject is Place checkedPlace && (nullTaken || matched && !groupNullable))
+                notNull.Add(checkedPlace);
             result.Arms.Add((matched ? any(tests , 0 , tests.Count) : null, k, notNull));
             nullTaken |= groupNull;
             groupNull = groupNullable = false;

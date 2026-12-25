@@ -24,6 +24,11 @@ sealed partial class Checker
         public readonly Scope? Parent;
         public readonly BodyInfo Body;
         public readonly Dictionary<string , VariableSymbol> Vars = new();
+        /// <summary>
+        /// 이 영역의 뒤쪽에서 선언하는(<c>auto x</c>, <c>int x</c>) 지역 변수의 이름과 자리.
+        /// 그 앞에서 써도 같은 이름의 전역 변수나 필드가 아님 (전역 변수가 있는지에 따라 함수의 뜻이 바뀌지 않도록)
+        /// </summary>
+        public Dictionary<string , SourcePos>? Later;
     }
 
     /// <summary>검사 중인 본문 하나의 상태</summary>
@@ -43,9 +48,11 @@ sealed partial class Checker
         public bool HasValueReturn;
         public VariableSymbol? CatchVariable;
         /// <summary>null 검사 뒤의 좁힌 타입</summary>
-        public Dictionary<VariableSymbol , JType>? Narrowed;
+        public Dictionary<Place , JType>? Narrowed;
         /// <summary>좁혔지만 뒤에서 다시 대입하는 변수: 나중에 부를수 있는 람다 안에서는 좁히지 않음</summary>
-        public HashSet<VariableSymbol>? Reassigned;
+        public HashSet<Place>? Reassigned;
+        /// <summary>둘러싼 if나 while의 조건이 null인지 확인한 자리: 그 안에서 null이 아닌 값을 대입하면 그때부터 좁힘</summary>
+        public HashSet<Place>? NullChecked;
         /// <summary>REPL: 값만 있는 문장 허용</summary>
         public bool Interactive;
         /// <summary>메서드나 생성자를 검사 중: 그 타입 (필드와 메서드를 이름으로 찾음)</summary>
@@ -60,6 +67,12 @@ sealed partial class Checker
 
     void error(UnitInfo? unit , SourcePos pos , string message) => errors.Add(new Diagnostic(unit?.File , pos , message));
     void error(Ctx c , SourcePos pos , string message) => error(c.Unit , pos , message);
+    /// <summary>경고 (컴파일은 됨). auto 함수는 타입마다 본문을 다시 검사하므로 같은 자리의 같은 경고는 한번만</summary>
+    void warning(Ctx c , SourcePos pos , string message)
+    {
+        if (!program.Warnings.Exists(d => d.Pos.Equals(pos) && d.File == c.Unit?.File && d.Message == message))
+            program.Warnings.Add(new Diagnostic(c.Unit?.File , pos , message , isWarning: true));
+    }
 
     // ================= 파일 =================
 
@@ -440,14 +453,23 @@ sealed partial class Checker
             resolveSignature(f);
     }
 
-    // 최상위 코드가 대입하는 이름은 전역 변수 (함수가 선언 위치와 관계없이 쓸수 있도록 미리 만듦)
-    // hidden: 둘러싼 for와 catch의 변수 (그 안의 어느 블록에서 대입해도 전역 변수가 아님)
+    // 최상위 코드가 대입하는 이름과 블록 밖에서 선언한 이름은 전역 변수 (함수가 선언 위치와 관계없이 쓸수 있도록 미리 만듦)
+    // hidden: 둘러싼 블록의 지역 변수, for와 catch의 변수 (그 안의 어느 블록에서 대입해도 전역 변수가 아님)
     void collectGlobals(UnitInfo unit , IReadOnlyList<Stmt> statements , Ctx c , IReadOnlyCollection<string>? hidden = null)
     {
+        if (statements != unit.Syntax.Statements)
+            foreach (var stmt in statements)
+                if (stmt is VarDeclStmt local)
+                {
+                    unit.BlockLocals.TryAdd(local.Name , local.Pos);
+                    hidden = hide(hidden , local.Name);
+                }
         foreach (var stmt in statements)
         {
             switch (stmt)
             {
+                case VarDeclStmt when statements != unit.Syntax.Statements:
+                    break; // 블록 안의 선언은 그 블록의 지역 변수
                 case VarDeclStmt d:
                     addGlobal(unit , d.Name , d.Pos , d.Type is null ? null : tryResolveType(d.Type , unit , program.Root) , d.Const , declaration: true);
                     break;
@@ -497,6 +519,40 @@ sealed partial class Checker
             }
         }
     }
+
+    /// <summary>
+    /// 본문이나 블록이 선언하는 지역 변수를 <see cref="Scope.Later"/>에 모음 (람다 안은 빼고).
+    /// 함수와 람다의 지역 변수는 본문 전체의 것이라 안쪽 블록까지 (<paramref name="nested"/>), 파일 최상위의 블록은 그 블록만
+    /// </summary>
+    static void collectLater(IReadOnlyList<Stmt> statements , Scope scope , bool nested , bool ctor = false)
+    {
+        foreach (var stmt in statements)
+        {
+            // 생성자 본문의 선언은 필드 (상수는 지역)
+            if (stmt is VarDeclStmt d && (!ctor || d.Const))
+                (scope.Later ??= new()).TryAdd(d.Name , d.Pos);
+            if (nested)
+                foreach (var block in innerBlocks(stmt))
+                    collectLater(block , scope , nested , ctor);
+        }
+    }
+
+    /// <summary>문장 바로 안의 블록들 (람다와 선언의 본문은 빼고)</summary>
+    static IEnumerable<IReadOnlyList<Stmt>> innerBlocks(Stmt stmt) => stmt switch {
+        IfStmt { Else: BlockStmt e } i => new[] { i.Then.Statements , e.Statements },
+        IfStmt { Else: IfStmt e } i => new[] { i.Then.Statements , new Stmt[] { e } },
+        IfStmt i => new[] { i.Then.Statements },
+        WhileStmt w => new[] { w.Body.Statements },
+        RepeatStmt r => new[] { r.Body.Statements },
+        ForStmt f => new[] { f.Body.Statements },
+        TtlStmt t => new[] { t.Body.Statements },
+        YieldStmt y => new[] { y.Body.Statements },
+        LockStmt l => new[] { l.Body.Statements },
+        TryStmt t => new[] { t.Body , t.Catch , t.Finally }.Where(b => b is not null).Select(b => b!.Statements),
+        BlockStmt b => new[] { b.Statements },
+        ExprStmt { Expr: SwitchExpr s } => switchBodies(s),
+        _ => Array.Empty<IReadOnlyList<Stmt>>()
+    };
 
     /// <summary>안쪽 블록에서 전역 변수나 필드로 모으지 않을 이름에 for나 catch의 변수를 더함</summary>
     static IReadOnlyCollection<string>? hide(IReadOnlyCollection<string>? hidden , string? name)
@@ -815,6 +871,7 @@ sealed partial class Checker
             bindExpressionBody(es , block , c , what);
         else
         {
+            collectLater(f.Decl.Body.Statements , scope , nested: true , ctor: f.IsCtor);
             bindStatements(f.Decl.Body.Statements , block , c , topLevel: false);
             finishReturns(c , f.Decl.Body , declaredReturn is null , f.Decl.Pos , what);
         }
@@ -964,18 +1021,29 @@ sealed partial class Checker
     /// 이름 찾기: 지역(람다 바깥 포함) → 지금 네임스페이스 → 바깥 네임스페이스 → 파일 최상위(전역 변수, 함수, import한 이름) → 전역 네임스페이스 → using.
     /// <paramref name="global"/>(<c>::</c>)이면 최상위부터.
     /// </summary>
-    Symbol? lookup(string name , Ctx c , bool global , SourcePos pos , bool quiet = false)
+    /// <summary>지금 첫 값을 검사하는 지역 변수: 'int x = x + 1'의 오른쪽 x는 아직 값이 없음 (나중에 부르는 람다 안에서는 됨)</summary>
+    VariableSymbol? initializing;
+
+    // outer: 지역 변수를 건너뛰고 찾음
+    Symbol? lookup(string name , Ctx c , bool global , SourcePos pos , bool quiet = false , bool outer = false)
     {
         if (!global)
         {
-            for (var s = c.Scope ; s is not null ; s = s.Parent)
+            for (var s = outer ? null : c.Scope ; s is not null ; s = s.Parent)
             {
                 if (s.Vars.TryGetValue(name , out var v))
                 {
                     if (s.Body != c.Body && !v.Const)
                         capture(v , c.Body , s.Body);
+                    if (v == initializing && s.Body == c.Body && !quiet)
+                    {
+                        initializing = null; // 한번만 알림
+                        error(c , pos , $"'{name}'을(를) 선언하는 첫 값에는 '{name}'을(를) 쓸수 없습니다. (아직 값이 없습니다.{outerHint(name , c)})");
+                    }
                     return v;
                 }
+                if (s.Later?.ContainsKey(name) == true)
+                    return null;
             }
             // 메서드와 생성자 안: 자기 타입의 필드, 메서드, 프로퍼티 (부모 것 포함)
             if (c.Owner is TypeSymbol owner)
@@ -1019,6 +1087,35 @@ sealed partial class Checker
         return found;
     }
 
+    /// <summary>찾지 못한 이름의 오류에 덧붙이는 설명: 뒤에서 선언하는 지역 변수이거나, 최상위의 블록 안에서만 쓰는 변수</summary>
+    string missingHint(string name , bool global , Ctx c)
+    {
+        if (!global)
+            for (var s = c.Scope ; s is not null ; s = s.Parent)
+                if (s.Later is not null && s.Later.TryGetValue(name , out var at))
+                    return $" ({at.Line}번째 줄에서 선언하는 지역 변수라서 그 뒤에서만 쓸수 있습니다.{outerHint(name , c)})";
+        return c.Unit.BlockLocals.TryGetValue(name , out var inner)
+            ? $" ({inner.Line}번째 줄의 블록 안에서 선언한 지역 변수라서 그 블록 안에서만 쓸수 있습니다)"
+            : "";
+    }
+
+    /// <summary>지역 변수와 이름이 같은 전역 변수나 필드를 쓰는 방법 (없으면 빈 글)</summary>
+    string outerHint(string name , Ctx c)
+    {
+        switch (lookup(name , c , false , default , quiet: true , outer: true))
+        {
+            case FieldSymbol:
+                return $" 같은 이름의 필드는 'this.{name}'로 씁니다.";
+            case VariableSymbol v:
+                for (var ns = c.Namespace ; ns is not null && ns != program.Root ; ns = ns.Parent)
+                    if (ns.Members.TryGetValue(name , out var m) && m == v)
+                        return $" 네임스페이스의 변수는 '{ns.FullName}.{name}'로 씁니다.";
+                return $" 같은 이름의 전역 변수는 '::{name}'로 씁니다.";
+            default:
+                return "";
+        }
+    }
+
     // 람다가 바깥 본문의 변수를 붙잡음
     static void capture(VariableSymbol v , BodyInfo inner , BodyInfo owner)
     {
@@ -1028,9 +1125,10 @@ sealed partial class Checker
                 b.Captures.Add(v);
     }
 
-    VariableSymbol declareLocal(string name , JType type , Ctx c , SourcePos pos , bool blockScoped = false)
+    // ownScope: 이름이 지금 블록 안에서만 보임. blockScoped: 거기에 더해 블록에 들어올 때마다 새 변수
+    VariableSymbol declareLocal(string name , JType type , Ctx c , SourcePos pos , bool blockScoped = false , bool ownScope = false)
     {
-        var scope = blockScoped ? c.Scope : c.BodyScope;
+        var scope = blockScoped || ownScope ? c.Scope : c.BodyScope;
         var v = new VariableSymbol { Name = name , Type = type , Scope = VarScope.Local , Owner = c.Body , BlockScoped = blockScoped , Pos = pos , Unit = c.Unit };
         scope.Vars[name] = v;
         c.Body.Locals.Add(v);

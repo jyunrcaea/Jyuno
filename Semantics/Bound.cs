@@ -74,6 +74,8 @@ public sealed class BConvert : BExpr
     public BExpr Operand = null!;
     public bool Explicit;
     public ConvKind Kind;
+    /// <summary>null인지 이미 확인해서 T?를 T로 읽은 것 (필드와 프로퍼티면 <see cref="ConvKind.NonNull"/>로 다시 확인)</summary>
+    public bool Narrowed;
 }
 
 /// <summary>
