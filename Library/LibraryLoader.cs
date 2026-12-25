@@ -38,16 +38,19 @@ static class LibraryLoader
     /// <summary>참조 타입 매개변수가 null을 받는지 (C#의 string? 같은 nullable 주석)</summary>
     public static bool AcceptsNull(ParameterInfo p)
     {
-        var t = p.ParameterType;
-        // object는 원래 null을 받음
-        if (t.IsValueType || t.IsGenericParameter || t.ContainsGenericParameters || t == typeof(object))
-            return false;
-        return nullableParams.GetOrAdd((p.Member, p.Position) , _ => {
-            byte? flag = nullableFlag(p.CustomAttributes , "NullableAttribute");
-            for (MemberInfo? m = p.Member ; flag is null && m is not null ; m = m.DeclaringType)
-                flag = nullableFlag(m.CustomAttributes , "NullableContextAttribute");
-            return flag == 2;
-        });
+        return plainReference(p.ParameterType) && nullableParams.GetOrAdd((p.Member, p.Position) , _ => annotatedNull(p));
+    }
+
+    // object는 원래 null을 받음
+    static bool plainReference(Type t) => !t.IsValueType && !t.IsGenericParameter && !t.ContainsGenericParameters && t != typeof(object);
+
+    /// <summary>C#의 string? 처럼 ?가 붙은 참조 타입의 매개변수나 반환값인지</summary>
+    static bool annotatedNull(ParameterInfo p)
+    {
+        byte? flag = nullableFlag(p.CustomAttributes , "NullableAttribute");
+        for (MemberInfo? m = p.Member ; flag is null && m is not null ; m = m.DeclaringType)
+            flag = nullableFlag(m.CustomAttributes , "NullableContextAttribute");
+        return flag == 2;
     }
 
     static readonly System.Collections.Concurrent.ConcurrentDictionary<MemberInfo , bool> nullableReturns = new();
@@ -66,9 +69,13 @@ static class LibraryLoader
         return flag == 2;
     }
 
-    /// <summary>반환값이 where T : class인 T?: 스크립트에는 T?로 보임 (TryHead 같은 참조 타입 쪽 오버로드)</summary>
+    /// <summary>
+    /// 반환값이 스크립트에 T?로 보이는지: where T : class인 T? (TryHead 같은 참조 타입 쪽 오버로드), 기본 라이브러리의 string? (Console.ReadLine).
+    /// 호스트가 등록한 함수의 string?는 string으로 보임
+    /// </summary>
     public static bool ReturnsNullable(MethodInfo m) => nullableReturns.GetOrAdd(m , _ =>
-        nullableGeneric(m.ReturnType , m.ReturnParameter.CustomAttributes , m , 0));
+        nullableGeneric(m.ReturnType , m.ReturnParameter.CustomAttributes , m , 0)
+        || m.Module == typeof(LibraryLoader).Module && plainReference(m.ReturnType) && m.ReturnType != typeof(void) && annotatedNull(m.ReturnParameter));
 
     /// <summary>Func&lt;..., U?&gt; 매개변수 (U는 where U : class): 함수가 U?를 돌려줌</summary>
     public static bool FuncReturnsNullable(ParameterInfo p)

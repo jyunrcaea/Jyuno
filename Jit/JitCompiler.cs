@@ -430,6 +430,9 @@ sealed class JitCompiler : Backend
             case BIf i:
             {
                 var condition = root(i.Condition , body , Effects.ConditionsThrow(i.Else));
+                // 할 일이 없는 if는 조건만 계산: 두 갈래가 같은 자리로 가는 분기가 겹친 try의 처음에 있으면 .NET 11의 JIT가 죽음 (프로세스가 끝남)
+                if (nothing(i.Then) && nothing(i.Else))
+                    return E.Block(typeof(void) , condition);
                 int before = body.Position;
                 var then = block(i.Then , body);
                 int position = body.Position;
@@ -523,6 +526,8 @@ sealed class JitCompiler : Backend
                 throw new InvalidOperationException("알수 없는 문장: " + s.GetType().Name);
         }
     }
+
+    static bool nothing(BStmt? s) => s is null || s is BBlock b && b.Statements.TrueForAll(nothing);
 
     static E tick(Body body , int line) => E.Call(body.Ctx , tickMethod , E.Constant(body.Unit.Base + line));
 
@@ -967,12 +972,15 @@ sealed class JitCompiler : Backend
     }
 
     static readonly MethodInfo unwrap = typeof(Values).GetMethod(nameof(Values.Unwrap))!;
+    static readonly MethodInfo nonNull = typeof(Values).GetMethod(nameof(Values.NonNull))!;
 
     E convert(BConvert cv , Body body)
     {
         var x = expr(cv.Operand , body);
         var s = cv.Operand.Clr;
         var t = cv.Clr;
+        if (cv.Kind == ConvKind.NonNull)
+            return E.Call(nonNull.MakeGenericMethod(t) , x);
         if (s == t)
             return x;
         switch (cv.Kind)

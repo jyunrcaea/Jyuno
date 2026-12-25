@@ -12,6 +12,8 @@ static class NumOps<T>
     public static readonly Func<T , long> ToLong;
     public static readonly Func<T , double> ToDouble = v => System.Convert.ToDouble(v , System.Globalization.CultureInfo.InvariantCulture);
 
+    static JyunoException noSign() => new("NaN의 부호는 정할수 없습니다.");
+
     static NumOps()
     {
         object add, abs, max, min, sign, from, to;
@@ -42,7 +44,7 @@ static class NumOps<T>
             abs = (Func<double , double>)Math.Abs;
             max = (Func<double , double , double>)Math.Max;
             min = (Func<double , double , double>)Math.Min;
-            sign = (Func<double , int>)Math.Sign;
+            sign = (Func<double , int>)(v => double.IsNaN(v) ? throw noSign() : Math.Sign(v));
             from = (Func<long , double>)(v => v);
             to = (Func<double , long>)(v => (long)v);
         }
@@ -52,7 +54,7 @@ static class NumOps<T>
             abs = (Func<float , float>)Math.Abs;
             max = (Func<float , float , float>)Math.Max;
             min = (Func<float , float , float>)Math.Min;
-            sign = (Func<float , int>)Math.Sign;
+            sign = (Func<float , int>)(v => float.IsNaN(v) ? throw noSign() : Math.Sign(v));
             from = (Func<long , float>)(v => v);
             to = (Func<float , long>)(v => (long)v);
         }

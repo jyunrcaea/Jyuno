@@ -42,7 +42,10 @@ public class JyunoLimitException : JyunoException
 /// <summary>스크립트가 <c>throw</c>로 던진 값을 아무도 잡지 않음</summary>
 public sealed class JyunoThrownException : JyunoException
 {
-    public JyunoThrownException(object? value) : base(Execution.Values.Show(value)) => Value = value;
+    string? message;
+    public JyunoThrownException(object? value) : base(null!) => Value = value;
+    /// <summary>던진 값의 모양 (처음 읽을 때 만듦: 잡은 throw는 만들지 않음)</summary>
+    public override string Message => message ??= Execution.Values.Show(Value);
     /// <summary>던진 값</summary>
     public object? Value { get; }
 }
@@ -52,14 +55,17 @@ public sealed class JyunoThrownException : JyunoException
 /// </summary>
 public sealed class JyunoError
 {
-    internal JyunoError(string message , object? value , int line , Exception source)
+    internal JyunoError(string? message , object? value , int line , Exception source)
     {
-        Message = message;
+        Text = message;
         Value = value;
         Line = line;
         Source = source;
     }
-    public string Message { get; }
+    /// <summary>오류 메시지 (throw로 던진 값이면 그 값의 모양을 처음 읽을 때 만듦)</summary>
+    public string Message => Text ??= Execution.Values.Show(Value);
+    /// <summary>이미 만든 메시지 (아직 만들지 않았으면 null)</summary>
+    internal string? Text { get; private set; }
     public object? Value { get; }
     public int Line { get; }
     /// <summary>원래의 예외 (값 없는 throw로 다시 던질 때 씀)</summary>

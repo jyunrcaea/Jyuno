@@ -833,37 +833,22 @@ public static partial class ArrayLibrary
 
     // ---------- 정렬 (안정 정렬) ----------
 
-    public static void SortInPlace<T>(T[] array) => sortInPlace(arr(array) , comparer<T>());
+    public static void SortInPlace<T>(T[] array) => Sorting.InPlace(arr(array));
     public static void SortInPlaceBy<T, K>(T[] array , Func<T , K> key) => sortedByKey(arr(array) , key , false).CopyTo(array , 0);
     /// <summary>comparer a b가 음수면 a가 앞</summary>
-    public static void SortInPlaceWith<T>(T[] array , Func<T , T , int> comparer) => sortInPlace(arr(array) , Comparer<T>.Create((a , b) => comparer(a , b)));
+    public static void SortInPlaceWith<T>(T[] array , Func<T , T , int> comparer) => Sorting.InPlace(arr(array) , new ByFunction<T>(comparer));
     /// <summary>key가 작은 것부터 (새 배열)</summary>
     public static T[] SortBy<T, K>(T[] array , Func<T , K> key) => sortedByKey(arr(array) , key , false);
     public static T[] SortByDescending<T, K>(T[] array , Func<T , K> key) => sortedByKey(arr(array) , key , true);
     /// <summary>큰 것부터 (새 배열)</summary>
     public static T[] SortDescending<T>(T[] array) => sortedByKey(arr(array) , x => x , true);
     /// <summary>comparer a b가 음수면 a가 앞 (새 배열)</summary>
-    public static T[] SortWith<T>(T[] array , Func<T , T , int> comparer)
-    {
-        var r = (T[])arr(array).Clone();
-        sortInPlace(r , Comparer<T>.Create((a , b) => comparer(a , b)));
-        return r;
-    }
+    public static T[] SortWith<T>(T[] array , Func<T , T , int> comparer) => Sorting.Sorted(arr(array) , new ByFunction<T>(comparer));
 
     static T[] sortedByKey<T, K>(T[] array , Func<T , K> key , bool descending)
     {
-        var keys = new K[array.Length];
-        for (int i = 0 ; i < keys.Length ; i++)
-            keys[i] = key(array[i]);
-        var cmp = Comparers.For<K>();
-        var order = Enumerable.Range(0 , keys.Length).ToArray();
-        System.Array.Sort(order , (a , b) => {
-            int c = cmp.Compare(keys[a] , keys[b]);
-            if (descending)
-                c = -c;
-            return c != 0 ? c : a.CompareTo(b);
-        });
-        var r = new T[array.Length];
+        var order = ByKey<K>.Order(array , key , descending);
+        var r = new T[order.Length];
         for (int i = 0 ; i < r.Length ; i++)
             r[i] = array[order[i]];
         return r;

@@ -341,6 +341,18 @@ sealed class Finalizer
                     cv.Clr = typeof(int);
                     return cv;
                 }
+                if (cv.Kind == ConvKind.NonNull)
+                {
+                    // 숫자, bool 등의 T?는 Unwrap, 참조는 확인만, null일수 없는 값은 그대로
+                    if (nullableInner(operand.Clr) is not null)
+                        return conv(operand , ((NullableType)operand.Type.Find()).Inner , cv.Pos);
+                    if (operand.Clr.IsValueType)
+                        return operand;
+                    cv.Operand = operand;
+                    cv.Type = operand.Type.Find() is NullableType { Inner: var shown } ? rt(shown) : operand.Type;
+                    cv.Clr = operand.Clr;
+                    return cv;
+                }
                 if (cv.Explicit && !Unifier.Explicit(operand.Type , cv.Type) && !(operand.Type is NullableType n && Unifier.SameType(n.Inner , cv.Type)))
                 {
                     error(cv.Pos , $"'{operand.Type.Show()}'을(를) '{cv.Type.Show()}'(으)로 바꿀수 없습니다.");
@@ -859,7 +871,7 @@ sealed class Finalizer
             default:
             {
                 c.Target = X(c.Target!);
-                var ft = (FuncType)c.Target.Type;
+                var ft = (FuncType)Unifier.Underlying(c.Target.Type);
                 for (int i = 0 ; i < c.Args.Count ; i++)
                     c.Args[i] = store(c.Args[i] , ft.Params[i]);
                 c.Type = rt(ft.Return);

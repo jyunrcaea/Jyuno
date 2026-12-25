@@ -80,10 +80,10 @@ object? result = script.Run();                       // 최상위의 return 값
 | `AddProperty<T>(name, getter, setter)` | 스크립트가 읽고(쓰는) 값 |
 | `AddConstant<T>(name, value)` | 상수 |
 | `AddType(typeof(정적 클래스))` | 정적 클래스의 public static 메서드, 상수, 프로퍼티. 네임스페이스는 `[JyunoNamespace("Game")]`. `[JyunoExtends(typeof(Player))]`를 붙이면 `Player` 값에 `p.Heal 5`처럼 멤버로 부름 |
-| `Out`, `In` | Console 함수가 쓰는 곳 |
+| `Out`, `In` | Console 함수가 쓰는 곳 (`In`이 끝나면 `Console.ReadLine`은 null) |
 | `CallDepthLimit` | 함수 호출 깊이의 상한 (기본 1000) |
 | `MaxThreads` | 스크립트가 한번에 실행할수 있는 스레드 수 (기본 16) |
-| `MaxStringLength`, `MaxCollectionCount` | 라이브러리가 만드는 문자열 길이와 컬렉션 원소 수의 상한 (기본 2^26). 넘으면 `JyunoLimitException` |
+| `MaxStringLength`, `MaxCollectionCount` | 스크립트와 라이브러리가 만드는 문자열(값을 글로 바꾼 것 포함)의 길이와 컬렉션 원소 수의 상한 (기본 2^26). 넘으면 `JyunoLimitException` |
 | `MaxBigIntegerBits`, `MaxJsonDepth` | `bigint`의 비트 수 (기본 262144)와 Json 깊이 (기본 64)의 상한 |
 | `MemoryLimit` | 실행 한 번이 만드는 값의 어림 크기 합계 상한 (바이트, 기본 0 = 끔). 넘으면 `JyunoLimitException` (아래) |
 | `Import`, `ImportBase` | import 허용 설정 (아래) |
@@ -103,7 +103,7 @@ Spawn "slime" 3
 Score += 10
 ```
 
-- 호스트 함수의 매개변수와 반환 타입은 .NET 타입 그대로입니다 (`int`, `string`, `List<T>`, `Func<...>` 등). 스크립트의 람다와 함수 값은 `Func`/`Action`으로 받습니다.
+- 호스트 함수의 매개변수와 반환 타입은 .NET 타입 그대로입니다 (`int`, `string`, `List<T>`, `Func<...>` 등). `string?` 같은 매개변수는 null을 받지만, `string?`로 돌려주는 값은 스크립트에 `string`으로 보입니다. 스크립트의 람다와 함수 값은 `Func`/`Action`으로 받습니다.
 - 첫 매개변수가 `ExecContext`면 스크립트는 그 매개변수를 보지 않고 실행 문맥(출력, 취소 등)이 들어갑니다.
 - `pure: true`(또는 `[Pure]`)인 함수는 상수 인자면 컴파일할 때 미리 계산하고, `constexpr` 함수 안에서 쓸수 있습니다.
 
@@ -192,7 +192,7 @@ const r = JyunoProgram.run({
 ```
 - 출력, 오류 메시지, 줄 번호를 Interpret, JIT와 같게 맞췄습니다 (숫자 표시, 정수 넘침, 실수를 정수로 바꾸기, 문자열과 리스트 함수). 테스트가 예제를 Node.js로도 실행해서 비교합니다.
 - `long`과 `ulong`은 2^53 미만이면 number, 그보다 크면 BigInt입니다. `object`에 담은 숫자와 문자는 .NET처럼 타입을 기억합니다 (`object`에 담은 `1`과 `1.0`은 같지 않음). 호스트 함수에는 그냥 값(number, BigInt, string, boolean, 배열)이 넘어갑니다.
-- 만들 때 오류가 나는 것: 스레드(`Jyuno.Thread`), `decimal`, 실행 중에 경로를 정하는 `import`, 호스트 속성(`AddProperty`). 호스트 상수(`AddConstant`)는 만들 때 값이 들어갑니다. 경로가 상수인 `import`는 그 파일을 함께 넣습니다.
+- 만들 때 오류(`JyunoException`, 줄 번호 포함)가 나는 것: 스레드(`Jyuno.Thread`), `decimal`, 실행 중에 경로를 정하는 `import`, 호스트 속성(`AddProperty`). 호스트 상수(`AddConstant`)는 만들 때 값이 들어갑니다. 경로가 상수인 `import`는 그 파일을 함께 넣습니다.
 - 시드 없는 `Random`은 `Math.random`(`Secure`는 `crypto`)을 씁니다. `Random.New 시드`는 .NET과 같은 수열입니다. 삼각함수, 로그, 거듭제곱은 JavaScript 엔진의 결과라서 마지막 자리가 다를 수 있습니다. .NET 버전마다 다른 동작(실수를 `byte`로 바꾸기, `Math.Round`의 자릿수 반올림)은 .NET 11을 따릅니다.
 - 제네릭 함수는 타입을 지웁니다: 타입 인자만 다르고 만든 코드가 같은 인스턴스(`Id<string>`, `Id<long>`)는 함수 하나를 같이 씁니다.
 - `ttl`과 호출 깊이 제한(만들 때 `Runtime.CallDepthLimit`, `run`의 `callDepthLimit`)이 됩니다. `Wait`는 Node.js와 웹 워커에서는 `Atomics.wait`로, 브라우저의 메인 스레드에서는 바쁜 대기로 기다립니다.

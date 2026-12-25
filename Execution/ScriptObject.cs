@@ -321,35 +321,6 @@ public class ScriptObject
         return h;
     }
 
-    [ThreadStatic] static HashSet<ScriptObject>? showing;
-
     /// <summary><c>Cat { Sound = meow, Lives = 9 }</c> (자기 자신을 다시 만나면 <c>Cat { ... }</c>)</summary>
-    public override string ToString()
-    {
-        var seen = showing ??= new HashSet<ScriptObject>(ReferenceComparer.Instance);
-        if (!seen.Add(this))
-            return Class.Name + " { ... }";
-        try
-        {
-            var sb = new StringBuilder(Class.Name);
-            sb.Append(" {");
-            for (int i = 0 ; i < Class.FieldNames.Length ; i++)
-            {
-                sb.Append(i == 0 ? " " : ", ");
-                sb.Append(Class.FieldNames[i]).Append(" = ").Append(Values.Show(GetField(i)));
-            }
-            return sb.Append(Class.FieldNames.Length == 0 ? "}" : " }").ToString();
-        }
-        finally
-        {
-            seen.Remove(this);
-        }
-    }
-
-    sealed class ReferenceComparer : IEqualityComparer<ScriptObject>
-    {
-        public static readonly ReferenceComparer Instance = new();
-        public bool Equals(ScriptObject? x , ScriptObject? y) => ReferenceEquals(x , y);
-        public int GetHashCode(ScriptObject obj) => System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(obj);
-    }
+    public override string ToString() => Values.Show(this);
 }

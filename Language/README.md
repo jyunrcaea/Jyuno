@@ -223,12 +223,21 @@ if count != null {
 total = count ?? 0
 length = name?.Length               // name이 null이면 null
 name ??= "기본"
+
+int Depth { Node? node =>
+    if node == null { return 0 }    // 여기서 돌아가므로
+    return node.Depth               // 아래에서 node는 Node
+}
+Console.WriteLine name!.Length      // null이 아닌 것을 알 때: null이면 실행 오류
 ```
 
 - 물음표가 없는 타입에는 null을 넣을 수 없습니다 (`string`도).
 - `x = null` 뒤에 `x = 5`가 오면 x는 `long?`입니다.
-- `if x != null`, `x != null && ...`, `x == null ? ... : ...` 안에서는 `?`가 빠진 타입으로 봅니다 (그 블록에서 x에 대입하지 않을 때. 블록 안의 람다가 x에 대입해도 좁히지 않습니다).
-- 조건 연산자의 한쪽이 null이면 결과는 다른쪽의 null 가능 타입입니다 (`c ? null : n`에서 n이 int면 `int?`, string이면 `string?`).
+- `if x != null`, `x != null && ...`, `x == null ? ... : ...` 안에서는 `?`가 빠진 타입으로 봅니다. `while x != null { }`의 본문도 같습니다.
+- `if x == null { return }`처럼 본문이 언제나 `return`, `throw`, `break`, `continue`로 끝나면 그 `if` 아래에서도 `?`가 빠진 타입입니다. `if x == null { return } else if y == null { return }`처럼 이어 써도 됩니다.
+- 좁힌 타입은 x에 다시 대입하는 문장까지입니다 (`x = x.Next`의 오른쪽까지는 좁힌 타입). 매개변수와 지역 변수, 전역 변수만 좁히고 필드(`a.Next`)는 좁히지 않습니다. 블록 안의 람다가 x에 대입하면 좁히지 않고, 람다 안에서는 뒤에 다시 대입하는 변수를 좁히지 않습니다.
+- `x!`는 null이 아니라고 적는 것입니다. 타입에서 `?`가 빠지고, 실행할 때 null이면 `null인 값을 썼습니다.` 오류입니다. `!`는 값에 붙여 씁니다 (`x != null`이나 `F !a`와 구분). `a.Next!.Value`, `xs![0]`, `(f! 3)`처럼 이어 쓸 수 있습니다.
+- 조건 연산자의 한쪽이 null이면 결과는 다른쪽의 null 가능 타입입니다 (`c ? null : n`에서 n이 int면 `int?`, string이면 `string?`). 두 값이 서로 다른 클래스면 받는 자리의 타입(`Shape s = c ? Circle : Square`), 없으면 가장 가까운 부모 클래스나 함께 구현하는 인터페이스입니다. `a ?? b`와 값으로 쓰는 switch도 같습니다.
 - null 가능 숫자의 연산은 C#처럼 하나라도 null이면 null, 비교는 false입니다.
 
 ## 6. 함수
@@ -257,7 +266,8 @@ Hello                                    // 인자 없는 호출은 이름만
 - 타입 매개변수를 적은 제네릭 함수 `T Max<INumber T> { T a, T b => ... }`는 [12장](#12-제네릭)을 보세요.
 - 타입을 모두 적은 함수는 부르지 않아도 검사합니다.
 - 인자 하나는 연산자를 포함한 식입니다: `F x - 1`은 `F(x - 1)`, 인자가 둘이면 `F x (y - 1)`. 음수 인자는 `F (-1)`처럼 괄호로 씁니다. 다른 호출의 결과를 인자로 넘기려면 `F (G 1) 2`처럼 괄호로 감쌉니다.
-- 호출 결과에 연산하려면 `(F x) + 1`처럼 괄호로 감쌉니다.
+- 호출 결과에 연산하려면 `(F x) + 1`처럼 괄호로 감쌉니다. 조건도 같습니다: `(Even n) && n > 2`, `(Even n) ? a : b`.
+- 빈 컬렉션 인자는 `Count [] 5`처럼 띄어 씁니다. (`Count`가 타입 이름이면 `Count []`는 배열 타입)
 
 ### 함수 선언과 람다 대입
 
@@ -300,7 +310,7 @@ Console.WriteLine (s.Substring 1 2)        // 인자로 넘길 때는 괄호
 | 쓴 모양 | 뜻 |
 |---|---|
 | `Add 1 2` | 호출 |
-| `Console.ReadLine` | 인자 없는 호출 |
+| `Console.ReadLine` | 인자 없는 호출 (`string?`, 입력이 끝났으면 null) |
 | `:Add`, `:Jyuno.Console.ReadLine` | 함수 값 |
 | `rdln` (함수가 담긴 변수) | 호출 |
 | `:rdln` | 변수에 담긴 함수 값 그대로 |
@@ -346,7 +356,7 @@ constexpr string Concat { string a, string b =>
     return a + b
 }
 name = Concat "Park" "JinYoung"          // 컴파일할 때 "ParkJinYoung"
-line = Concat Console.ReadLine "!"       // 인자가 상수가 아니면 실행할 때 보통 호출
+line = Concat Console.ReadLine! "!"       // 인자가 상수가 아니면 실행할 때 보통 호출
 const string Full = Concat "Park" "JinYoung"
 ```
 
@@ -434,7 +444,7 @@ break / continue
 try {
     Risky
 } catch e {
-    Console.WriteLine e.Message            // e.Value는 throw로 던진 값
+    Console.WriteLine e.Message            // e.Value는 throw로 던진 값, e.Message는 그 값을 보이는 글
     throw                                  // 같은 오류를 다시 던짐
 } finally {
     Cleanup
@@ -542,6 +552,7 @@ Game.score = 5                             // 밖에서는 전체 이름
 | `Jyuno` | `Thread` | `JyunoLibrary.Thread` |
 | `Jyuno.Threading` | `Run`, `Pause`, `Resume`, `Stop`, `Join`, `State`, `IsAlive` | `JyunoLibrary.Thread` |
 
+- `Console.ReadLine`은 `string?`입니다. 입력이 끝났으면 null이고 빈 줄은 `""`입니다: `line = Console.ReadLine` 다음에 `if line == null { break }`.
 - 길이는 `s.Length`, `array.Length`, `list.Count`로 읽습니다.
 - `Wait 500`은 0.5초 동안 기다립니다. 실행이 취소되거나 바깥 `ttl`의 시간이 되면 끝까지 기다리지 않고 바로 깨어납니다. 음수는 오류입니다. 스레드의 `yield` 안에서는 중지 요청에도 바로 깹니다.
 - `Array.Sort`와 `List.Sort`는 안정 정렬이고, 문자열은 서수 비교입니다. 비교 함수 `{ a, b => a < b }`를 넘길 수 있습니다.
@@ -603,7 +614,7 @@ pairs = Array.Zip xs sq            // [(1, 1), (2, 4), (3, 9), (4, 16)]
 - F#의 option은 null 가능 타입입니다: `TryFind`는 `T?`, `Choose`와 `TryPick`, `Unfold`의 함수는 `U?`를 돌려줍니다 (`{ x => x > 1 ? x * 10 : null }`).
 - 튜플은 `Tuple<A, B>`(`(1, a)`로 출력)이고 `t.Item1`, `t.Item2`로 읽습니다. `Zip`, `Indexed`, `Partition`, `SplitAt`, `CountBy`, `GroupBy`(넣은 순서), `Pairwise`, `MapFold`가 튜플을 돌려줍니다.
 - 빈 배열의 `Head`, `Reduce`, `Max`, 찾지 못한 `Find`, 길이가 다른 `Map2`처럼 F#이 예외를 던지는 곳은 실행 오류입니다 (`빈 배열입니다.` 등).
-- 문자열 길이와 원소 개수에는 상한이 있습니다 (`Runtime.MaxStringLength`, `MaxCollectionCount`, 기본 2^26). 넘으면 스크립트가 잡을 수 없는 오류입니다.
+- 문자열 길이와 원소 개수에는 상한이 있습니다 (`Runtime.MaxStringLength`, `MaxCollectionCount`, 기본 2^26). 값을 글로 바꾸거나(`Console.WriteLine x`, `"a" + x`, `e.Message`) 문자열을 이을 때도 셉니다. 넘으면 스크립트가 잡을 수 없는 오류입니다.
 - 호스트가 메모리 한도(`Runtime.MemoryLimit`)를 켜면, 실행 한 번이 만든 문자열, 배열, 컬렉션, 객체의 어림 크기 합계가 한도를 넘을 때 잡을 수 없는 오류(`메모리 한도를 넘었습니다.`)로 멈춥니다. 쓰고 버린 값도 합계에 들어가므로, 반복 안에서 큰 문자열을 계속 새로 만드는 코드는 `StringBuilder`나 리스트에 모으는 편이 낫습니다.
 
 ### 컬렉션
@@ -798,8 +809,8 @@ Console.WriteLine c                  // Cat { Sound = meow, Lives = 9 }
 - 본문의 함수 선언은 메서드입니다. 메서드와 생성자 안에서는 필드와 메서드를 이름으로 쓰고, `this`는 그 객체입니다 (`this.Count`, `return this`).
 - 만들기는 생성자 호출 `Animal "woof"`, 인자가 없으면 이름만 씁니다. `Point p`처럼 값 없이 선언하면 구조체는 필드가 모두 처음 값인 구조체 (생성자는 부르지 않음), 클래스는 null입니다.
 - 객체를 출력하면 `Cat { Sound = meow, Lives = 9 }`처럼 타입 이름과 필드를 보입니다.
-- 값 없는 선언 `Point p`와 매개변수 없는 함수 `Point Make { }`는 같은 파일이 선언한 타입만 됩니다 (아니면 `Point p`는 인자 하나인 호출). `import`한 타입은 `Shape s = Circle 2.0`처럼 값과 함께 선언합니다.
-  점으로 이은 이름은 `Geo.Vec v`처럼 전체가 이 파일이 네임스페이스 안에 선언한 타입일 때만 선언입니다. `m.Circle r`은 `Circle` 타입이 있어도 값 `m`의 메서드 `Circle`을 `r`로 부르는 호출입니다.
+- 값 없는 선언 `Point p`와 매개변수 없는 함수 `Point Make { }`는 이 파일이 선언했거나 `import "파일"`한 타입만 됩니다 (아니면 `Point p`는 인자 하나인 호출). 경로를 문자열 상수로 바로 적은 `import`만 셉니다. 함수의 본문이 `{ int k => Tok k }`처럼 `타입 이름`뿐이면 선언이 아니라 생성자 호출입니다.
+  점으로 이은 이름은 `Geo.Vec v`처럼 전체가 이 파일이나 `import`한 파일이 네임스페이스 안에 선언한 타입일 때만 선언입니다. `m.Circle r`은 `Circle` 타입이 있어도 값 `m`의 메서드 `Circle`을 `r`로 부르는 호출입니다.
 
 **상속**
 - `base = 부모 인자...`는 생성자의 첫 문장입니다. 부모의 생성자를 같은 객체로 먼저 부릅니다. 자식은 자기 생성자의 매개변수만 받습니다.

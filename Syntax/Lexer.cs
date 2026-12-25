@@ -177,7 +177,10 @@ public sealed class Lexer
         bool closed = closedTypeArgs;
         typeArgs = 0;
         closedTypeArgs = false;
-        if (last.Kind == TokenKind.NewLine || continues(last.Kind) && !closed)
+        // 'x = node.Next!': 값에 붙여 쓴 '!'는 줄을 끝낼수 있음
+        bool nonNull = last.Kind == TokenKind.Bang && !last.SpaceBefore && tokens.Count > 1
+            && (tokens[^2].Kind is TokenKind.Identifier or TokenKind.RParen or TokenKind.RBracket or TokenKind.Bang || tokens[^2].IsKeyword("this"));
+        if (last.Kind == TokenKind.NewLine || continues(last.Kind) && !closed && !nonNull)
             return;
         // 문장이 끝날 때까지 케이스 목록이 나오지 않은 switch (구문 오류)
         while (switches.Count > 0 && switches.Peek() >= nesting.Count)

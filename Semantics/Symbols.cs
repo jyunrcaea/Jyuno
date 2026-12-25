@@ -373,6 +373,8 @@ public sealed class UnitInfo
 {
     public string? File;
     public CompilationUnit Syntax = null!;
+    /// <summary>구문 분석에 쓴 타입의 이름 (이 파일이 선언한 것과, 네임스페이스 안의 것은 import한 것까지)</summary>
+    internal Syntax.DeclaredTypes Types = new();
     /// <summary>이 파일에서 보이는 최상위 이름 (자기 전역 변수와 함수, import로 받은 이름)</summary>
     public readonly Dictionary<string , Symbol> Root = new();
     /// <summary>이 파일이 선언한 최상위 이름 (import하는 쪽에 넘겨줌)</summary>

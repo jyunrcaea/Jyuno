@@ -29,6 +29,21 @@ public static class Limits
             throw new JyunoLimitException($"문자열이 너무 깁니다. (최대 {max}자)");
     }
 
+    // 지금까지 정한 MaxStringLength 중 가장 작은 값: 이보다 짧으면 실행 문맥을 찾지 않아도 됨
+    static int shortest = DefaultMaxStringLength;
+    internal static void Shorten(int max)
+    {
+        if (max < Volatile.Read(ref shortest))
+            Volatile.Write(ref shortest , max);
+    }
+
+    /// <summary><see cref="Length"/>와 같음 (이어붙이기처럼 자주 부르는 곳)</summary>
+    internal static void Text(long length)
+    {
+        if (length > shortest)
+            Length(length);
+    }
+
     /// <summary>만든 문자열 확인 (그대로 돌려줌)</summary>
     public static string Checked(string s)
     {

@@ -15,7 +15,6 @@ public class NativeJsTests
         "List<long> xs = [1]\nxs.RemoveAt 0\nConsole.WriteLine xs.First",
         "double z = 0\nConsole.WriteLine (Math.Sign (z / z))",
         "int m = -2147483648\nConsole.WriteLine (Math.Abs m)",
-        "xs = [3, 1, 2]\nxs.Sort { a, b =>\n    if a == 2 {\n        throw \"cmp\"\n    }\n    return a < b\n}",
         "object o = 1\nstring s = (string)o\nConsole.WriteLine s",
         "object o = 1\nint i = (int)o\nConsole.WriteLine i",
         "try {\n    x = 0\n    Console.WriteLine 1 / x\n} finally {\n    Console.WriteLine \"cleanup\"\n}",
@@ -34,6 +33,7 @@ public class NativeJsTests
     [Theory]
     [InlineData("void F { int n =>\n    if n == 0 {\n        throw \"bottom\"\n    }\n    F n - 1\n}\nF 3")]
     [InlineData("throw [1, 2]")]
+    [InlineData("using Jyuno\nxs = [3, 1, 2]\nxs.Sort { a, b =>\n    if a == 2 {\n        throw \"cmp\"\n    }\n    return a < b\n}")]
     public void UncaughtThrowMatches(string code) => J.Throws<JyunoThrownException>(code);
 
     [Fact]

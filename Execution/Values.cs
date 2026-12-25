@@ -42,129 +42,198 @@ public static class Values
         {
             case null: return "null";
             case string s: return s;
-            case bool b: return b ? "true" : "false";
-            case char c: return c.ToString();
-            case double d: return d.ToString("R" , CultureInfo.InvariantCulture);
-            case float f: return f.ToString("R" , CultureInfo.InvariantCulture);
-            case DateTime dt: return Library.TimeOps.Show(dt);
-            case TimeSpan ts: return Library.TimeOps.Show(ts);
-            case System.Diagnostics.Stopwatch sw: return Library.TimeOps.Show(sw.Elapsed);
-            case IFormattable fmt: return fmt.ToString(null , CultureInfo.InvariantCulture);
-            case Delegate: return "function";
             case JyunoError e: return e.Message;
-            case IList list:
+        }
+        if (scalar(value) is string text)
+            return text;
+        var w = new ShowWriter();
+        write(w , value);
+        return w.ToString();
+    }
+
+    /// <summary>안에 다른 값이 없는 값의 모양 (컬렉션이나 객체면 null)</summary>
+    static string? scalar(object value) => value switch {
+        bool b => b ? "true" : "false",
+        char c => c.ToString(),
+        double d => d.ToString("R" , CultureInfo.InvariantCulture),
+        float f => f.ToString("R" , CultureInfo.InvariantCulture),
+        DateTime dt => Library.TimeOps.Show(dt),
+        TimeSpan ts => Library.TimeOps.Show(ts),
+        System.Diagnostics.Stopwatch sw => Library.TimeOps.Show(sw.Elapsed),
+        IFormattable fmt => fmt.ToString(null , CultureInfo.InvariantCulture),
+        Delegate => "function",
+        _ => null
+    };
+
+    // 안에 든 값까지 한 곳(w)에 이어 씀: 길이, 메모리 한도, 취소를 쓰는 도중에 확인함
+    static void write(ShowWriter w , object? value)
+    {
+        // 흔한 값은 여기서 끝냄 (배열의 원소마다 부름)
+        if (value is null)
+            w.Append("null");
+        else if (value is string s)
+            w.Append(s);
+        else if (value is int i)
+            w.Append(i.ToString(CultureInfo.InvariantCulture));
+        else if (value is long l)
+            w.Append(l.ToString(CultureInfo.InvariantCulture));
+        else
+            writeOther(w , value);
+    }
+
+    static void writeOther(ShowWriter w , object value)
+    {
+        switch (value)
+        {
+            // 아직 만들지 않은 메시지는 던진 값을 바로 씀 (안에서 만든 메시지는 '[...]'일수 있어서 기억하지 않음)
+            case JyunoError e:
+                if (e.Text is string message)
+                    w.Append(message);
+                else
+                    write(w , e.Value);
+                return;
+        }
+        if (scalar(value) is string text)
+        {
+            w.Append(text);
+            return;
+        }
+        if (value is System.Runtime.CompilerServices.ITuple tuple)
+        {
+            // Tuple (ValueTuple): (1, a)
+            ShowWriter.Enter();
+            w.Append("(");
+            for (int i = 0 ; i < tuple.Length ; i++)
             {
-                if (!enter(list))
-                    return "[...]";
-                try
-                {
-                    var sb = new StringBuilder("[");
-                    for (int i = 0 ; i < list.Count ; i++)
-                    {
-                        if (i > 0)
-                            sb.Append(", ");
-                        sb.Append(Show(list[i]));
-                    }
-                    return sb.Append(']').ToString();
-                }
-                finally
-                {
-                    leave(list);
-                }
+                if (i > 0)
+                    w.Append(", ");
+                write(w , tuple[i]);
             }
-            case IDictionary dict:
+            w.Append(")");
+            return;
+        }
+        var type = value.GetType();
+        var def = type.IsGenericType ? type.GetGenericTypeDefinition() : null;
+        if (def == typeof(KeyValuePair<,>))
+        {
+            var (key , item) = KeyValue(value);
+            ShowWriter.Enter();
+            write(w , key);
+            w.Append(": ");
+            write(w , item);
+            return;
+        }
+        if (!(value is ScriptObject or IList or IDictionary or Library.IItemList or Library.IShowable
+            || def == typeof(HashSet<>) || def == typeof(Queue<>) || def == typeof(Stack<>)))
+        {
+            w.Append(value.ToString() ?? "");
+            return;
+        }
+        ShowWriter.Enter();
+        var seen = showing ??= new HashSet<object>(Semantics.RefEq.Instance);
+        if (!seen.Add(value))
+        {
+            w.Append(value is ScriptObject again ? again.Class.Name + " { ... }" : "[...]");
+            return;
+        }
+        try
+        {
+            switch (value)
             {
-                if (dict.Count == 0)
-                    return "[:]";
-                if (!enter(dict))
-                    return "[...]";
-                try
-                {
-                    var sb = new StringBuilder("[");
-                    bool first = true;
-                    foreach (DictionaryEntry e in dict)
-                    {
-                        if (!first)
-                            sb.Append(", ");
-                        first = false;
-                        sb.Append(Show(e.Key)).Append(": ").Append(Show(e.Value));
-                    }
-                    return sb.Append(']').ToString();
-                }
-                finally
-                {
-                    leave(dict);
-                }
+                case ScriptObject o: writeObject(w , o); break;
+                case IList list: writeItems(w , list); break;
+                case IDictionary dict: writeDictionary(w , dict); break;
+                case Library.IItemList items: writeItems(w , items.ItemList()); break;
+                case Library.IShowable showable: w.Append(showable.Show()); break;
+                default: writeItems(w , (IEnumerable)value); break;
             }
-            case Library.IShowable showable:
-            {
-                if (!enter(showable))
-                    return "[...]";
-                try
-                {
-                    return showable.Show();
-                }
-                finally
-                {
-                    leave(showable);
-                }
-            }
-            default:
-                var type = value.GetType();
-                if (type.IsGenericType)
-                {
-                    var def = type.GetGenericTypeDefinition();
-                    if (def == typeof(KeyValuePair<,>))
-                    {
-                        var (key , item) = KeyValue(value);
-                        return Show(key) + ": " + Show(item);
-                    }
-                    // Tuple (ValueTuple): (1, a)
-                    if (value is System.Runtime.CompilerServices.ITuple tuple)
-                    {
-                        var sb = new StringBuilder("(");
-                        for (int i = 0 ; i < tuple.Length ; i++)
-                            sb.Append(i > 0 ? ", " : "").Append(Show(tuple[i]));
-                        return sb.Append(')').ToString();
-                    }
-                    if (def == typeof(HashSet<>) || def == typeof(Queue<>) || def == typeof(Stack<>))
-                    {
-                        if (!enter(value))
-                            return "[...]";
-                        try
-                        {
-                            return ShowItems((IEnumerable)value);
-                        }
-                        finally
-                        {
-                            leave(value);
-                        }
-                    }
-                }
-                return value.ToString() ?? "";
+        }
+        finally
+        {
+            seen.Remove(value);
         }
     }
 
-    // 지금 보이는 중인 컬렉션 (자기 자신을 안에 담은 컬렉션은 다시 만나면 [...]로, 끝없이 돌지 않게)
+    // 지금 보이는 중인 컬렉션과 객체 (자기 자신을 안에 담은 컬렉션은 다시 만나면 [...]로, 끝없이 돌지 않게)
     [ThreadStatic] static HashSet<object>? showing;
 
-    static bool enter(object collection) => (showing ??= new HashSet<object>(Semantics.RefEq.Instance)).Add(collection);
-
-    static void leave(object collection) => showing!.Remove(collection);
-
     /// <summary>원소들을 [a, b, c]로</summary>
-    public static string ShowItems(IEnumerable items)
+    static void writeItems(ShowWriter w , IEnumerable items)
     {
-        var sb = new StringBuilder("[");
+        w.Append("[");
+        if (items is IList list)
+        {
+            for (int i = 0 ; i < list.Count ; i++)
+            {
+                if (i > 0)
+                    w.Append(", ");
+                write(w , list[i]);
+            }
+        }
+        else
+        {
+            bool first = true;
+            foreach (var x in items)
+            {
+                if (!first)
+                    w.Append(", ");
+                first = false;
+                write(w , x);
+            }
+        }
+        w.Append("]");
+    }
+
+    static void writeDictionary(ShowWriter w , IDictionary dict)
+    {
+        if (dict.Count == 0)
+        {
+            w.Append("[:]");
+            return;
+        }
+        w.Append("[");
         bool first = true;
-        foreach (var x in items)
+        foreach (DictionaryEntry e in dict)
         {
             if (!first)
-                sb.Append(", ");
+                w.Append(", ");
             first = false;
-            sb.Append(Show(x));
+            write(w , e.Key);
+            w.Append(": ");
+            write(w , e.Value);
         }
-        return sb.Append(']').ToString();
+        w.Append("]");
+    }
+
+    /// <summary><c>Cat { Sound = meow, Lives = 9 }</c></summary>
+    static void writeObject(ShowWriter w , ScriptObject o)
+    {
+        var names = o.Class.FieldNames;
+        w.Append(o.Class.Name);
+        w.Append(" {");
+        for (int i = 0 ; i < names.Length ; i++)
+        {
+            w.Append(i == 0 ? " " : ", ");
+            w.Append(names[i]);
+            w.Append(" = ");
+            write(w , o.GetField(i));
+        }
+        w.Append(names.Length == 0 ? "}" : " }");
+    }
+
+    /// <summary>원소들을 구분자로 이어 붙임 (String.Join)</summary>
+    internal static string Join<T>(string? separator , IReadOnlyList<T> items)
+    {
+        if (items.Count == 0)
+            return "";
+        var w = new ShowWriter();
+        for (int i = 0 ; i < items.Count ; i++)
+        {
+            if (i > 0 && separator is not null)
+                w.Append(separator);
+            w.Append(ShowOf(items[i]));
+        }
+        return w.ToString();
     }
 
     /// <summary>박싱된 KeyValuePair&lt;K, V&gt;의 키와 값</summary>
@@ -176,9 +245,15 @@ public static class Values
         return (type.GetProperty("Key")!.GetValue(pair) , type.GetProperty("Value")!.GetValue(pair));
     }
 
-    public static string Concat(object? left , object? right) => string.Concat(Show(left) , Show(right));
+    public static string Concat(object? left , object? right) => ConcatStrings(Show(left) , Show(right));
 
-    public static string ConcatStrings(string? left , string? right) => string.Concat(left ?? "null" , right ?? "null");
+    public static string ConcatStrings(string? left , string? right)
+    {
+        left ??= "null";
+        right ??= "null";
+        Library.Limits.Text((long)left.Length + right.Length);
+        return string.Concat(left , right);
+    }
 
     /// <summary>변수에 넣은 뒤 계산한 값 (<c>Let(tmp = 값, 식)</c>. C#으로 만든 코드의 값으로 쓰는 switch)</summary>
     public static T Let<V, T>(V _ , T body) => body;
@@ -189,6 +264,9 @@ public static class Values
     /// <summary>T?의 값 (null이면 오류)</summary>
     public static T Unwrap<T>(T? value) where T : struct =>
         value.HasValue ? value.GetValueOrDefault() : throw new JyunoException("null인 값을 썼습니다.");
+
+    /// <summary>참조 타입의 <c>x!</c> (null이면 오류)</summary>
+    public static T NonNull<T>(T? value) where T : class => value ?? throw new JyunoException("null인 값을 썼습니다.");
 
     /// <summary>값 없이 선언한 변수의 처음 값: string은 "", 리스트는 빈 리스트, 배열은 빈 배열, 그 외는 default</summary>
     public static T Default<T>() => DefaultOf<T>.Make();
