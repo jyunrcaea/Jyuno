@@ -10,10 +10,13 @@ public static class Errors
         JyunoException j => j.Message,
         DivideByZeroException => "0으로 나눌수 없습니다.",
         IndexOutOfRangeException or ArgumentOutOfRangeException => "인덱스가 범위를 벗어났습니다.",
-        NullReferenceException => "null을 처리할수 없습니다.",
+        // ArgumentNullException: null에 .NET의 함수를 부름
+        NullReferenceException or ArgumentNullException => "null을 처리할수 없습니다.",
         InvalidCastException => "값의 타입을 바꿀수 없습니다.",
         OverflowException => "값이 타입의 범위를 벗어났습니다.",
         FormatException => "문자열의 형식이 올바르지 않습니다.",
+        OutOfMemoryException => "메모리가 부족합니다.",
+        InsufficientExecutionStackException => "스택이 부족합니다. (함수 호출이나 식이 너무 깊음)",
         InvalidOperationException when fromNullable(e) => "null인 값을 썼습니다.",
         _ => e.Message
     };
@@ -51,6 +54,19 @@ public static class Errors
                 return h.InnerException!;
             case OperationCanceledException:
                 return e;
+            case JyunoThrownException thrown:
+                // 메시지를 여기서 만듦: 실행 밖에서 Message를 읽을 때 한도 오류가 나지 않게
+                try
+                {
+                    _ = thrown.Message;
+                }
+                catch (Exception failure)
+                {
+                    failure.Data[ExecContext.LineKey] = thrown.Line;
+                    failure.Data[ExecContext.FileKey] = thrown.File;
+                    return Finish(failure , ctx);
+                }
+                return thrown;
             case JyunoException j:
                 if (j.Line < 0)
                 {

@@ -129,7 +129,12 @@ public sealed class Runtime
     /// <summary>스크립트가 한번에 실행할수 있는 스레드 수 (<see cref="JyunoLibrary.Thread"/>, 넘으면 <see cref="JyunoLimitException"/>)</summary>
     public int MaxThreads { get; set; } = 16;
     /// <summary>라이브러리 함수가 만드는 문자열의 최대 길이 (String.Repeat, StringBuilder 등, 넘으면 <see cref="JyunoLimitException"/>)</summary>
-    public int MaxStringLength { get; set; } = Limits.DefaultMaxStringLength;
+    public int MaxStringLength
+    {
+        get => maxStringLength;
+        set => Limits.Shorten(maxStringLength = value);
+    }
+    int maxStringLength = Limits.DefaultMaxStringLength;
     /// <summary>라이브러리 함수가 한번에 만드는 리스트, 배열, 컬렉션의 최대 원소 수 (넘으면 <see cref="JyunoLimitException"/>)</summary>
     public int MaxCollectionCount { get; set; } = Limits.DefaultMaxCollectionCount;
     /// <summary>bigint 값의 최대 비트 수 (곱셈, 거듭제곱, 비트 이동의 결과, 넘으면 <see cref="JyunoLimitException"/>)</summary>

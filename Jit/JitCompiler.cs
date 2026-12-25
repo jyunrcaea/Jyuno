@@ -967,12 +967,15 @@ sealed class JitCompiler : Backend
     }
 
     static readonly MethodInfo unwrap = typeof(Values).GetMethod(nameof(Values.Unwrap))!;
+    static readonly MethodInfo nonNull = typeof(Values).GetMethod(nameof(Values.NonNull))!;
 
     E convert(BConvert cv , Body body)
     {
         var x = expr(cv.Operand , body);
         var s = cv.Operand.Clr;
         var t = cv.Clr;
+        if (cv.Kind == ConvKind.NonNull)
+            return E.Call(nonNull.MakeGenericMethod(t) , x);
         if (s == t)
             return x;
         switch (cv.Kind)

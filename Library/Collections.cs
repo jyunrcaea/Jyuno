@@ -34,6 +34,13 @@ public sealed class PriorityQueue<T, P> : IShowable , IItemList
         return c != 0 ? c : a.Seq.CompareTo(b.Seq);
     }
 
+    readonly struct Order : IBefore<Node>
+    {
+        readonly PriorityQueue<T , P> queue;
+        public Order(PriorityQueue<T , P> queue) => this.queue = queue;
+        public bool Before(Node later , Node earlier) => queue.compare(later , earlier) < 0;
+    }
+
     public void Enqueue(T item , P priority)
     {
         if (count == heap.Length)
@@ -93,11 +100,8 @@ public sealed class PriorityQueue<T, P> : IShowable , IItemList
     /// <summary>꺼내는 순서대로 (우선순위, 넣은 순서)</summary>
     public List<T> ToList()
     {
-        var nodes = new Node[count];
-        System.Array.Copy(heap , nodes , count);
-        System.Array.Sort(nodes , (a , b) => compare(a , b));
         var result = new List<T>(count);
-        foreach (var n in nodes)
+        foreach (var n in Sorting.Sorted(new ArraySegment<Node>(heap , 0 , count) , new Order(this)))
             result.Add(n.Item);
         return result;
     }
@@ -119,14 +123,8 @@ public sealed class PriorityQueue<T, P> : IShowable , IItemList
         return c;
     }
 
-    public string Show() => Values.ShowItems(ToList());
+    public string Show() => Values.Show(this);
     public override string ToString() => Show();
-}
-
-static class Comparers
-{
-    /// <summary>정렬과 비교에 쓰는 비교 (문자열은 서수)</summary>
-    public static IComparer<T> For<T>() => typeof(T) == typeof(string) ? (IComparer<T>)(object)StringComparer.Ordinal : Comparer<T>.Default;
 }
 
 static class CollectionErrors
@@ -278,9 +276,9 @@ public static class HashSetLibrary
         foreach (var x in other.ToList())
             s.Remove(x);
     }
-    [Pure] public static bool IsSubsetOf<T>(HashSet<T> s , HashSet<T> other) => s.All(other.Contains);
-    [Pure] public static bool IsSupersetOf<T>(HashSet<T> s , HashSet<T> other) => other.All(s.Contains);
-    [Pure] public static bool Overlaps<T>(HashSet<T> s , HashSet<T> other) => s.Any(other.Contains);
+    [Pure] public static bool IsSubsetOf<T>(HashSet<T> s , HashSet<T> other) => s.All(x => other.Contains(x));
+    [Pure] public static bool IsSupersetOf<T>(HashSet<T> s , HashSet<T> other) => other.All(x => s.Contains(x));
+    [Pure] public static bool Overlaps<T>(HashSet<T> s , HashSet<T> other) => s.Any(x => other.Contains(x));
     [Pure] public static bool SetEquals<T>(HashSet<T> s , HashSet<T> other) => s.Count == other.Count && s.All(other.Contains);
 }
 

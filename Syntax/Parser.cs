@@ -13,13 +13,14 @@ public sealed class Parser
     readonly List<Diagnostic> diagnostics;
     readonly string? file;
     int index;
-    /// <summary>이 파일이 선언한 타입과 라이브러리의 제네릭이 아닌 타입 이름 (<c>Animal Make { }</c>를 함수 선언으로 읽기 위해)</summary>
+    /// <summary>이 파일이 선언한 타입, import한 타입, 라이브러리의 제네릭이 아닌 타입 이름 (<c>Animal Make { }</c>를 함수 선언으로 읽기 위해)</summary>
     readonly HashSet<string> typeNames = new();
     /// <summary>
-    /// 이 파일이 네임스페이스 안에 선언한 타입을 점으로 이은 이름 (<c>namespace A.B { struct V }</c>면 <c>A.B.V</c>와 <c>B.V</c>).
-    /// 라이브러리 타입은 점 없이만 씀. 점으로 이은 머리(<c>m.Circle r</c>)는 이 이름일 때만 선언으로 읽음 (아니면 값의 멤버 호출)
+    /// 이 파일이 선언하거나 import한 타입의 이름.
+    /// 점으로 이은 머리(<c>m.Circle r</c>)는 <see cref="DeclaredTypes.Dotted"/>에 있을 때만 선언으로 읽음 (아니면 값의 멤버 호출. 라이브러리 타입은 점 없이만 씀).
+    /// 네임스페이스 안의 짧은 이름은 그 네임스페이스 안(안쪽 네임스페이스 포함)이나 <c>using Geo</c>한 파일에서만 타입 이름 (C#과 같음)
     /// </summary>
-    readonly HashSet<string> dottedTypeNames = new();
+    readonly DeclaredTypes declared;
     /// <summary>지금 읽는 제네릭 함수와 타입의 타입 매개변수 이름 (본문에서 'T Get { }'을 선언으로 읽음)</summary>
     readonly List<string> typeParamNames = new();
 
@@ -37,13 +38,6 @@ public sealed class Parser
             typeParamNames.RemoveRange(count , typeParamNames.Count - count);
         }
     }
-    /// <summary>
-    /// 네임스페이스 안에 선언한 타입의 짧은 이름 → 그 네임스페이스들 (<c>namespace Geo { class Point }</c>면 Point → Geo).
-    /// 짧은 이름은 그 네임스페이스 안(안쪽 네임스페이스 포함)이나 <c>using Geo</c>한 파일에서만 타입 이름 (C#과 같음)
-    /// </summary>
-    readonly Dictionary<string , List<string>> namespacedTypeNames = new();
-    /// <summary>파일 맨 위의 <c>using</c>이 연 네임스페이스</summary>
-    readonly HashSet<string> usings = new();
     /// <summary>지금 읽는 네임스페이스 블록 (<c>namespace A.B { }</c> 안이면 [A, B])</summary>
     readonly List<string> currentNamespace = new();
 
@@ -73,89 +67,29 @@ public sealed class Parser
         index = m.index;
     }
 
-    Parser(List<Token> tokens , string? file , List<Diagnostic> diagnostics , IEnumerable<string>? knownTypes)
+    Parser(List<Token> tokens , string? file , List<Diagnostic> diagnostics , IEnumerable<string>? knownTypes , DeclaredTypes declared)
     {
         this.tokens = tokens;
         this.file = file;
         this.diagnostics = diagnostics;
+        this.declared = declared;
         if (knownTypes is not null)
             typeNames.UnionWith(knownTypes);
-        collectTypeNames();
-    }
-
-    // 선언한 타입 이름 (네임스페이스 블록을 중괄호 깊이로 따라감)
-    void collectTypeNames()
-    {
-        var path = new List<string>();
-        var open = new List<(int depth, int parts)>();
-        int depth = 0;
-        for (int i = 0 ; i < tokens.Count ; i++)
-        {
-            var t = tokens[i];
-            if (t.Kind == TokenKind.LBrace)
-                depth++;
-            else if (t.Kind == TokenKind.RBrace)
-            {
-                depth--;
-                while (open.Count > 0 && open[^1].depth > depth)
-                {
-                    path.RemoveRange(path.Count - open[^1].parts , open[^1].parts);
-                    open.RemoveAt(open.Count - 1);
-                }
-            }
-            else if (t.Kind == TokenKind.Keyword && t.Text == "namespace")
-            {
-                var parts = new List<string>();
-                int j = i + 1;
-                while (j < tokens.Count && tokens[j].Kind == TokenKind.Identifier)
-                {
-                    parts.Add(tokens[j++].Text);
-                    if (j < tokens.Count && tokens[j].Kind == TokenKind.Dot)
-                        j++;
-                    else
-                        break;
-                }
-                if (parts.Count > 0 && j < tokens.Count && tokens[j].Kind == TokenKind.LBrace)
-                {
-                    open.Add((depth + 1, parts.Count));
-                    path.AddRange(parts);
-                }
-            }
-            else if (t.Kind == TokenKind.Keyword && t.Text == "using" && depth == 0)
-            {
-                var parts = new List<string>();
-                for (int j = i + 1 ; j < tokens.Count && tokens[j].Kind == TokenKind.Identifier ; j += 2)
-                {
-                    parts.Add(tokens[j].Text);
-                    if (j + 1 >= tokens.Count || tokens[j + 1].Kind != TokenKind.Dot)
-                        break;
-                }
-                if (parts.Count > 0)
-                    usings.Add(string.Join("." , parts));
-            }
-            else if (t.Kind == TokenKind.Keyword && t.Text is "class" or "struct" or "interface" or "enum"
-                && i + 1 < tokens.Count && tokens[i + 1].Kind == TokenKind.Identifier)
-            {
-                string name = tokens[i + 1].Text;
-                if (path.Count == 0)
-                    typeNames.Add(name);
-                else
-                {
-                    if (!namespacedTypeNames.TryGetValue(name , out var spaces))
-                        namespacedTypeNames[name] = spaces = new List<string>();
-                    spaces.Add(string.Join("." , path));
-                }
-                for (int k = 0 ; k < path.Count ; k++)
-                    dottedTypeNames.Add(string.Join("." , path.Skip(k)) + "." + name);
-            }
-        }
+        typeNames.UnionWith(declared.Top);
+        typeNames.UnionWith(declared.Imported);
     }
 
     /// <param name="knownTypes">라이브러리의 타입 이름 (<c>DateTime d</c>를 처음 값으로 선언하는 문장으로 읽음)</param>
-    public static CompilationUnit Parse(string source , string? file , List<Diagnostic> diagnostics , IEnumerable<string>? knownTypes = null)
+    public static CompilationUnit Parse(string source , string? file , List<Diagnostic> diagnostics , IEnumerable<string>? knownTypes = null) =>
+        Parse(source , file , diagnostics , knownTypes , null);
+
+    /// <param name="addTypes">이 파일이 선언한 타입의 이름에 다른 파일의 것(import, REPL의 이전 조각)을 더하는 함수</param>
+    internal static CompilationUnit Parse(string source , string? file , List<Diagnostic> diagnostics , IEnumerable<string>? knownTypes , Action<DeclaredTypes>? addTypes)
     {
         var tokens = Lexer.Tokenize(source , file , diagnostics);
-        var parser = new Parser(tokens , file , diagnostics , knownTypes);
+        var declared = DeclaredTypes.Collect(tokens);
+        addTypes?.Invoke(declared);
+        var parser = new Parser(tokens , file , diagnostics , knownTypes , declared);
         return new CompilationUnit { Statements = parser.statements(top: true) , File = file };
     }
 
@@ -241,7 +175,7 @@ public sealed class Parser
     }
 
     // ---------- 문장 ----------
-    List<Stmt> statements(bool top)
+    List<Stmt> statements(bool top , bool functionBody = false)
     {
         var list = new List<Stmt>();
         bool typeBody = enterTypeBody;
@@ -250,6 +184,13 @@ public sealed class Parser
         inSwitchArm = false;
         try
         {
+            // '{ int k => Tok k }': 본문이 '타입 이름'뿐이면 변수 선언이 아니라 생성자를 부르는 식
+            if (functionBody && !typeBody && onlyConstructorCall())
+            {
+                skipNewLines();
+                var pos = peek().Pos;
+                list.Add(new ExprStmt { Expr = fullExpr(noLambda: false) , Pos = pos });
+            }
             statementsCore(list , top , typeBody);
         }
         finally
@@ -258,6 +199,33 @@ public sealed class Parser
             inSwitchArm = savedArm;
         }
         return list;
+    }
+
+    /// <summary>본문이 (<c>'{'</c> 뒤부터 <c>'}'</c>까지) 타입과 이름 하나뿐인지 (미리보기, 위치를 바꾸지 않음)</summary>
+    bool onlyConstructorCall()
+    {
+        var save = mark();
+        int diags = diagnostics.Count;
+        try
+        {
+            skipNewLines();
+            var t = peek();
+            if (t.Kind is not (TokenKind.Identifier or TokenKind.Keyword) || !tryType(out var type) || type.Nullable && type.ArrayRank == 0)
+                return false;
+            // 'int x'는 값을 만드는 식이 아님 ('int[] n'은 길이 n인 배열)
+            bool creates = type.ArrayRank > 0 || t.Kind == TokenKind.Identifier
+                && (type.Args.Count > 0 || (type.Name.Contains('.') ? declared.Dotted.Contains(type.Name) : knownTypeName(type.Name)));
+            if (!creates || !at(TokenKind.Identifier))
+                return false;
+            next();
+            skipNewLines();
+            return at(TokenKind.RBrace);
+        }
+        finally
+        {
+            reset(save);
+            diagnostics.RemoveRange(diags , diagnostics.Count - diags);
+        }
     }
 
     void statementsCore(List<Stmt> list , bool top , bool typeBody)
@@ -421,8 +389,8 @@ public sealed class Parser
                     return privateMember();
             }
             // 'int[n]', 'char[66, 'b']'은 배열을 만드는 식 ('int[] xs'는 선언)
-            bool arrayCreation = isTypeKeyword(t.Text) && peek(1).Kind == TokenKind.LBracket && !peek(1).SpaceBefore && peek(2).Kind != TokenKind.RBracket;
-            if (t.Text == "auto" || t.Text == "void" || isTypeKeyword(t.Text) && !arrayCreation)
+            bool arrayCreation = IsTypeKeyword(t.Text) && peek(1).Kind == TokenKind.LBracket && !peek(1).SpaceBefore && peek(2).Kind != TokenKind.RBracket;
+            if (t.Text == "auto" || t.Text == "void" || IsTypeKeyword(t.Text) && !arrayCreation)
                 return declaration(constexpr: false);
         }
         if (t.Kind == TokenKind.LBrace)
@@ -499,16 +467,16 @@ public sealed class Parser
     {
         if (typeNames.Contains(name) || typeParamNames.Contains(name))
             return true;
-        if (!namespacedTypeNames.TryGetValue(name , out var spaces))
+        if (!declared.Spaced.TryGetValue(name , out var spaces))
             return false;
         string current = string.Join("." , currentNamespace);
         foreach (var ns in spaces)
-            if (usings.Contains(ns) || current == ns || current.StartsWith(ns + "." , StringComparison.Ordinal))
+            if (declared.Usings.Contains(ns) || current == ns || current.StartsWith(ns + "." , StringComparison.Ordinal))
                 return true;
         return false;
     }
 
-    static bool isTypeKeyword(string word) => word is "sbyte" or "byte" or "short" or "ushort" or "int" or "uint"
+    internal static bool IsTypeKeyword(string word) => word is "sbyte" or "byte" or "short" or "ushort" or "int" or "uint"
         or "long" or "ulong" or "float" or "double" or "decimal" or "char" or "bool" or "string" or "object" or "bigint";
 
     // 식별자로 시작하는 문장이 List<int> xs = ... 같은 선언인지
@@ -539,16 +507,24 @@ public sealed class Parser
                 if (after is TokenKind.Assign or TokenKind.Comma)
                     return true;
                 // 점으로 이은 머리는 그 전체가 타입 이름일 때만 (C#처럼 'm.Circle r'은 값 m의 멤버 Circle을 부름)
-                bool known = i == 0 ? knownTypeName(path) : dottedTypeNames.Contains(path);
+                bool known = i == 0 ? knownTypeName(path) : declared.Dotted.Contains(path);
                 if (after == TokenKind.LBrace && known)
                     return true;
                 // 'Point p': 이 파일이 선언한 타입이면 처음 값으로 선언 (아니면 인자 하나인 호출)
                 if (after is TokenKind.NewLine or TokenKind.End or TokenKind.RBrace && known)
                     return true;
             }
-            // 'Geo.Box<int> b = ...': 점으로 이은 제네릭 타입. '=' 말고는 이 파일이 선언한 타입일 때만 ('b.Map<int> f'는 메서드 호출)
+            // 'Geo.Box<int> b = ...': 점으로 이은 제네릭 타입. '=' 말고는 선언한 타입일 때만 ('b.Map<int> f'는 메서드 호출)
             if (i > 0)
-                return peek(i + 1).Kind == TokenKind.Less && !peek(i + 1).SpaceBefore && typedDeclarationAhead(assignOnly: !dottedTypeNames.Contains(path));
+            {
+                var mark = peek(i + 1);
+                bool dotted = declared.Dotted.Contains(path);
+                if (mark.Kind == TokenKind.Less && !mark.SpaceBefore)
+                    return typedDeclarationAhead(assignOnly: !dotted);
+                // 'Geo.Box[] bs = ...', 'Geo.Box? b = null'
+                return dotted && (mark.Kind == TokenKind.Question || mark.Kind == TokenKind.LBracket && !mark.SpaceBefore && peek(i + 2).Kind == TokenKind.RBracket)
+                    && typedDeclarationAhead(assignOnly: false);
+            }
         }
         // 제네릭(<), 배열([]), null 가능(?) 표시가 있는 타입만 (그냥 'Foo bar'는 함수 호출)
         var second = peek(1);
@@ -1217,7 +1193,7 @@ public sealed class Parser
                     throw error(peek().Pos , $"{what}의 타입 매개변수는 '<T>'나 '<INumberBase T, class U>'처럼 (제약 뒤에) 이름을 씁니다.");
                 if (at(TokenKind.Comma) || at(TokenKind.Greater) || at(TokenKind.GreaterGreater))
                 {
-                    if (ty.Args.Count > 0 || ty.Nullable || ty.ArrayRank > 0 || ty.Name.Contains('.') || isTypeKeyword(ty.Name))
+                    if (ty.Args.Count > 0 || ty.Nullable || ty.ArrayRank > 0 || ty.Name.Contains('.') || IsTypeKeyword(ty.Name))
                         throw error(tpos , $"타입 매개변수의 이름이 필요합니다. ('{ty}'은(는) 이름으로 쓸수 없습니다)");
                     name = ty.Name;
                     break;
@@ -1253,7 +1229,7 @@ public sealed class Parser
             else if (k == TokenKind.GreaterGreater)
                 depth -= 2;
             else if (k is not (TokenKind.Identifier or TokenKind.Comma or TokenKind.Dot or TokenKind.Question or TokenKind.LBracket or TokenKind.RBracket)
-                && !(peek(i).Kind == TokenKind.Keyword && (peek(i).Text is "struct" or "class" || isTypeKeyword(peek(i).Text))))
+                && !(peek(i).Kind == TokenKind.Keyword && (peek(i).Text is "struct" or "class" || IsTypeKeyword(peek(i).Text))))
                 return false;
             if (depth <= 0)
                 return peek(i + 1).Kind == TokenKind.LBrace;
@@ -1315,7 +1291,7 @@ public sealed class Parser
         var t = peek();
         string name;
         var args = new List<TypeSyntax>();
-        if (t.Kind == TokenKind.Keyword && (isTypeKeyword(t.Text) || t.Text == "void"))
+        if (t.Kind == TokenKind.Keyword && (IsTypeKeyword(t.Text) || t.Text == "void"))
         {
             next();
             name = t.Text;
@@ -1369,7 +1345,9 @@ public sealed class Parser
                 nullable = true;
                 continue;
             }
-            if (at(TokenKind.LBracket) && peek(1).Kind == TokenKind.RBracket)
+            // 'Count [] 5': 타입 이름이 아닌 이름 뒤에 띄어 쓴 '[]'는 빈 배열 인자
+            if (at(TokenKind.LBracket) && peek(1).Kind == TokenKind.RBracket && (!peek().SpaceBefore || t.Kind == TokenKind.Keyword
+                || args.Count > 0 || nullable || rank > 0 || (name.Contains('.') ? declared.Dotted.Contains(name) : knownTypeName(name))))
             {
                 next();
                 next();
@@ -1404,7 +1382,7 @@ public sealed class Parser
             return new ArrayCreationExpr { Element = element , Items = args , Pos = t.Pos };
         }
         // 단항 연산자나 상수로 시작하면 호출이 아님
-        bool cast = t.Kind == TokenKind.LParen && peek(1).Kind == TokenKind.Keyword && isTypeKeyword(peek(1).Text);
+        bool cast = t.Kind == TokenKind.LParen && peek(1).Kind == TokenKind.Keyword && IsTypeKeyword(peek(1).Text);
         // 문자열, 문자, 리스트 상수는 멤버 호출만 ("a,b".Split ",")
         bool literal = t.Kind is TokenKind.String or TokenKind.Char || t.Kind == TokenKind.LBracket || atArrayCreation();
         bool self = t.Kind == TokenKind.Keyword && t.Text is "this" or "base";
@@ -1414,16 +1392,25 @@ public sealed class Parser
             if ((literal ? head is MemberExpr : canCall(head)) && argStart(noLambda))
             {
                 var args = new List<Expr>();
+                Expr? loose = null;
                 while (argStart(noLambda))
-                    args.Add(conditional(noLambda));
-                return new CallExpr { Callee = head , Args = args , Pos = head.Pos };
+                {
+                    var arg = conditional(noLambda);
+                    args.Add(arg);
+                    if (arg is BinaryExpr or ConditionalExpr && !ReferenceEquals(arg , grouped))
+                        loose = arg;
+                }
+                return new CallExpr { Callee = head , Args = args , Loose = loose , Pos = head.Pos };
             }
             return conditional(noLambda , head);
         }
         return conditional(noLambda);
     }
 
-    static bool canCall(Expr head) => head is NameExpr or MemberExpr or IndexExpr or CallExpr;
+    /// <summary>마지막으로 읽은 괄호 안의 식 (인자가 괄호로 묶은 식인지 확인할 때)</summary>
+    Expr? grouped;
+
+    static bool canCall(Expr head) => head is NameExpr or MemberExpr or IndexExpr or CallExpr or NonNullExpr;
 
     // 대괄호 상수의 원소 (Dictionary의 키일수 있음: 바로 붙은 ':'는 함수 값 인자가 아니라 키와 값 사이)
     bool keyColon;
@@ -1567,7 +1554,7 @@ public sealed class Parser
             return new UnaryExpr { Op = u , Operand = operand , Pos = t.Pos };
         }
         // 형변환 (int)x : 괄호 안이 키워드 타입일 때만
-        if (t.Kind == TokenKind.LParen && peek(1).Kind == TokenKind.Keyword && isTypeKeyword(peek(1).Text))
+        if (t.Kind == TokenKind.LParen && peek(1).Kind == TokenKind.Keyword && IsTypeKeyword(peek(1).Text))
         {
             var save = mark();
             next();
@@ -1606,6 +1593,12 @@ public sealed class Parser
                 if (items.Count == 0)
                     throw error(t.Pos , "대괄호 안에 인덱스가 필요합니다.");
                 e = new IndexExpr { Target = e , Items = items , Pos = t.Pos };
+            }
+            // 'node.Next!': 붙여 쓴 '!' ('F !x'는 인자 !x)
+            else if (t.Kind == TokenKind.Bang && !t.SpaceBefore)
+            {
+                next();
+                e = new NonNullExpr { Operand = e , Pos = t.Pos };
             }
             else
                 return e;
@@ -1671,6 +1664,7 @@ public sealed class Parser
                 next();
                 var inner = fullExpr(noLambda: false);
                 expect(TokenKind.RParen , "닫는 괄호())");
+                grouped = inner;
                 return inner;
             }
             case TokenKind.LBracket:
@@ -1734,7 +1728,7 @@ public sealed class Parser
     bool atArrayCreation()
     {
         var t = peek();
-        if (t.Kind == TokenKind.Keyword ? !isTypeKeyword(t.Text) : t.Kind != TokenKind.Identifier)
+        if (t.Kind == TokenKind.Keyword ? !IsTypeKeyword(t.Text) : t.Kind != TokenKind.Identifier)
             return false;
         // 그냥 이름 뒤의 '['는 인덱스 (타입이면 검사기가 배열 만들기로 읽음)
         if (t.Kind == TokenKind.Identifier && peek(1).Kind is not (TokenKind.Less or TokenKind.Question))
@@ -1758,7 +1752,7 @@ public sealed class Parser
     bool atArrayTypeCall(bool noLambda)
     {
         var t = peek();
-        if (t.Kind == TokenKind.Keyword ? !isTypeKeyword(t.Text) : t.Kind != TokenKind.Identifier)
+        if (t.Kind == TokenKind.Keyword ? !IsTypeKeyword(t.Text) : t.Kind != TokenKind.Identifier)
             return false;
         var save = mark();
         int diags = diagnostics.Count;
@@ -1897,7 +1891,7 @@ public sealed class Parser
             }
             expect(TokenKind.Arrow , "'=>'");
         }
-        var body = statements(top: false);
+        var body = statements(top: false , functionBody: true);
         var close = peek();
         if (!accept(TokenKind.RBrace))
             throw error(open.Pos , "람다의 닫는 중괄호(})가 없습니다.");

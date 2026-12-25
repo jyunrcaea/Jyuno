@@ -77,6 +77,7 @@ repeat 3 {
 }
 Console.WriteLine ""
 name = Console.ReadLine
-Console.WriteLine "hi " + name
-Console.WriteLine ("[" + Console.ReadLine + "]")
+Console.WriteLine (name == null)
+Console.WriteLine "hi " + (name ?? "?")
+Console.WriteLine ("[" + (Console.ReadLine ?? "") + "]")
 return count > 0

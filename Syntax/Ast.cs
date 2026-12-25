@@ -117,6 +117,8 @@ public sealed class CallExpr : Expr
 {
     public required Expr Callee { get; init; }
     public required IReadOnlyList<Expr> Args { get; init; }
+    /// <summary>괄호 없이 쓴 연산자 식인 인자 (<c>Even n &amp;&amp; b</c>의 <c>n &amp;&amp; b</c>). 타입이 맞지 않으면 호출을 괄호로 묶으라고 알림</summary>
+    public Expr? Loose { get; init; }
 }
 
 /// <summary>함수 값 <c>:F</c></summary>
@@ -163,6 +165,12 @@ public sealed class AsExpr : Expr
 {
     public required Expr Operand { get; init; }
     public required TypeSyntax Type { get; init; }
+}
+
+/// <summary><c>x!</c>: null이 아니라고 보고 <c>?</c>가 빠진 타입으로 (실행할 때 null이면 오류)</summary>
+public sealed class NonNullExpr : Expr
+{
+    public required Expr Operand { get; init; }
 }
 
 /// <summary><c>this</c>: 메서드와 생성자의 자기 객체</summary>

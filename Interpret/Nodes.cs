@@ -567,6 +567,13 @@ sealed class Unwrap<T> : Node<T> where T : struct
     public override T Eval(Frame f) => Values.Unwrap(x.Eval(f));
 }
 
+sealed class NonNull<T> : Node<T> where T : class
+{
+    readonly Node<T> x;
+    public NonNull(Node x) => this.x = (Node<T>)x;
+    public override T Eval(Frame f) => Values.NonNull(x.Eval(f));
+}
+
 sealed class ToIndex<S> : Node<int>
 {
     readonly Node<S> x;

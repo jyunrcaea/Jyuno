@@ -130,10 +130,71 @@ sealed class ScriptProgram
 
     UnitInfo parse(string source , string? file , UnitInfo? previous = null)
     {
-        var syntax = Parser.Parse(source , file , Errors , Runtime.Registry.Names.Where(n => !n.Value.IsGenericTypeDefinition).Select(n => n.Key));
-        var unit = new UnitInfo { File = file , Syntax = syntax , Previous = previous };
+        DeclaredTypes types = null!;
+        var syntax = Parser.Parse(source , file , Errors , Runtime.Registry.Names.Where(n => !n.Value.IsGenericTypeDefinition).Select(n => n.Key) , declared => {
+            types = declared;
+            if (previous is not null)
+            {
+                declared.Import(previous.Types);
+                declared.Imported.UnionWith(previous.Types.Imported);
+                declared.Usings.UnionWith(previous.Types.Usings);
+            }
+            addImportedTypes(declared , file);
+        });
+        var unit = new UnitInfo { File = file , Syntax = syntax , Previous = previous , Types = types };
         AddPositions(unit , source.Count(c => c is '\n' or '\r') + 2);
         return unit;
+    }
+
+    // ---------- import한 타입의 이름 (구문 분석이 타입 이름을 알아야 해서 import 줄을 검사하기 전에 미리 읽음) ----------
+
+    /// <summary>이번 컴파일에서 미리 읽은 파일 (전체 경로 → 내용이나 오류). import 줄에서도 이것을 써서 호스트의 불러오기 함수를 한번만 부름</summary>
+    readonly Dictionary<string , (string? source, JyunoException? error)> loaded = new();
+    readonly Dictionary<string , DeclaredTypes> scanned = new();
+
+    /// <summary>문자열 상수로 적은 import가 불러올 파일의 타입 이름을 더함 (읽을수 없으면 건너뜀: 오류는 import 줄에서)</summary>
+    void addImportedTypes(DeclaredTypes types , string? file)
+    {
+        foreach (var written in types.Imports)
+        {
+            try
+            {
+                types.Import(typesOf(request(written , file)));
+            }
+            catch (JyunoException)
+            {
+            }
+        }
+    }
+
+    DeclaredTypes typesOf(ImportRequest req)
+    {
+        if (files.TryGetValue(req.FullPath , out var done))
+            return done.Types;
+        if (scanned.TryGetValue(req.FullPath , out var types))
+            return types;
+        types = DeclaredTypes.Collect(Lexer.Tokenize(load(req) , req.FullPath , new List<Diagnostic>()));
+        scanned[req.FullPath] = types;
+        addImportedTypes(types , req.FullPath);
+        return types;
+    }
+
+    /// <summary>import할 파일의 내용</summary>
+    string load(ImportRequest req)
+    {
+        if (!loaded.TryGetValue(req.FullPath , out var read))
+        {
+            try
+            {
+                read = (Runtime.Import.Load(req), null);
+            }
+            catch (JyunoException e)
+            {
+                read = (null, e);
+            }
+            loaded[req.FullPath] = read;
+        }
+        return read.source ?? throw read.error!;
     }
 
     // ---------- 실행 위치 (파일 + 줄을 int 하나로) ----------
@@ -220,6 +281,11 @@ sealed class ScriptProgram
         {
             snapshot.Restore();
             throw;
+        }
+        finally
+        {
+            loaded.Clear();
+            scanned.Clear();
         }
     }
 
@@ -338,11 +404,11 @@ sealed class ScriptProgram
     /// <summary>경로가 컴파일할 때 정해지는 식이면 그 문자열</summary>
     public string? TryConstantString(BExpr path) => Finalizer.TryConstant(this , path) as string;
 
-    ImportRequest request(string written , UnitInfo importer)
+    ImportRequest request(string written , string? importer)
     {
         if (string.IsNullOrWhiteSpace(written))
             throw new JyunoException("import의 경로가 비었습니다.");
-        string baseDir = importer.File is string f
+        string baseDir = importer is string f
             ? Path.GetDirectoryName(Path.GetFullPath(f)) ?? Directory.GetCurrentDirectory()
             : Runtime.ImportBase ?? Directory.GetCurrentDirectory();
         string full;
@@ -354,18 +420,18 @@ sealed class ScriptProgram
         {
             throw new JyunoException($"import의 경로 '{written}'이(가) 올바르지 않습니다.");
         }
-        return new ImportRequest(full , importer.File is null ? null : Path.GetFullPath(importer.File) , written);
+        return new ImportRequest(full , importer is null ? null : Path.GetFullPath(importer) , written);
     }
 
     /// <summary>경로가 상수인 import: 컴파일할 때 불러와 검사 (실행은 그 줄에 왔을 때)</summary>
     public UnitInfo? ImportAtCompileTime(string written , UnitInfo importer , SourcePos pos)
     {
-        var req = request(written , importer);
+        var req = request(written , importer.File);
         if (files.TryGetValue(req.FullPath , out var done))
             return done;
         if (importing.Contains(req.FullPath))
             throw new JyunoException($"순환 import입니다: {string.Join(" → " , importing.Select(Path.GetFileName))} → {Path.GetFileName(req.FullPath)}");
-        string source = Runtime.Import.Load(req);
+        string source = load(req);
         int before = Errors.Count;
         var unit = parse(source , req.FullPath);
         if (Errors.Count > before)
@@ -393,12 +459,12 @@ sealed class ScriptProgram
 
     UnitInfo importAtRunTime(string written , UnitInfo importer)
     {
-        var req = request(written , importer);
+        var req = request(written , importer.File);
         if (files.TryGetValue(req.FullPath , out var done))
             return done;
         if (importing.Contains(req.FullPath))
             throw new JyunoException($"순환 import입니다: {Path.GetFileName(req.FullPath)}");
-        string source = Runtime.Import.Load(req);
+        string source = load(req);
         return CompileUnit(source , req.FullPath);
     }
 

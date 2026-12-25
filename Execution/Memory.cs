@@ -127,6 +127,9 @@ public static class Memory
     /// <summary>문자열 하나의 크기</summary>
     public static long StringBytes(long length) => align(22 + 2 * length);
 
+    /// <summary>남은 바이트에 들어가는 문자열의 최대 길이 (<see cref="StringBytes"/>의 반대, 안 들어가면 음수)</summary>
+    internal static long StringRoom(long bytes) => ((bytes & ~7L) - 22) / 2;
+
     /// <summary>모양과 원소 수로 크기 계산</summary>
     public static long SizeOf(int shape , long count , long unit) => shape switch {
         String => StringBytes(count),
@@ -267,9 +270,9 @@ internal sealed class MemoryMeter
     public void Add(long bytes)
     {
         if (Interlocked.Add(ref used , bytes) > Limit)
-            tooMuch();
+            TooMuch();
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    void tooMuch() => throw new JyunoLimitException($"메모리 한도를 넘었습니다. (한도 {Limit}바이트)");
+    internal void TooMuch() => throw new JyunoLimitException($"메모리 한도를 넘었습니다. (한도 {Limit}바이트)");
 }

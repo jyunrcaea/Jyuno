@@ -20,7 +20,7 @@ public class ConstexprParameterTests
 
     [Theory]
     [InlineData("n = 3\nx = f n")]
-    [InlineData("x = f Jyuno.Console.ReadLine.Length")]
+    [InlineData("x = f Jyuno.Console.ReadLine!.Length")]
     [InlineData("auto g { int n => f n }\nx = g 1")]
     public void RejectsRuntimeValues(string code) =>
         J.CompileErrorContains("auto f { constexpr int x => x + 1 }\n" + code , "'f'의 constexpr 매개변수 'x'에 넘기는 값은 컴파일할 때 정해지는 값이어야 합니다");

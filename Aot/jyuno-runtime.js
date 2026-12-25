@@ -38,14 +38,15 @@ const $ = (() => {
     const format = () => err('문자열의 형식이 올바르지 않습니다.');
     const empty = () => err('빈 리스트입니다.');
 
-    /** catch 변수 (.NET의 JyunoError): Message, Value, Line */
+    /** catch 변수 (.NET의 JyunoError): Message, Value, Line. throw로 던진 값의 메시지는 처음 읽을 때 만듦 (text: 이미 만든 메시지나 null) */
     class ErrorValue {
         constructor(message, value, line, source) {
-            this.Message = message;
+            this.text = message;
             this.Value = value;
             this.Line = line;
             this.$src = source;
         }
+        get Message() { return this.text ??= show(this.Value); }
         toString() { return this.Message; }
     }
 
@@ -55,6 +56,9 @@ const $ = (() => {
             return e;
         if (e instanceof RangeError && /call stack/i.test(e.message))
             return new JyunoFailure('스택이 부족합니다. (함수 호출이나 식이 너무 깊음)', 'limit');
+        // JS가 만들수 있는 문자열보다 김 (상한을 그보다 크게 정했을 때)
+        if (e instanceof RangeError && /string length/i.test(e.message))
+            return new JyunoFailure(`문자열이 너무 깁니다. (최대 ${c.maxString}자)`, 'limit');
         // 만든 코드가 알린 오류 (JavaScriptGenerator.fail): 까닭은 $why, 0과 -1은 나누는 수
         if (e instanceof ReferenceError && $why !== undefined) {
             const why = $why;
@@ -71,10 +75,11 @@ const $ = (() => {
         const f = failure(e);
         if (f.kind !== 'error' && f.kind !== 'thrown')
             throw f;
-        return new ErrorValue(f.kind === 'thrown' ? show(f.value) : f.message, f.kind === 'thrown' ? f.value : f.message, place(f.pos).line, f);
+        return new ErrorValue(f.kind === 'thrown' ? null : f.message, f.kind === 'thrown' ? f.value : f.message, place(f.pos).line, f);
     }
 
-    const thrown = (value) => new JyunoFailure(show(value), 'thrown', value);
+    // 메시지는 잡지 않았을 때 run이 만듦
+    const thrown = (value) => new JyunoFailure('', 'thrown', value);
     /** 값 자리의 throw */
     const raise = (value) => { throw thrown(value); };
 
@@ -232,7 +237,8 @@ const $ = (() => {
             case 'function': return 'function';
         }
         if (v instanceof JBox) return v.t.show(v.v);
-        if (v instanceof ErrorValue) return v.Message;
+        // 다른 값 안에서 보인 메시지는 '[...]'일수 있어서 기억하지 않음
+        if (v instanceof ErrorValue) return showing !== null && showing.size > 0 && v.text === null ? show(v.Value) : v.Message;
         if (v instanceof JObj) return v.show();
         if (v instanceof JVal) return showOnce(v, () => v.show());
         if (Array.isArray(v)) {
@@ -241,12 +247,26 @@ const $ = (() => {
                 let s = '[';
                 for (let i = 0; i < v.length; i++) {
                     if (i > 0) s += ', ';
-                    s += f && v[i] !== null ? showFloat(v[i]) : show(v[i]);
+                    s = shown(s + (f && v[i] !== null ? showFloat(v[i]) : show(v[i])));
                 }
-                return s + ']';
+                return shown(s + ']');
             });
         }
         return String(v);
+    }
+    let shows = 0;
+    /**
+     * 글로 바꾸는 도중의 확인 (.NET의 ShowWriter와 같음): 지금까지 쓴 길이를 문자열 길이의 상한과 남은 메모리로 막고, 가끔 취소와 ttl을 봄.
+     * 메모리는 세지 않고 (결과를 쓰는 곳에서 셈) 들어가는지만 봄
+     */
+    function shown(s) {
+        if ((++shows & 1023) === 0) poll();
+        if (s.length > c.maxString || c.maxMemory > 0) {
+            const left = c.maxMemory > 0 ? (Math.floor((c.maxMemory - c.memory) / 8) * 8 - 22) / 2 : Infinity;
+            if (left < c.maxString && s.length > left) throw memoryFail();
+            limitLength(s.length);
+        }
+        return s;
     }
     /** 자기 자신을 (안에) 다시 담은 컬렉션은 다시 만나면 [...] (.NET의 Values.Show와 같음) */
     function showOnce(v, f) {
@@ -257,8 +277,13 @@ const $ = (() => {
         try { return f(); } finally { seen.delete(v); }
     }
 
-    const concat = (a, b) => show(a) + show(b);
-    const concatStrings = (a, b) => (a === null ? 'null' : a) + (b === null ? 'null' : b);
+    const concat = (a, b) => concatStrings(show(a), show(b));
+    function concatStrings(a, b) {
+        if (a === null) a = 'null';
+        if (b === null) b = 'null';
+        if (a.length + b.length > c.maxString) limitLength(a.length + b.length);
+        return a + b;
+    }
 
     /** object끼리의 == (.NET의 Equals: 값 타입은 같은 타입의 같은 값, 문자열은 내용, 그 외는 참조) */
     function objectEquals(a, b) {
@@ -322,9 +347,9 @@ const $ = (() => {
                 let s = cls.name + ' {';
                 for (let i = 0; i < keys.length; i++) {
                     const v = this[keys[i]];
-                    s += (i === 0 ? ' ' : ', ') + cls.fields[i] + ' = ' + (cls.floats[i] && typeof v === 'number' ? showFloat(v) : show(v));
+                    s = shown(s + (i === 0 ? ' ' : ', ') + cls.fields[i] + ' = ' + (cls.floats[i] && typeof v === 'number' ? showFloat(v) : show(v)));
                 }
-                return s + (keys.length === 0 ? '}' : ' }');
+                return shown(s + (keys.length === 0 ? '}' : ' }'));
             } finally {
                 seen.delete(this);
             }
@@ -650,15 +675,16 @@ const $ = (() => {
         if (a === b) return 0;
         if (a === null) return -1;
         if (b === null) return 1;
-        throw err('At least one object must implement IComparable.');
+        throw err('크기를 비교할수 없는 값입니다.');
     };
-    const nanSign = () => err('Function does not accept floating point Not-a-Number values.');
+    const nanSign = () => err('NaN의 부호는 정할수 없습니다.');
     // 원소 하나의 크기 (메모리 한도, .NET의 Memory.ElementSize와 같음)
     const intBytes = { int: 4, uint: 4, short: 2, ushort: 2, sbyte: 1, byte: 1, long: 8, ulong: 8 };
     function objectCmp(a, b) {
         if (a instanceof JBox && b instanceof JBox && a.t === b.t) return a.t.cmp(a.v, b.v);
         if (typeof a === 'string' && typeof b === 'string') return a < b ? -1 : a > b ? 1 : 0;
         if (typeof a === 'boolean' && typeof b === 'boolean') return a === b ? 0 : a ? 1 : -1;
+        if (a instanceof JVal && b instanceof JVal && a.compare && a.constructor === b.constructor) return a.compare(b);
         return notComparable(a, b);
     }
     function intType(name, def, wrap, opts) {
@@ -1112,20 +1138,41 @@ const $ = (() => {
 
     // ---------- 정렬 (안정 정렬) ----------
     function sortInPlace(items, cmp) {
-        let sorted;
-        try {
-            sorted = items.slice().sort(cmp);
-        }
-        catch (e) {
-            // .NET의 정렬은 비교 중에 난 예외를 InvalidOperationException으로 감쌈
-            const f = failure(e);
-            if (f.kind === 'error' || f.kind === 'thrown') throw err('Failed to compare two elements in the array.');
-            throw f;
-        }
+        const sorted = items.slice().sort(cmp);
         for (let i = 0; i < sorted.length; i++)
             items[i] = sorted[i];
     }
-    const byLess = (less) => (a, b) => less(a, b) ? -1 : less(b, a) ? 1 : 0;
+    /** 스크립트의 함수로 정렬 (.NET의 Library.Sorting과 비교하는 순서까지 같음). before(뒤, 앞): 뒤에 있던 값이 먼저 와야 하는지 */
+    function mergeSort(items, before) {
+        const a = items.slice(), left = new Array(a.length);
+        function sort(lo, hi) {
+            if (hi - lo <= 8) {
+                for (let n = lo + 1; n < hi; n++) {
+                    const x = a[n];
+                    let p = n;
+                    while (p > lo && before(x, a[p - 1])) { a[p] = a[p - 1]; p--; }
+                    a[p] = x;
+                }
+                return;
+            }
+            const mid = lo + ((hi - lo) >> 1);
+            sort(lo, mid);
+            sort(mid, hi);
+            if (!before(a[mid], a[mid - 1])) return;
+            for (let i = lo; i < mid; i++) left[i] = a[i];
+            let i = lo, j = mid, k = lo;
+            while (i < mid && j < hi) a[k++] = before(a[j], left[i]) ? a[j++] : left[i++];
+            while (i < mid) a[k++] = left[i++];
+        }
+        sort(0, a.length);
+        return a;
+    }
+    function mergeSortInPlace(items, before) {
+        const sorted = mergeSort(items, before);
+        for (let i = 0; i < sorted.length; i++)
+            items[i] = sorted[i];
+    }
+    const byFunction = (f) => (later, earlier) => f(later, earlier) < 0;
 
     function range(t, start, count) {
         if (count < 0) throw err('개수는 0 이상이어야 합니다.');
@@ -1176,8 +1223,9 @@ const $ = (() => {
     }
     function charge(bytes) {
         if (c.maxMemory > 0 && (c.memory += bytes) > c.maxMemory)
-            throw limitFail(`메모리 한도를 넘었습니다. (한도 ${c.maxMemory}바이트)`);
+            throw memoryFail();
     }
+    const memoryFail = () => limitFail(`메모리 한도를 넘었습니다. (한도 ${c.maxMemory}바이트)`);
     /** 만든 값의 크기를 셈 (그대로 돌려줌) */
     function track(x, shape, unit) {
         if (c.maxMemory > 0 && x !== null && x !== undefined) charge(sizeOf(shape, countOf(x, shape), unit));
@@ -1267,9 +1315,9 @@ const $ = (() => {
                 if (!s.live[i]) continue;
                 if (!first) r += ', ';
                 first = false;
-                r += this.tk.show(s.k[i]) + ': ' + this.tv.show(s.v[i]);
+                r = shown(r + this.tk.show(s.k[i]) + ': ' + this.tv.show(s.v[i]));
             }
-            return r + ']';
+            return shown(r + ']');
         }
         get(k) { const i = this.s.index(nk(k)); if (i < 0) throw noKey(this.tk, k); return this.s.v[i]; }
         set(k, v) { const i = this.s.index(nk(k)); if (i < 0) this.s.add(k, v); else this.s.v[i] = v; }
@@ -1278,7 +1326,7 @@ const $ = (() => {
     /** KeyValuePair (값 타입: 내용으로 비교) */
     class JPair extends JVal {
         constructor(k, v, tk, tv) { super(); this.Key = k; this.Value = v; this.tk = tk; this.tv = tv; }
-        show() { return this.tk.show(this.Key) + ': ' + this.tv.show(this.Value); }
+        show() { return shown(this.tk.show(this.Key) + ': ' + this.tv.show(this.Value)); }
         equals(o) { return o instanceof JPair && this.tk.eq(this.Key, o.Key) && this.tv.eq(this.Value, o.Value); }
         key() { return encKey(this.Key) + '|' + encKey(this.Value); }
     }
@@ -1348,8 +1396,8 @@ const $ = (() => {
     }
     function showItems(t, items) {
         let r = '[';
-        for (let i = 0; i < items.length; i++) r += (i > 0 ? ', ' : '') + t.show(items[i]);
-        return r + ']';
+        for (let i = 0; i < items.length; i++) r = shown(r + (i > 0 ? ', ' : '') + t.show(items[i]));
+        return shown(r + ']');
     }
     const includes = (t, items, x) => { for (const y of items) if (t.eq(y, x)) return true; return false; };
 
@@ -2432,7 +2480,7 @@ const $ = (() => {
     /** Tuple (.NET의 ValueTuple, 값으로 비교) */
     class JTuple extends JVal {
         constructor(t, i) { super(); this.t = t; this.i = i; }
-        show() { let s = '('; for (let k = 0; k < this.i.length; k++) s += (k > 0 ? ', ' : '') + this.t[k].show(this.i[k]); return s + ')'; }
+        show() { let s = '('; for (let k = 0; k < this.i.length; k++) s = shown(s + (k > 0 ? ', ' : '') + this.t[k].show(this.i[k])); return shown(s + ')'); }
         equals(o) {
             if (!(o instanceof JTuple) || o.i.length !== this.i.length) return false;
             for (let k = 0; k < this.i.length; k++) if (!this.t[k].eq(this.i[k], o.i[k])) return false;
@@ -2744,11 +2792,11 @@ const $ = (() => {
         },
         SortInPlace_1: (t, a) => sortInPlace(list(a), t.cmp),
         SortInPlaceBy_2: (t, k, a, f) => { const r = sortedBy(t, k, list(a), f, false); for (let i = 0; i < r.length; i++) a[i] = r[i]; },
-        SortInPlaceWith_2: (t, a, f) => sortInPlace(list(a), (x, y) => f(x, y)),
+        SortInPlaceWith_2: (t, a, f) => mergeSortInPlace(list(a), byFunction(f)),
         SortBy_2: (t, k, a, f) => sortedBy(t, k, list(a), f, false),
         SortByDescending_2: (t, k, a, f) => sortedBy(t, k, list(a), f, true),
         SortDescending_1: (t, a) => sortedBy(t, t, list(a), (x) => x, true),
-        SortWith_2: (t, a, f) => { const r = list(a).slice(); sortInPlace(r, (x, y) => f(x, y)); return newList(t, r); },
+        SortWith_2: (t, a, f) => newList(t, mergeSort(list(a), byFunction(f))),
         RandomChoiceBy_2: (t, a, rf) => randomChoice(a, byRandom(rf)),
         RandomChoiceWith_2: (t, a, r) => randomChoice(a, withRandom(r)),
         RandomChoicesBy_3: (t, a, n, rf) => randomChoices(t, a, n, byRandom(rf)),
@@ -2817,7 +2865,7 @@ const $ = (() => {
             Write_1: (v) => out(show(v)),
             WriteLine_1: (v) => out(show(v) + '\n'),
             WriteLine_0: () => out('\n'),
-            ReadLine_0: () => { const line = c.io.readLine(); return line === null || line === undefined ? '' : line; },
+            ReadLine_0: () => { const line = c.io.readLine(); return line === undefined ? null : line; },
         },
         TimeLibrary: {
             Wait_1: (ms) => wait(ms),
@@ -2882,7 +2930,12 @@ const $ = (() => {
             TrimStart_1: (s) => trimStart(str(s)),
             TrimEnd_1: (s) => trimEnd(str(s)),
             Split_2: (s, sep) => { str(sep); str(s); return sep === '' ? [s] : s.split(sep); },
-            Join_2: (t, sep, items) => list(items).map((x) => t.show(x)).join(sep === null ? '' : sep),
+            Join_2: (t, sep, items) => {
+                let s = '';
+                const n = list(items).length;
+                for (let i = 0; i < n; i++) s = shown(s + (i > 0 && sep !== null ? sep : '') + t.show(items[i]));
+                return s;
+            },
             Repeat_2: (s, n) => { if (n < 0) throw err('반복 횟수는 0 이상이어야 합니다.'); limitLength(str(s).length * n); return s.repeat(n); },
             Contains_2: (s, v) => str(s).indexOf(str(v)) >= 0,
             StartsWith_2: (s, v) => str(s).startsWith(str(v)),
@@ -2996,7 +3049,7 @@ const $ = (() => {
             Max_1: (t, l) => { if (list(l).length === 0) throw empty(); let acc = l[0]; for (let i = 1; i < l.length; i++) acc = t.max(acc, l[i]); return acc; },
             Min_1: (t, l) => { if (list(l).length === 0) throw empty(); let acc = l[0]; for (let i = 1; i < l.length; i++) acc = t.min(acc, l[i]); return acc; },
             Sort_1: (t, l) => sortInPlace(list(l), t.cmp),
-            Sort_2: (t, l, less) => sortInPlace(list(l), byLess(less)),
+            Sort_2: (t, l, less) => mergeSortInPlace(list(l), less),
             ToArray_1: (t, l) => newList(t, list(l).slice()),
             Slice_3: (t, l, start, n) => { if (start < 0 || n < 0 || start > list(l).length - n) throw index(); return newList(t, l.slice(start, start + n)); },
             Take_2: (t, l, n) => newList(t, list(l).slice(0, Math.max(0, Math.min(n, l.length)))),
@@ -3061,7 +3114,7 @@ const $ = (() => {
             Range_2: (t, s, n) => newList(t, range(t, s, n)),
             New_1: (t, n) => { if (n < 0) throw overflow(); limitCount(n); return newList(t, new Array(n).fill(t.def)); },
             Sort_1: (t, a) => sortInPlace(list(a), t.cmp),
-            Sort_2: (t, a, less) => sortInPlace(list(a), byLess(less)),
+            Sort_2: (t, a, less) => mergeSortInPlace(list(a), less),
             Reverse_1: (t, a) => { list(a).reverse(); },
             IndexOf_2: (t, a, x) => indexOf(t, list(a), x),
             ToList_1: (t, a) => newList(t, list(a).slice()),
@@ -3179,14 +3232,20 @@ const $ = (() => {
         c.memory = 0;
         c.executed = new Set([0]);
         ttls.length = 0;
+        showing = null;
         c.checks = ttls.length > 0 ? 1 : 0;
         try {
             const value = program();
             return { status: 'ok', value: plain(value), type: value instanceof JBox ? value.t.name : null, text: show(value), memory: c.memory };
         }
         catch (e) {
-            const f = failure(e);
+            let f = failure(e);
             const { file, line } = place(f.pos);
+            if (f.kind === 'thrown') {
+                // 메시지를 만들다 한도를 넘으면 그 오류로 끝남
+                try { f.message = show(f.value); }
+                catch (e2) { f = failure(e2); }
+            }
             const status = f.kind === 'thrown' ? 'throw' : f.kind === 'limit' ? 'limit' : f.kind === 'host' ? 'host' : 'error';
             return { status, message: f.message, line, file, value: plain(f.value), error: f.native || f, memory: c.memory };
         }

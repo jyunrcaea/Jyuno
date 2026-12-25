@@ -44,6 +44,8 @@ sealed partial class Checker
         public VariableSymbol? CatchVariable;
         /// <summary>null 검사 뒤의 좁힌 타입</summary>
         public Dictionary<VariableSymbol , JType>? Narrowed;
+        /// <summary>좁혔지만 뒤에서 다시 대입하는 변수: 나중에 부를수 있는 람다 안에서는 좁히지 않음</summary>
+        public HashSet<VariableSymbol>? Reassigned;
         /// <summary>REPL: 값만 있는 문장 허용</summary>
         public bool Interactive;
         /// <summary>메서드나 생성자를 검사 중: 그 타입 (필드와 메서드를 이름으로 찾음)</summary>
@@ -902,6 +904,17 @@ sealed partial class Checker
                      || (t.Finally is not null && alwaysExits(t.Finally.Statements)),
         WhileStmt w => w.Condition is LiteralExpr { Kind: LiteralKind.Bool, Text: "true" } && !hasBreak(w.Body.Statements),
         _ => false
+    };
+
+    /// <summary>이 문장이 끝나면 (return, throw, break, continue) 같은 블록의 다음 문장으로 오지 않는지</summary>
+    static bool leaves(Stmt s) => s switch {
+        BreakStmt or ContinueStmt => true,
+        IfStmt i => i.Else is not null && leaves(i.Then) && leaves(i.Else),
+        ExprStmt { Expr: SwitchExpr sw } => hasDefault(sw) && switchBodies(sw).All(b => b.Any(leaves)),
+        BlockStmt b => b.Statements.Any(leaves),
+        YieldStmt y => leaves(y.Body),
+        LockStmt l => leaves(l.Body),
+        _ => exits(s)
     };
 
     static bool hasBreak(IReadOnlyList<Stmt> statements)

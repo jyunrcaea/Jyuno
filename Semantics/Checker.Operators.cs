@@ -11,6 +11,21 @@ sealed partial class Checker
         BinaryOp.Xor => "^", BinaryOp.AndAlso => "&&", BinaryOp.OrElse => "||", BinaryOp.Coalesce => "??", _ => "?"
     };
 
+    /// <summary>
+    /// <c>Even n &amp;&amp; n > 2</c>는 <c>Even (n &amp;&amp; n > 2)</c>: 연산자가 인자 안에 들어가서 타입이 맞지 않으면 호출을 괄호로 묶으라고 알림
+    /// </summary>
+    void hintLoose(CallExpr call , int before)
+    {
+        int at = errors.FindIndex(before , e => e.Message.Contains("바꿀수 없습니다") || e.Message.Contains("맞지 않습니다") || e.Message.Contains("넣을수 없습니다") || e.Message.Contains("쓸수 없습니다"));
+        if (at < 0 || errors[at].Message.Contains("괄호로 감싸세요"))
+            return;
+        // 'F a || b && c'에서 바깥쪽 연산자
+        string op = call.Loose is BinaryExpr b ? opText(b.Op) : "?";
+        string name = call.Callee switch { NameExpr n => n.Name , MemberExpr m => m.Name , _ => "F" };
+        errors[at] = new Diagnostic(errors[at].File , errors[at].Pos , errors[at].Message
+            + $" ('{op}'까지 '{name}'의 인자로 읽었습니다. 호출 결과에 연산하려면 '({name} x) {op} ...'처럼 호출을 괄호로 감싸세요)");
+    }
+
     static string unaryKey(UnaryOp op) => op switch { UnaryOp.Negate => "-x" , UnaryOp.Complement => "~x" , UnaryOp.Not => "!x" , _ => "+x" };
 
     BExpr bindUnary(UnaryExpr u , Ctx c)
@@ -63,7 +78,7 @@ sealed partial class Checker
         return new BUnary { Op = u.Op , Operand = x , Type = t };
     }
 
-    BExpr bindBinary(BinaryExpr b , Ctx c)
+    BExpr bindBinary(BinaryExpr b , Ctx c , JType? expected = null)
     {
         switch (b.Op)
         {
@@ -77,7 +92,7 @@ sealed partial class Checker
                 return new BBinary { Op = b.Op , Left = left , Right = right , Type = PrimType.Bool , Pos = b.Pos };
             }
             case BinaryOp.Coalesce:
-                return bindCoalesce(bindExpr(b.Left , c) , bindExpr(b.Right , c) , c , b.Pos);
+                return bindCoalesce(bindExpr(b.Left , c) , bindExpr(b.Right , c) , c , b.Pos , wider: true , expected);
         }
         var l = bindExpr(b.Left , c);
         var r = bindExpr(b.Right , c);
@@ -464,7 +479,8 @@ sealed partial class Checker
             error(c , pos , $"'{lt.Show()}'와(과) '{rt.Show()}'는 비교할수 없습니다.");
     }
 
-    BExpr bindCoalesce(BExpr l , BExpr r , Ctx c , SourcePos pos)
+    /// <param name="wider">오른쪽이 왼쪽의 타입이 아니면 둘을 함께 담는 타입(부모 클래스 등)으로 함 ('??='는 왼쪽의 타입 그대로)</param>
+    BExpr bindCoalesce(BExpr l , BExpr r , Ctx c , SourcePos pos , bool wider = false , JType? expected = null)
     {
         var node = new BBinary { Op = BinaryOp.Coalesce , Left = l , Right = r , Pos = pos };
         var lt = l.Type.Find();
@@ -473,6 +489,17 @@ sealed partial class Checker
         {
             lt = l.Type.Find();
             var rt = r.Type.Find();
+            inner = inner.Find();
+            if (wider && inner is UserType && Unifier.UserOf(rt) is not null && !implicitConversion(rt , lt)
+                && (implicitConversion(inner , rt) ? rt : sharedType(inner , rt , expected)) is JType shared)
+            {
+                // a ?? b 에서 두 값이 부모가 같은 다른 클래스: 부모 타입으로
+                var whole = Unifier.AcceptsNull(shared) ? shared : new NullableType(shared);
+                node.Left = coerce(l , whole , c , pos , "'??'의 왼쪽");
+                node.Right = coerce(r , rt is NullableType ? whole : Unifier.Underlying(shared) , c , pos , "'??'의 오른쪽");
+                node.Type = node.Right.Type;
+                return node;
+            }
             if (rt is NullableType || rt is TypeVar { Nullable: true })
             {
                 node.Right = coerce(r , lt , c , pos , "'??'의 오른쪽");

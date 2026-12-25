@@ -599,7 +599,7 @@ sealed partial class Checker
             error(c , fr.Pos , "':' 뒤에는 함수 이름이 필요합니다.");
             return bad(fr);
         }
-        var eft = expected?.Find() as FuncType;
+        var eft = expectedFunc(expected);
         // :p.Move — 값의 메서드 (왼쪽이 네임스페이스나 타입이 아니면)
         if (fr.Target is MemberExpr { NullConditional: false } member)
         {
@@ -855,13 +855,16 @@ sealed partial class Checker
         return new BFuncValue { Library = lf , Overload = chosen , Method = chosen.Method , TypeArgs = map.Values.ToArray() , Type = new FuncType(ps , ret) , Pos = pos };
     }
 
+    /// <summary>받는 자리의 함수 타입 (<c>Func&lt;int, int&gt;?</c>면 안쪽)</summary>
+    static FuncType? expectedFunc(JType? expected) => expected is null ? null : Unifier.Underlying(expected) as FuncType;
+
     // ---------- 람다 ----------
     BExpr bindLambda(LambdaExpr l , Ctx c , JType? expected)
     {
         if (c.Constexpr)
             error(c , l.Pos , $"{constantPlace(c)}에서는 람다를 쓸수 없습니다.");
         rejectConstParams(c.Unit , l.Params , "람다");
-        var eft = expected?.Find() as FuncType;
+        var eft = expectedFunc(expected);
         if (eft is not null && eft.Params.Count != l.Params.Count)
             eft = null;
         var ret = eft?.Return ?? new TypeVar();
@@ -876,6 +879,8 @@ sealed partial class Checker
         lc.HasValueReturn = false;
         lc.CatchVariable = null;
         lc.InCtor = false;
+        if (c.Reassigned is not null && c.Narrowed is not null)
+            lc.Narrowed = c.Narrowed.Where(p => !c.Reassigned.Contains(p.Key)).ToDictionary(p => p.Key , p => p.Value);
         var node = new BLambda { Body = body , Return = ret , Pos = l.Pos };
         var types = new List<JType>();
         for (int i = 0 ; i < l.Params.Count ; i++)

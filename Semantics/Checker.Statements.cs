@@ -6,10 +6,15 @@ sealed partial class Checker
 {
     void bindStatements(IReadOnlyList<Stmt> statements , BBlock block , Ctx c , bool topLevel)
     {
-        foreach (var stmt in statements)
+        // null 좁히기는 이 문장들 안에서만 (c는 이 블록의 것)
+        var narrowed = c.Narrowed;
+        var reassigned = c.Reassigned;
+        for (int i = 0 ; i < statements.Count ; i++)
         {
+            var stmt = statements[i];
             if (lambdaDefinitions.Remove(stmt , out var defined))
                 lambdaPending.Remove(defined);
+            forgetAssigned(stmt , c , after: false);
             if (topLevel && c.Body.IsTopLevel && stmt is NamespaceDecl ns)
             {
                 bindNamespaceVariables(ns , c.Namespace , block , c);
@@ -21,7 +26,12 @@ sealed partial class Checker
                 b.Line = stmt.Pos.Line;
                 block.Statements.Add(b);
             }
+            forgetAssigned(stmt , c , after: true);
+            if (stmt is IfStmt check && i + 1 < statements.Count)
+                narrowRest(check , c , statements , i + 1);
         }
+        c.Narrowed = narrowed;
+        c.Reassigned = reassigned;
     }
 
     /// <summary>
@@ -133,9 +143,13 @@ sealed partial class Checker
             case WhileStmt w:
             {
                 var cond = condition(w.Condition , c);
-                var loop = c.Copy();
+                var loop = narrow(c , nullChecks(w.Condition , c).whenTrue , w.Body);
+                if (ReferenceEquals(loop , c))
+                    loop = c.Copy();
                 loop.Loops++;
-                return new BWhile { Condition = cond , Body = bindBlock(w.Body , loop) };
+                var body = bindBlock(w.Body , loop);
+                c.HasValueReturn |= loop.HasValueReturn;
+                return new BWhile { Condition = cond , Body = body };
             }
             case RepeatStmt r:
             {
@@ -143,7 +157,9 @@ sealed partial class Checker
                 count = integral(count , c , r.Count.Pos , "repeat의 횟수");
                 var loop = c.Copy();
                 loop.Loops++;
-                return new BRepeat { Count = count , Body = bindBlock(r.Body , loop) };
+                var body = bindBlock(r.Body , loop);
+                c.HasValueReturn |= loop.HasValueReturn;
+                return new BRepeat { Count = count , Body = body };
             }
             case ForStmt f:
                 return bindFor(f , c);
@@ -287,16 +303,71 @@ sealed partial class Checker
         if (vars.Count == 0)
             return c;
         var n = c.Copy();
-        n.Narrowed = c.Narrowed is null ? new() : new(c.Narrowed);
         foreach (var v in vars)
-        {
-            if (assigns(body , v.Name))
-                continue;
-            var inner = nonNull(v.Type);
-            if (inner is not null)
-                n.Narrowed[v] = inner;
-        }
+            narrowVariable(n , v , assigns(body , v.Name) , body is BlockStmt || body is IfStmt i && !lambdaAssigns(i.Condition , v.Name));
         return n;
+    }
+
+    /// <param name="reassigned">좁힌 곳 안에서 그 변수에 대입함: 대입하는 문장까지만 좁힘 (<see cref="forgetAssigned"/>)</param>
+    /// <param name="flows">대입하는 문장을 만나면 좁히기를 그만둘수 있는 곳 (블록)</param>
+    static void narrowVariable(Ctx c , VariableSymbol v , bool reassigned , bool flows)
+    {
+        // 타입이 아직 정해지지 않은 변수는 대입이 타입을 정할수 있으므로 건드리지 않음
+        if (reassigned && (!flows || v.Type.Find() is not NullableType) || nonNull(v.Type) is not JType inner)
+            return;
+        c.Narrowed = c.Narrowed is null ? new() : new(c.Narrowed);
+        c.Narrowed[v] = inner;
+        if (reassigned)
+            c.Reassigned = c.Reassigned is null ? new() { v } : new(c.Reassigned) { v };
+        else if (c.Reassigned?.Contains(v) == true)
+        {
+            c.Reassigned = new(c.Reassigned);
+            c.Reassigned.Remove(v);
+        }
+    }
+
+    /// <summary>
+    /// 좁힌 변수에 대입하는 문장부터는 원래 타입으로. <c>n = n.Next</c>처럼 바로 대입하는 문장의 오른쪽은 대입하기 전이므로 좁힌 그대로
+    /// </summary>
+    static void forgetAssigned(Stmt stmt , Ctx c , bool after)
+    {
+        if (c.Narrowed is null || c.Narrowed.Count == 0)
+            return;
+        List<VariableSymbol>? gone = null;
+        foreach (var v in c.Narrowed.Keys)
+        {
+            bool plain = stmt is AssignStmt { Target: NameExpr } a && !lambdaAssigns(a.Value , v.Name);
+            if (plain == after && assigns(stmt , v.Name))
+                (gone ??= new()).Add(v);
+        }
+        if (gone is null)
+            return;
+        c.Narrowed = new(c.Narrowed);
+        foreach (var v in gone)
+            c.Narrowed.Remove(v);
+    }
+
+    /// <summary><c>if x == null { return }</c> 뒤의 문장에서 x는 null이 아님 (블록이 return, throw, break, continue로 끝날 때)</summary>
+    void narrowRest(IfStmt check , Ctx c , IReadOnlyList<Stmt> statements , int next)
+    {
+        var vars = new List<VariableSymbol>();
+        checkedBy(check , c , vars);
+        foreach (var v in vars.Distinct())
+            narrowVariable(c , v , statements.Skip(next).Any(s => assigns(s , v.Name)) , flows: true);
+    }
+
+    // if가 끝나고 다음 문장으로 왔으면 null이 아닌 변수
+    void checkedBy(IfStmt i , Ctx c , List<VariableSymbol> vars)
+    {
+        var (whenTrue, whenFalse) = nullChecks(i.Condition , c);
+        if (leaves(i.Then))
+        {
+            vars.AddRange(whenFalse.Where(v => i.Else is null || !assigns(i.Else , v.Name)));
+            if (i.Else is IfStmt rest)
+                checkedBy(rest , c , vars);
+        }
+        else if (i.Else is not null && leaves(i.Else))
+            vars.AddRange(whenTrue.Where(v => !assigns(i.Then , v.Name)));
     }
 
     // null 가능 타입의 안쪽 타입 (아직 변수인데 null이 들어온 적이 있으면 T?로 정함)
@@ -371,6 +442,7 @@ sealed partial class Checker
         ConditionalExpr ce => lambdaAssigns(ce.Condition , name) || lambdaAssigns(ce.WhenTrue , name) || lambdaAssigns(ce.WhenFalse , name),
         CastExpr ce => lambdaAssigns(ce.Operand , name),
         AsExpr ae => lambdaAssigns(ae.Operand , name),
+        NonNullExpr nn => lambdaAssigns(nn.Operand , name),
         ListExpr le => le.Items.Any(x => lambdaAssigns(x , name)),
         DictExpr de => de.Keys.Any(x => lambdaAssigns(x , name)) || de.Values.Any(x => lambdaAssigns(x , name)),
         SwitchExpr sw => lambdaAssigns(sw.Value , name) || sw.Cases.Any(k => lambdaAssigns(k.Constant , name) || k.Body is not null && assigns(k.Body , name)),
@@ -438,6 +510,7 @@ sealed partial class Checker
         var body = bindBlock(f.Body , loop , inner => {
             variable = declareLocal(f.Variable , element , inner , f.Pos , blockScoped: true);
         });
+        c.HasValueReturn |= loop.HasValueReturn;
         return new BFor { Variable = variable , Source = source , Kind = kind , Body = body };
     }
 
@@ -550,6 +623,12 @@ sealed partial class Checker
     }
 
     // ---------- 선언과 대입 ----------
+
+    /// <summary>문장 자리의 <c>Tok k</c>는 변수 선언: 이미 있는 이름이면 생성자를 부르려던 것일수 있음</summary>
+    static string constructorHint(VarDeclStmt d) => d.Init is null && !d.Const && d.Type is { Nullable: false , ArrayRank: 0 } t && !Parser.IsTypeKeyword(t.Name)
+        ? $" ('{t} {d.Name}'은(는) 변수 선언입니다. 생성자를 부르려면 '({t} {d.Name})'처럼 괄호로 감싸세요)"
+        : "";
+
     BStmt? bindVarDecl(VarDeclStmt d , Ctx c , bool topLevel)
     {
         VariableSymbol v;
@@ -562,7 +641,7 @@ sealed partial class Checker
                 v = gv;
             else
             {
-                error(c , d.Pos , $"'{d.Name}'은(는) 이미 있는 이름입니다.");
+                error(c , d.Pos , $"'{d.Name}'은(는) 이미 있는 이름입니다." + constructorHint(d));
                 return null;
             }
             // 타입 이름이 import로 받을 타입이라 아직 정하지 못했으면 지금 정함
@@ -589,7 +668,7 @@ sealed partial class Checker
         {
             if (lookupLocal(d.Name , c) is not null)
             {
-                error(c , d.Pos , $"'{d.Name}'은(는) 이미 있는 변수입니다.");
+                error(c , d.Pos , $"'{d.Name}'은(는) 이미 있는 변수입니다." + constructorHint(d));
                 return null;
             }
             v = declareLocal(d.Name , d.Type is null ? new TypeVar() : resolveType(d.Type , c.Unit , c.Namespace) , c , d.Pos);

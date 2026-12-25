@@ -67,7 +67,7 @@ public sealed class BConditional : BExpr
     public BExpr Condition = null!, WhenTrue = null!, WhenFalse = null!;
 }
 
-public enum ConvKind { Identity, Numeric, Box, Unbox, Wrap, Unwrap, Reference, LiftedNumeric, ToInt32Checked }
+public enum ConvKind { Identity, Numeric, Box, Unbox, Wrap, Unwrap, Reference, LiftedNumeric, ToInt32Checked, NonNull }
 
 public sealed class BConvert : BExpr
 {

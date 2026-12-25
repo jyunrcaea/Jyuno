@@ -15,8 +15,8 @@ public static class ConsoleLibrary
     public static void Write(ExecContext ctx , object? value) => ctx.Out.Write(Values.Show(value));
     public static void WriteLine(ExecContext ctx , object? value) => ctx.Out.WriteLine(Values.Show(value));
     public static void WriteLine(ExecContext ctx) => ctx.Out.WriteLine();
-    /// <summary>한 줄을 읽음 (입력이 끝났으면 빈 문자열)</summary>
-    public static string ReadLine(ExecContext ctx) => ctx.In.ReadLine() ?? "";
+    /// <summary>한 줄을 읽음 (입력이 끝났으면 null)</summary>
+    public static string? ReadLine(ExecContext ctx) => ctx.In.ReadLine();
 }
 
 [JyunoNamespace("Jyuno")]
@@ -165,7 +165,7 @@ public static class RandomLibrary
     public static double NextDouble(ExecContext ctx) => ctx.Rng.NextDouble();
     /// <summary>암호학적으로 안전한 난수 (예측할수 없음)</summary>
     public static int Secure(int max) => RandomNumberGenerator.GetInt32(max);
-    public static int Secure(int min , int max) => RandomNumberGenerator.GetInt32(min , max);
+    public static int Secure(int min , int max) => min >= max ? throw new ArgumentOutOfRangeException() : RandomNumberGenerator.GetInt32(min , max);
 }
 
 /// <summary>xs.Shuffle(): 실행마다 다른 순서로 섞음 (Random 묶음)</summary>
@@ -196,8 +196,8 @@ public static class StringLibrary
     public static string[] Split(string s , string separator) => separator.Length == 1
         ? s.Split(separator[0])
         : s.Split(new[] { separator } , StringSplitOptions.None);
-    public static string Join<T>(string separator , List<T> items) => string.Join(separator , items.Select(Values.ShowOf));
-    public static string Join<T>(string separator , T[] items) => string.Join(separator , items.Select(Values.ShowOf));
+    public static string Join<T>(string separator , List<T> items) => Values.Join(separator , items);
+    public static string Join<T>(string separator , T[] items) => Values.Join(separator , items);
     public static string Repeat(string s , int count)
     {
         if (count < 0)
@@ -562,19 +562,8 @@ public static class ListLibrary
     public static List<T> OrderByDescending<T, K>(List<T> list , Func<T , K> key) => sortedBy(list , key , true);
     static List<T> sortedBy<T, K>(List<T> list , Func<T , K> key , bool descending)
     {
-        var keys = new K[list.Count];
-        for (int i = 0 ; i < keys.Length ; i++)
-            keys[i] = key(list[i]);
-        var cmp = Comparers.For<K>();
-        var order = Enumerable.Range(0 , keys.Length).ToArray();
-        // 안정 정렬: 같으면 원래 순서
-        System.Array.Sort(order , (a , b) => {
-            int c = cmp.Compare(keys[a] , keys[b]);
-            if (descending)
-                c = -c;
-            return c != 0 ? c : a.CompareTo(b);
-        });
-        var result = new List<T>(keys.Length);
+        var order = ByKey<K>.Order(list , key , descending);
+        var result = new List<T>(order.Length);
         foreach (var i in order)
             result.Add(list[i]);
         return result;
@@ -714,14 +703,12 @@ public static partial class ArrayLibrary
         return new T[length];
     }
 
-    static IComparer<T> comparer<T>() => typeof(T) == typeof(string) ? (IComparer<T>)(object)StringComparer.Ordinal : Comparer<T>.Default;
-
     /// <summary>안정 정렬 (같은 값의 순서가 유지됨, 문자열은 서수 비교)</summary>
-    public static void Sort<T>(List<T> list) => sortInPlace(list , comparer<T>());
+    public static void Sort<T>(List<T> list) => Sorting.InPlace(list);
     /// <summary>less a b가 참이면 a가 앞 (안정 정렬)</summary>
-    public static void Sort<T>(List<T> list , Func<T , T , bool> less) => sortInPlace(list , byLess(less));
-    public static void Sort<T>(T[] array) => sortInPlace(array , comparer<T>());
-    public static void Sort<T>(T[] array , Func<T , T , bool> less) => sortInPlace(array , byLess(less));
+    public static void Sort<T>(List<T> list , Func<T , T , bool> less) => Sorting.InPlace(list , new ByLess<T>(less));
+    public static void Sort<T>(T[] array) => Sorting.InPlace(array);
+    public static void Sort<T>(T[] array , Func<T , T , bool> less) => Sorting.InPlace(array , new ByLess<T>(less));
     public static void Reverse<T>(T[] array) => System.Array.Reverse(array);
     public static int IndexOf<T>(T[] array , T item) => System.Array.IndexOf(array , item);
     public static List<T> ToList<T>(T[] array) => new(array);
@@ -747,7 +734,7 @@ public static partial class ArrayLibrary
 
     internal static int Search<T>(IList<T> items , T item)
     {
-        var cmp = comparer<T>();
+        var cmp = Comparers.For<T>();
         int lo = 0, hi = items.Count - 1;
         while (lo <= hi)
         {
@@ -761,15 +748,6 @@ public static partial class ArrayLibrary
                 hi = i - 1;
         }
         return ~lo;
-    }
-
-    static IComparer<T> byLess<T>(Func<T , T , bool> less) => Comparer<T>.Create((a , b) => less(a , b) ? -1 : less(b , a) ? 1 : 0);
-
-    static void sortInPlace<T>(IList<T> items , IComparer<T> cmp)
-    {
-        var sorted = items.OrderBy(x => x , cmp).ToList();
-        for (int i = 0 ; i < sorted.Count ; i++)
-            items[i] = sorted[i];
     }
 }
 

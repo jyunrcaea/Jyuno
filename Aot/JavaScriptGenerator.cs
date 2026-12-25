@@ -77,7 +77,14 @@ sealed class JavaScriptGenerator
         return sb.ToString();
     }
 
-    static JyunoException unsupported(string what) => new($"Native JS에서는 {what} 쓸수 없습니다.");
+    /// <summary>지금 만드는 문장이나 식, 변수의 위치 (unit.Base + 줄, 모르면 0)</summary>
+    int here;
+
+    JyunoException unsupported(string what)
+    {
+        var (unit , line) = here > 0 ? program.Locate(here) : (null, -1);
+        return new($"Native JS에서는 {what} 쓸수 없습니다.") { Line = line , File = unit?.File };
+    }
 
     static string runtimeSource()
     {
@@ -141,7 +148,7 @@ sealed class JavaScriptGenerator
         var start0 = new Code { Indent = 1 };
         foreach (var g in program.Globals)
             if (!topLocals.Contains(g))
-                start0.Line($"{names[g]} = {defaultValue(g.Type.Find().Clr)};");
+                start0.Line($"{names[g]} = {initial(g)};");
         foreach (var line in hostPrelude)
             start0.Line(line);
 
@@ -320,10 +327,10 @@ sealed class JavaScriptGenerator
         open(c , $"function u{index}($d)");
         foreach (var v in unit.TopLevel.Locals)
             if (!v.BlockScoped)
-                c.Line($"let {newLocal(v)} = {defaultValue(v.Type.Find().Clr)};");
+                c.Line($"let {newLocal(v)} = {initial(v)};");
         foreach (var g in program.Globals)
             if (topLocals.Contains(g) && g.Unit == unit)
-                c.Line($"let {names[g]} = {defaultValue(g.Type.Find().Clr)};");
+                c.Line($"let {names[g]} = {initial(g)};");
         withTemps(c , body , x => {
             if (unit.Block is not null)
                 block(x , unit.Block , body);
@@ -373,7 +380,7 @@ sealed class JavaScriptGenerator
     {
         foreach (var v in info.Locals)
             if (!v.BlockScoped && !parameters.Contains(v))
-                c.Line($"let {newLocal(v)} = {defaultValue(v.Type.Find().Clr)};");
+                c.Line($"let {newLocal(v)} = {initial(v)};");
     }
 
     /// <summary>
@@ -585,6 +592,8 @@ sealed class JavaScriptGenerator
 
     void stmt(Code c , BStmt s , Body body)
     {
+        if (s.Line > 0)
+            here = body.Base + s.Line;
         switch (s)
         {
             case BBlock b:
@@ -828,8 +837,15 @@ sealed class JavaScriptGenerator
     string copied(TypeSymbol t , string value) => $"{classOf(t)}$c({value})";
 
     // 필드의 처음 값 (구조체는 필드가 모두 처음 값인 구조체)
+    string initial(VariableSymbol v)
+    {
+        here = v.Unit is UnitInfo unit && v.Pos.Line > 0 ? unit.Base + v.Pos.Line : 0;
+        return defaultValue(v.Type.Find().Clr);
+    }
+
     string initial(FieldSymbol f)
     {
+        here = f.Owner.Unit.Base + f.Pos.Line;
         var ft = Unifier.Resolve(f.Type);
         return ft is UserType { Symbol.IsStruct: true } st ? $"{classOf(st.Symbol)}$n()" : defaultValue(ft.Clr);
     }
@@ -965,7 +981,7 @@ sealed class JavaScriptGenerator
     static bool isInt(K k) => isSmallInt(k) || k is K.I64 or K.U64;
     static bool isReal(K k) => k is K.F32 or K.F64;
 
-    static void check(Type t)
+    void check(Type t)
     {
         var inner = Nullable.GetUnderlyingType(t) ?? t;
         if (inner == typeof(decimal))
@@ -1067,7 +1083,11 @@ sealed class JavaScriptGenerator
         // 이 식을 계산한 다음에 같은 문장에서 오류가 날수 있는지 (부분은 이 식 자신의 오류도 봐야 함)
         bool after = body.After;
         body.After = Effects.PartsBefore(e , after);
+        int outer = here;
+        if (e.Pos.Line > 0)
+            here = body.Base + e.Pos.Line;
         string text = build(e , body , after);
+        here = outer;
         body.After = after;
         return text;
     }
@@ -1398,6 +1418,8 @@ sealed class JavaScriptGenerator
         string x = expr(cv.Operand , body);
         var s = cv.Operand.Clr;
         var t = cv.Clr;
+        if (cv.Kind == ConvKind.NonNull)
+            return $"{use("unwrap")}({x})";
         if (s == t)
             return x;
         check(s);

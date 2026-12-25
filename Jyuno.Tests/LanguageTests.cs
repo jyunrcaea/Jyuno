@@ -354,7 +354,7 @@ public class ConstexprTests
             constexpr string Concat2 { string a, string b => return a + b }
             const string Full = Concat2 "Park" "JinYoung"
             Console.WriteLine Full
-            Console.WriteLine (Concat2 Console.ReadLine "!")
+            Console.WriteLine (Concat2 (Console.ReadLine ?? "") "!")
             """ , "ParkJinYoung" , "!");
     }
 
@@ -409,7 +409,7 @@ public class ConstexprTests
     [Fact]
     public void ConstMustBeConstant()
     {
-        J.CompileErrorContains("const string s = Jyuno.Console.ReadLine" , "컴파일할 때");
+        J.CompileErrorContains("const string? s = Jyuno.Console.ReadLine" , "컴파일할 때");
     }
 
     [Fact]

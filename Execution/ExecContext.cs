@@ -369,12 +369,14 @@ public sealed class ExecContext
     void checkStack(nuint address)
     {
         if (!RuntimeHelpers.TryEnsureSufficientExecutionStack())
-            throw new JyunoLimitException("스택이 부족합니다. (함수 호출이나 식이 너무 깊음)");
+            throw TooDeep();
         // 바로 아래로 이어지면 범위를 넓히고, 아니면 (다른 스레드의 스택일수도 있으므로) 여기서 다시 시작
         nuint high = address < stackLow && stackLow - address < StackStep ? stackLow + stackSize : address;
         stackLow = address - StackStep;
         stackSize = high - stackLow;
     }
+
+    internal static JyunoLimitException TooDeep() => new("스택이 부족합니다. (함수 호출이나 식이 너무 깊음)");
 
     /// <summary>함수에서 나올 때 (<see cref="Enter"/>가 돌려준 깊이)</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -513,9 +515,11 @@ public sealed class ExecContext
     public JyunoError ToError(Exception e)
     {
         Capture(e);
-        object? value = e is JyunoThrownException thrown ? thrown.Value : Errors.Describe(e);
         int line = e.Data[LineKey] is int l ? l : Program.Locate(Position).line;
-        return new JyunoError(Errors.Describe(e) , value , line , e);
+        if (e is JyunoThrownException thrown)
+            return new JyunoError(null , thrown.Value , line , e);
+        string message = Errors.Describe(e);
+        return new JyunoError(message , message , line , e);
     }
 
     /// <summary>값 없는 throw: 처리중인 오류를 그대로 다시 던짐</summary>

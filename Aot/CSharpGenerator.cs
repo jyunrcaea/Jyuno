@@ -1144,6 +1144,8 @@ sealed class CSharpGenerator
         string x = expr(cv.Operand , body);
         var s = cv.Operand.Clr;
         var t = cv.Clr;
+        if (cv.Kind == ConvKind.NonNull)
+            return $"global::Jyuno.Execution.Values.NonNull<{type(t)}>({x})";
         if (s == t)
             return x;
         switch (cv.Kind)

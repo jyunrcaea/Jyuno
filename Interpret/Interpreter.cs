@@ -529,6 +529,8 @@ sealed class Interpreter : Backend
         var x = expr(cv.Operand , body);
         var s = cv.Operand.Clr;
         var t = cv.Clr;
+        if (cv.Kind == ConvKind.NonNull)
+            return make(typeof(NonNull<>) , new[] { t } , x);
         if (s == t)
             return x;
         switch (cv.Kind)

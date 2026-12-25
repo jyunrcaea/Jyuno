@@ -42,6 +42,8 @@ sealed partial class Checker
                 return bad(e);
             case AsExpr a:
                 return bindAs(a , c);
+            case NonNullExpr nn:
+                return bindNonNull(nn , c);
             case MemberExpr { Target: BaseExpr } bm:
                 return bindBaseMember(bm.Name , null , c , bm.Pos , bm.TypeArgs);
             case MemberExpr m:
@@ -86,20 +88,26 @@ sealed partial class Checker
                 error(c , e.Pos , "'^'는 인덱스 자리(xs[^1])에만 씁니다. (비트 XOR은 'a ^ b')");
                 return bad(e);
             case CallExpr call:
-                return bindCall(call , c , expected);
+            {
+                int before = errors.Count;
+                var result = bindCall(call , c , expected);
+                if (call.Loose is not null && errors.Count > before)
+                    hintLoose(call , before);
+                return result;
+            }
             case FuncRefExpr fr:
                 return bindFuncRef(fr , c , expected);
             case UnaryExpr u:
                 return bindUnary(u , c);
             case BinaryExpr b:
-                return bindBinary(b , c);
+                return bindBinary(b , c , expected);
             case ConditionalExpr cond:
             {
                 var test = condition(cond.Condition , c);
                 var (wt, wf) = nullChecks(cond.Condition , c);
                 var a = bindExpr(cond.WhenTrue , narrowExpr(c , wt) , expected);
                 var b = bindExpr(cond.WhenFalse , narrowExpr(c , wf) , expected);
-                var type = commonType(a , b , c , cond.Pos , out a , out b);
+                var type = commonType(a , b , c , cond.Pos , out a , out b , expected: expected);
                 return new BConditional { Condition = test , WhenTrue = a , WhenFalse = b , Type = type };
             }
             case CastExpr cast:
@@ -145,6 +153,25 @@ sealed partial class Checker
             return bad(dict);
         }
         return callLibrary(from , new Expr[] { new PreboundExpr { Bound = keys , Pos = dict.Pos } , new PreboundExpr { Bound = values , Pos = dict.Pos } } , c , dict.Pos , expected);
+    }
+
+    /// <summary><c>x!</c>: null이면 실행 오류, 아니면 <c>?</c>가 빠진 타입의 값 (이미 null일수 없으면 그대로)</summary>
+    BExpr bindNonNull(NonNullExpr e , Ctx c)
+    {
+        var operand = bindExpr(e.Operand , c);
+        if (operand is BError)
+            return operand;
+        if (e.Operand is LiteralExpr { Kind: LiteralKind.Null })
+        {
+            error(c , e.Pos , "null에는 '!'를 쓸수 없습니다.");
+            return bad(e);
+        }
+        if (Unifier.IsVoid(operand.Type))
+        {
+            error(c , e.Pos , "반환값이 없는 함수의 결과에는 '!'를 쓸수 없습니다.");
+            return bad(e);
+        }
+        return new BConvert { Operand = operand , Type = nonNull(operand.Type) ?? operand.Type , Kind = ConvKind.NonNull , Pos = e.Pos };
     }
 
     Ctx narrowExpr(Ctx c , List<VariableSymbol> vars)
@@ -361,7 +388,13 @@ sealed partial class Checker
         var mt = memberType(t , name);
         if (mt is null)
         {
-            error(c , pos , $"'{t.Show()}'에는 '{name}'이(가) 없습니다." + listHint(t , name));
+            var inside = Unifier.Underlying(t);
+            bool nullable = t is NullableType;
+            error(c , pos , nullable && memberType(inside , name) is not null
+                    ? $"null일수 있는 값('{t.Show()}')의 멤버는 '?.{name}'로 쓰거나 null을 먼저 확인하세요."
+                : nullable && extension(new BLiteral { Type = inside , Pos = pos } , name) is not null
+                    ? $"null일수 있는 값('{t.Show()}')에는 '.{name}'을(를) 쓸수 없습니다. null을 먼저 확인하세요."
+                : $"'{t.Show()}'에는 '{name}'이(가) 없습니다." + listHint(t , name));
             return bad(new NameExpr { Name = name , Pos = pos });
         }
         return new BMember { Target = target , Name = name , Type = mt , Pos = pos };
@@ -527,11 +560,11 @@ sealed partial class Checker
         // 둘 다 정해진 타입
         if (Unifier.SameType(s , t))
             return value;
-        if (s is FuncType && t is FuncType)
+        if (s is FuncType && Unifier.Underlying(t) is FuncType ft)
         {
-            if (!Unifier.Unify(s , t))
+            if (!Unifier.Unify(s , ft))
                 error(c , pos , $"{what}: 함수 타입 '{s.Show()}'이(가) '{t.Show()}'와(과) 맞지 않습니다.");
-            return value;
+            return t is FuncType ? value : new BConvert { Operand = value , Type = t , Pos = pos };
         }
         if (implicitConversion(s , t))
             return new BConvert { Operand = value , Type = t , Pos = pos };
@@ -542,6 +575,8 @@ sealed partial class Checker
             return loose;
         string hint = Unifier.UserOf(t) is TypeSymbol ut && (Unifier.UserOf(s) is { IsStruct: false } || Unifier.IsObject(Unifier.Underlying(s))) && !ut.IsStruct
             ? $" 'x -> {ut.Name}'로 바꾸세요. (실패하면 null)"
+            : s is NullableType { Inner: var inside } && t is not NullableType && implicitConversion(inside , t)
+                ? " null일수 있는 값입니다. null을 먼저 확인하거나 'x ?? 기본값', null이 아닌 것이 확실하면 'x!'로 쓰세요."
             : Unifier.Explicit(s , t) && Unifier.UserOf(t) is null ? $" ({t.Show()})x 처럼 형변환하세요." + conversionHint()
             : Unifier.Underlying(t) is PrimType { Kind: Prim.Bool } && Unifier.Arithmetic(s , t) ? " 'x != 0'처럼 비교하세요." + conversionHint()
             : Unifier.Arithmetic(s , t) ? conversionHint() : "";
@@ -672,7 +707,8 @@ sealed partial class Checker
     }
 
     // 조건 연산자의 두 값의 타입 (switch의 케이스들의 값도)
-    JType commonType(BExpr a , BExpr b , Ctx c , SourcePos pos , out BExpr ca , out BExpr cb , string what = "조건 연산자")
+    /// <param name="expected">받는 자리의 타입. 두 값의 공통 타입이 없으면 둘 다 이 타입으로 바꿈 (X x = c ? A : B)</param>
+    JType commonType(BExpr a , BExpr b , Ctx c , SourcePos pos , out BExpr ca , out BExpr cb , string what = "조건 연산자" , JType? expected = null)
     {
         var ta = a.Type.Find();
         var tb = b.Type.Find();
@@ -721,6 +757,12 @@ sealed partial class Checker
             cb = coerce(b , ct , c , pos , $"{what}의 값");
             return ct;
         }
+        if (sharedType(ta , tb , expected) is JType shared)
+        {
+            ca = coerce(a , shared , c , pos , $"{what}의 값");
+            cb = coerce(b , shared , c , pos , $"{what}의 값");
+            return shared;
+        }
         error(c , pos , $"{what}의 두 값의 타입 '{ta.Show()}'와(과) '{tb.Show()}'이(가) 맞지 않습니다."
             + (Unifier.Underlying(ta) is PrimType pa2 && Unifier.Underlying(tb) is PrimType pb2 && Unifier.Promote(pa2 , pb2) is not null ? promoteHint(pa2 , pb2) : ""));
         return ta;
@@ -732,5 +774,31 @@ sealed partial class Checker
             cnull = coerce(nul , common , c , pos , $"{what}의 값");
             return common;
         }
+    }
+
+    /// <summary>
+    /// 서로 바꿀수 없는 두 타입을 함께 담는 타입: 받는 자리의 타입이 둘 다 받으면 그 타입, 아니면 두 클래스의 가장 가까운 부모 클래스,
+    /// 부모가 없으면 둘 다 구현하는 인터페이스 (가장 자식인 것이 하나일 때). 없으면 null
+    /// </summary>
+    JType? sharedType(JType a , JType b , JType? expected)
+    {
+        if (expected?.Find() is JType t and not TypeVar && !Unifier.IsVoid(t) && implicitConversion(a , t) && implicitConversion(b , t))
+            return t;
+        if (Unifier.UserOf(a) is not { IsStruct: false } ua || Unifier.UserOf(b) is not { IsStruct: false } ub)
+            return null;
+        ensureResolved(ua);
+        ensureResolved(ub);
+        TypeSymbol? found = ua.IsClass && ub.IsClass ? ua.Base : null;
+        while (found is not null && !ub.IsA(found))
+            found = found.Base;
+        if (found is null)
+        {
+            var both = ua.AllInterfaces.Where(ub.AllInterfaces.Contains).ToList();
+            var nearest = both.Where(i => !both.Any(o => o != i && o.IsA(i))).ToList();
+            if (nearest.Count != 1)
+                return null;
+            found = nearest[0];
+        }
+        return a is NullableType || b is NullableType ? new NullableType(found.Type) : found.Type;
     }
 }
