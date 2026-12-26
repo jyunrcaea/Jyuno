@@ -30,6 +30,15 @@ static class Effects
     public static bool Throws(BExpr? e) => e is not null && (Of(e) & Effect.Throws) != 0;
     public static bool Moves(BExpr? e) => e is not null && (Of(e) & Effect.Moves) != 0;
 
+    /// <summary>원소마다 그 뒤에 오류가 날수 있는 원소가 있는지 (뒤에서부터 한번만 훑음: 원소마다 뒤를 다시 보면 긴 목록의 컴파일 시간이 제곱으로 늘어남)</summary>
+    public static bool[] ThrowsAfter(IReadOnlyList<BExpr> items)
+    {
+        var after = new bool[items.Count];
+        for (int i = items.Count - 2 ; i >= 0 ; i--)
+            after[i] = after[i + 1] || Throws(items[i + 1]);
+        return after;
+    }
+
     public static Effect Of(BExpr e)
     {
         if ((e.Effect & Effect.Known) == 0)

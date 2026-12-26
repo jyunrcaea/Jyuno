@@ -387,10 +387,11 @@ const $ = (() => {
         Object.assign(create.prototype, { constructor: create, $c: info }, methods);
         return info;
     }
-    // 구조체의 필드 비교 (ScriptObject.FieldEquals): 실수는 ==, object 필드는 Equals
+    // 구조체의 필드 비교 (ScriptObject.FieldEquals): 실수는 ==, object 필드와 라이브러리의 값 타입(날짜, Tuple 등)은 Equals. 컬렉션은 같은 객체
     function fieldEquals(a, b) {
         if (a === null || a === undefined) return b === null || b === undefined;
         if (a instanceof JObj) return a.$c.kind === 1 || a.$c.eq !== null ? a.equals(b) : a === b;
+        if (a instanceof JVal) return a.equals(b);
         if (a instanceof JBox) return objectEquals(a, b);
         return a === b;
     }
@@ -457,7 +458,8 @@ const $ = (() => {
             return lfit(big(a) * big(b));
         },
         negc(a) { return typeof a === 'number' ? 0 - a : lfit(-a); },
-        not(a) { return typeof a === 'number' && a > -MAX ? -a - 1 : lnorm(BigInt.asIntN(64, ~big(a))); },
+        // ~MAX는 -MAX - 1이라서 BigInt
+        not(a) { return typeof a === 'number' && a < MAX ? -a - 1 : lnorm(BigInt.asIntN(64, ~big(a))); },
         and(a, b) { return typeof a === 'number' && typeof b === 'number' && (a | 0) === a && (b | 0) === b ? a & b : lnorm(BigInt.asIntN(64, big(a) & big(b))); },
         or(a, b) { return typeof a === 'number' && typeof b === 'number' && (a | 0) === a && (b | 0) === b ? a | b : lnorm(BigInt.asIntN(64, big(a) | big(b))); },
         xor(a, b) { return typeof a === 'number' && typeof b === 'number' && (a | 0) === a && (b | 0) === b ? a ^ b : lnorm(BigInt.asIntN(64, big(a) ^ big(b))); },
@@ -599,6 +601,7 @@ const $ = (() => {
             if (x < 2n) return x;
             let r = 1n << BigInt(Math.floor((bitLength(x) + 1) / 2));
             while (true) {
+                poll();
                 const next = (r + x / r) >> 1n;
                 if (next >= r) return r;
                 r = next;
@@ -609,7 +612,9 @@ const $ = (() => {
         TryParse_1: (s) => parseBig(s),
         ToString_2: (x, radix) => {
             if (radix < 2 || radix > 36) throw err('진법은 2부터 36까지입니다.', 'InvalidArgument');
-            return x.toString(radix);
+            const s = x.toString(radix);
+            if (s.length > c.maxString) limitLength(s.length);
+            return s;
         },
     };
 

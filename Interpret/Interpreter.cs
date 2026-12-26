@@ -86,71 +86,85 @@ sealed class Interpreter : Backend
     // 한번 컴파일하는 동안의 모든 계산의 시간
     static readonly long foldTime = 10 * Stopwatch.Frequency;
 
-    static Interpreter folder(ScriptProgram program , out long fuel , out long started)
+    // 미리 계산을 하는 중
+    bool folding;
+    // 지금 계산에 준 단계 (FoldBudget에서 아직 빼지 않음)
+    long granted;
+
+    /// <summary>
+    /// 미리 계산 하나. 계산하다가 아직 마무리하지 않은 함수를 부르면 그 함수의 상수를 먼저 계산하므로 (<see cref="ScriptProgram.EnsureFinalized"/>)
+    /// 계산 안에서 다른 계산이 시작될수 있음. 안쪽 계산은 단계를 따로 받고, 끝나면 바깥 계산의 남은 단계와 메모리 사용량으로 되돌림:
+    /// 바깥의 한도가 꺼지지 않고, 함수를 어떤 순서로 선언했는지에 따라 바깥의 결과가 달라지지도 않음.
+    /// 모든 계산의 단계(<see cref="FoldBudget"/>)와 시간은 겹친 것까지 한번씩만 셈
+    /// </summary>
+    static object? fold(ScriptProgram program , Func<Interpreter , object?> work)
     {
-        if (program.FoldInterpreter is null)
+        var interp = program.FoldInterpreter ??= new Interpreter(program , new ExecContext(program.Runtime) { Program = program , Mode = ExecutionMode.Interpret });
+        var ctx = interp.ctx;
+        bool nested = interp.folding;
+        long started = Stopwatch.GetTimestamp() , left = ctx.Fuel;
+        int position = ctx.Position;
+        var meter = ctx.Meter;
+        if (nested)
+            program.FoldBudget -= interp.granted - Math.Max(0 , left);
+        ctx.Fuel = interp.granted = Math.Clamp(program.FoldBudget , 0 , FoldFuel);
+        if (nested)
+            // 시간의 한도는 바깥 계산의 것을 그대로 씀. 메모리는 바깥이 쓴 만큼에서 이어서 셈 (겹칠 때마다 한도만큼 더 쓰지 못하게)
+            ctx.Meter = meter?.Fork();
+        else
         {
-            var c = new ExecContext(program.Runtime) { Program = program , Mode = ExecutionMode.Interpret };
-            program.FoldInterpreter = new Interpreter(program , c);
+            interp.folding = true;
+            ctx.FoldDeadline = started + foldTime - program.FoldTime;
+            ctx.Begin(default);
+            ctx.Out = TextWriter.Null;
+            ctx.In = TextReader.Null;
         }
-        var interp = program.FoldInterpreter;
-        interp.ctx.Fuel = fuel = Math.Clamp(program.FoldBudget , 0 , FoldFuel);
-        started = Stopwatch.GetTimestamp();
-        interp.ctx.FoldDeadline = started + foldTime - program.FoldTime;
-        interp.ctx.Begin(default);
-        interp.ctx.Out = TextWriter.Null;
-        interp.ctx.In = TextReader.Null;
-        return interp;
+        // 라이브러리 함수가 계산 단계와 메모리 한도를 이 문맥에서 셈
+        var outer = ExecContext.Current;
+        ExecContext.Current = ctx;
+        try
+        {
+            return work(interp);
+        }
+        finally
+        {
+            ExecContext.Current = outer;
+            program.FoldBudget -= interp.granted - Math.Max(0 , ctx.Fuel);
+            if (nested)
+            {
+                ctx.Fuel = interp.granted = Math.Clamp(left , 0 , Math.Max(0 , program.FoldBudget));
+                ctx.Meter = meter;
+                ctx.Position = position;
+            }
+            else
+            {
+                program.FoldTime += Stopwatch.GetTimestamp() - started;
+                ctx.Fuel = -1;
+                ctx.End();
+                interp.folding = false;
+            }
+        }
     }
 
     /// <summary>constexpr 함수를 상수 인자로 실행</summary>
-    public static object? Fold(ScriptProgram program , FunctionInstance inst , object?[] args)
-    {
-        var interp = folder(program , out long fuel , out long started);
-        // 라이브러리 함수가 계산 단계와 메모리 한도를 이 문맥에서 셈
-        var outer = ExecContext.Current;
-        ExecContext.Current = interp.ctx;
-        try
+    public static object? Fold(ScriptProgram program , FunctionInstance inst , object?[] args) => fold(program , interp => {
+        var argInits = new ArgInit[args.Length];
+        for (int i = 0 ; i < args.Length ; i++)
         {
-            var argInits = new ArgInit[args.Length];
-            for (int i = 0 ; i < args.Length ; i++)
-            {
-                var t = inst.ParamTypes[i].Clr;
-                var value = make(typeof(Const<>) , new[] { t } , args[i]);
-                argInits[i] = (ArgInit)Activator.CreateInstance(typeof(ArgInit<>).MakeGenericType(t) , value)!;
-            }
-            var node = make(typeof(CallScript<>) , new[] { nodeType(inst.ReturnType.Clr) } , interp , inst , argInits);
-            return node.Box(new Frame(0 , interp.ctx));
+            var t = inst.ParamTypes[i].Clr;
+            var value = make(typeof(Const<>) , new[] { t } , args[i]);
+            argInits[i] = (ArgInit)Activator.CreateInstance(typeof(ArgInit<>).MakeGenericType(t) , value)!;
         }
-        finally
-        {
-            ExecContext.Current = outer;
-            program.FoldBudget -= fuel - Math.Max(0 , interp.ctx.Fuel);
-            program.FoldTime += Stopwatch.GetTimestamp() - started;
-            interp.ctx.Fuel = -1;
-        }
-    }
+        var node = make(typeof(CallScript<>) , new[] { nodeType(inst.ReturnType.Clr) } , interp , inst , argInits);
+        return node.Box(new Frame(0 , interp.ctx));
+    });
 
     /// <summary>상수만으로 된 식을 계산</summary>
-    public static object? Evaluate(ScriptProgram program , BExpr e)
-    {
-        var interp = folder(program , out long fuel , out long started);
-        var outer = ExecContext.Current;
-        ExecContext.Current = interp.ctx;
-        try
-        {
-            var body = new Body { Unit = null! , Ret = typeof(object) };
-            var node = interp.expr(e , body);
-            return node.Box(new Frame(body.Count , interp.ctx));
-        }
-        finally
-        {
-            ExecContext.Current = outer;
-            program.FoldBudget -= fuel - Math.Max(0 , interp.ctx.Fuel);
-            program.FoldTime += Stopwatch.GetTimestamp() - started;
-            interp.ctx.Fuel = -1;
-        }
-    }
+    public static object? Evaluate(ScriptProgram program , BExpr e) => fold(program , interp => {
+        var body = new Body { Unit = null! , Ret = typeof(object) };
+        var node = interp.expr(e , body);
+        return node.Box(new Frame(body.Count , interp.ctx));
+    });
 
     // ================= 컴파일 =================
 

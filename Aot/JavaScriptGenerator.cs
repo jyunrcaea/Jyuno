@@ -1203,7 +1203,8 @@ sealed class JavaScriptGenerator
             case BList list:
             {
                 check(list.Clr);
-                string items = "[" + string.Join(", " , list.Items.Select((x , i) => part(x , body , list.Items.Skip(i + 1).Any(Effects.Throws)))) + "]";
+                var throwsAfter = Effects.ThrowsAfter(list.Items);
+                string items = "[" + string.Join(", " , list.Items.Select((x , i) => part(x , body , throwsAfter[i]))) + "]";
                 return elementIsFloat(list.Clr) ? $"{use("floats")}({items})" : items;
             }
             case BNew n:

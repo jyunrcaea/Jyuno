@@ -228,6 +228,65 @@ public class ImportTests
     }
 
     [Fact]
+    public void DirectoriesPolicyFollowsLinks()
+    {
+        var d = dir();
+        string scripts = Path.Combine(d , "scripts") , outside = Path.Combine(d , "outside");
+        Directory.CreateDirectory(Path.Combine(scripts , "sub"));
+        Directory.CreateDirectory(Path.Combine(outside , "sub"));
+        File.WriteAllText(Path.Combine(outside , "secret.uno") , "int Value { return 42 }");
+        File.WriteAllText(Path.Combine(scripts , "lib.uno") , "int Value { return 1 }");
+        string at(string name) => Path.Combine(scripts , name.Replace('/' , Path.DirectorySeparatorChar));
+        try
+        {
+            Directory.CreateSymbolicLink(Path.Combine(d , "linked") , scripts);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return;     // Windows에서 권한이 없으면 링크를 만들수 없음
+        }
+        void file(string name , string target) => File.CreateSymbolicLink(at(name) , target.Replace('/' , Path.DirectorySeparatorChar));
+
+        // 안을 가리키는 링크는 됨 (허용한 디렉토리가 링크여도, 위로 갔다가 돌아와도)
+        file("sub/up.uno" , "../lib.uno");
+        file("absolute.uno" , at("lib.uno"));
+        foreach (var root in new[] { scripts , Path.Combine(d , "linked") })
+            foreach (var name in new[] { "lib.uno" , "sub/up.uno" , "absolute.uno" })
+                Assert.Equal(1 , import(root , name));
+
+        // 밖을 가리키는 링크는 거부
+        file("file.uno" , at("../outside/secret.uno"));
+        file("relative.uno" , "../outside/secret.uno");
+        Directory.CreateSymbolicLink(at("dir") , outside);
+        foreach (var name in new[] { "file.uno" , "relative.uno" , "dir/secret.uno" })
+            denied(name , "허용한 디렉토리 밖의 경로");
+
+        // 링크에 적힌 '..'는 앞의 링크(inner)를 따라간 곳의 부모: scripts/secret.uno가 아니라 outside/secret.uno
+        Directory.CreateSymbolicLink(at("inner") , Path.Combine(outside , "sub"));
+        file("parent.uno" , "inner/../secret.uno");
+        denied("parent.uno" , "허용한 디렉토리 밖의 경로");
+
+        // 끝까지 따라가지 못하면 거부 (서로 가리키는 링크, 너무 긴 링크)
+        file("a.uno" , "b.uno");
+        file("b.uno" , "a.uno");
+        denied("a.uno" , "실제 경로를 알수 없음");
+        file("chain0.uno" , at("../outside/secret.uno"));
+        for (int i = 1 ; i <= 45 ; i++)
+            file($"chain{i}.uno" , $"chain{i - 1}.uno");
+        denied("chain39.uno" , "허용한 디렉토리 밖의 경로");
+        denied("chain45.uno" , "실제 경로를 알수 없음");
+
+        object? import(string root , string name)
+        {
+            var rt = J.NewRuntime();
+            rt.Import = ImportPolicy.Directories(root);
+            return rt.Compile($"import \"{name}\"\nreturn Value" , Path.Combine(root , "main.uno")).Run();
+        }
+        void denied(string name , string rule) =>
+            Assert.Contains($"import가 허용되지 않았습니다: '{name}' ({rule})" , Assert.Throws<JyunoCompileException>(() => import(scripts , name)).Message);
+    }
+
+    [Fact]
     public void CircularImportIsError()
     {
         var d = dir();
