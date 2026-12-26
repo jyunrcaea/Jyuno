@@ -882,7 +882,8 @@ sealed class JitCompiler : Backend
             case BList list:
             {
                 var t = list.Clr;
-                var items = list.Items.Select((x , i) => part(x , body , list.Items.Skip(i + 1).Any(Effects.Throws))).ToList();
+                var throwsAfter = Effects.ThrowsAfter(list.Items);
+                var items = list.Items.Select((x , i) => part(x , body , throwsAfter[i])).ToList();
                 if (t.IsArray)
                     return items.Count == 0 ? E.NewArrayBounds(t.GetElementType()! , E.Constant(0)) : E.NewArrayInit(t.GetElementType()! , items);
                 var ctor = t.GetConstructor(new[] { typeof(int) })!;

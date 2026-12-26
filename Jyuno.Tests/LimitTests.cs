@@ -372,6 +372,18 @@ public class LimitTests
         Assert.Equal(300000L , J.Result(bits(300000) , large));
     }
 
+    [Fact]
+    public void LongListsCompileInLinearTime()
+    {
+        // 전에는 원소마다 뒤의 원소를 모두 다시 봐서 4만개에 6초
+        string code = "using Jyuno\nint a = 1\nList<int> xs = [" + string.Join(", " , Enumerable.Range(0 , 100_000).Select(i => i % 2 == 0 ? "a" : i.ToString())) + "]\nreturn xs.Count";
+        var watch = Stopwatch.StartNew();
+        Assert.Equal(100_000 , J.Run(code , ExecutionMode.Jit).result);
+        J.NewRuntime().GenerateCSharp(code);
+        J.NewRuntime().GenerateJavaScript(code);
+        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(20) , watch.Elapsed.ToString());
+    }
+
     // ---------- 호스트 ----------
 
     [Theory , MemberData(nameof(Modes))]

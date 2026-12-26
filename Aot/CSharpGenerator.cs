@@ -1060,7 +1060,10 @@ sealed class CSharpGenerator
             case BIndex ix:
                 return $"({expr(ix.Target , body)})[{expr(ix.Index , body)}]";
             case BList list:
-                return collection(list.Clr , list.Items.Select((x , i) => part(x , body , list.Items.Skip(i + 1).Any(Effects.Throws))).ToList());
+            {
+                var throwsAfter = Effects.ThrowsAfter(list.Items);
+                return collection(list.Clr , list.Items.Select((x , i) => part(x , body , throwsAfter[i])).ToList());
+            }
             case BNew n:
                 return newObject(n , body , after);
             case BField fl:

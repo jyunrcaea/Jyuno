@@ -23,6 +23,8 @@ public class NativeJsTests
         "n = -1\nConsole.WriteLine (\"a\".Repeat n)",
         "long ms = -1\nWait ms",
         "int[] a = Array.New (-1)",
+        // 함수를 부른 원소 뒤에서 나는 오류의 줄 (바로 뒤가 아니어도)
+        "int F { int n =>\n    return n\n}\nz = 0\nxs = [F 1, 2, F 3, 10 / z, 4]",
         "xs = List.New\nConsole.WriteLine (List.Max xs)",
     };
 
