@@ -281,9 +281,10 @@ sealed partial class Checker
         if (exp is UserType { Symbol.Template: var tmpl } eu && tmpl == t)
             return bindNew(eu.Symbol , args , c , pos);
         var ps = t.Decl.Params;
-        if (args.Count != ps.Count)
+        // 빠진 인자의 기본값은 타입을 닫은 뒤에 채움 (bindNew)
+        if (args.Count > ps.Count || args.Count < ps.Count && ps[args.Count].Default is null)
         {
-            error(c , pos , $"'{t.Name}'의 생성자는 인자 {ps.Count}개를 받는데 {args.Count}개를 넣었습니다.");
+            error(c , pos , $"'{t.Name}'의 생성자는 인자 {arity(ps)}개를 받는데 {args.Count}개를 넣었습니다.");
             return bindAll(args , c , pos , t.Name);
         }
         var typeArgs = infer(tps , ps , args , c , pos , t.Unit , t.Namespace , null , $"'{t.Name}'" , out var bound);
@@ -326,12 +327,13 @@ sealed partial class Checker
         int self = receiver is null ? 0 : 1;
         var ps = f.Decl.Params;
         var tps = f.TypeParams!;
-        if (args.Count != ps.Count)
+        if (withDefaults(f , args , c , pos) is not IReadOnlyList<Expr> all)
         {
-            error(c , pos , $"'{f.Name}'은(는) 인자 {ps.Count}개를 받는데 {args.Count}개를 넣었습니다."
+            error(c , pos , $"'{f.Name}'은(는) 인자 {arity(ps)}개를 받는데 {args.Count}개를 넣었습니다."
                 + (args.Count == 0 && ps.Count > 0 ? " (함수 값은 :" + f.Name + ")" : ""));
             return bindAll(args , c , pos , f.Name);
         }
+        args = all;
         if (ps.Any(p => p.Type is null))
             return bindAll(args , c , pos , f.Name);
         FunctionInstance? inst;
@@ -379,10 +381,10 @@ sealed partial class Checker
             if (inst is null)
                 return bad(new NameExpr { Name = f.Name , Pos = pos });
         }
-        var all = (consts is null ? bound : runtimeOnly(bound , consts , 0)).ToList();
+        var given = (consts is null ? bound : runtimeOnly(bound , consts , 0)).ToList();
         if (receiver is not null)
-            all.Insert(0 , receiver);
-        return new BCall { Kind = CallKind.Script , Function = inst , Args = all , Receiver = receiver is not null , Type = inst.ReturnType , Pos = pos };
+            given.Insert(0 , receiver);
+        return new BCall { Kind = CallKind.Script , Function = inst , Args = given , Receiver = receiver is not null , Type = inst.ReturnType , Pos = pos };
     }
 
     /// <summary>
@@ -396,7 +398,7 @@ sealed partial class Checker
         foreach (var tp in tps)
             vars[tp.Name] = new TypeVar();
         var env = makeEnv(outer , tps , tps.Select(tp => vars[tp.Name]).ToArray());
-        bound = new BExpr[ps.Count];
+        bound = new BExpr[args.Count];
         JType? template(int i)
         {
             if (ps[i].Type is not TypeSyntax s)
@@ -414,7 +416,7 @@ sealed partial class Checker
             }
         }
         for (int pass = 0 ; pass < 2 ; pass++)
-            for (int i = 0 ; i < ps.Count ; i++)
+            for (int i = 0 ; i < args.Count ; i++)
             {
                 if (deferred(args[i]) != (pass == 1))
                     continue;

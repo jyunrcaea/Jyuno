@@ -224,9 +224,10 @@ public class FunctionTests
     }
 
     [Fact]
-    public void NegativeArgumentWithoutParenthesesGivesHint()
+    public void NegativeArgumentWithoutParentheses()
     {
-        J.CompileErrorContains("Jyuno.Console.WriteLine -5" , "괄호");
+        J.Lines("Jyuno.Console.WriteLine -5" , "-5");
+        J.CompileErrorContains("Jyuno.Console.WriteLine - 5" , "'-'를 숫자에 붙여 쓰세요");
     }
 
     [Fact]

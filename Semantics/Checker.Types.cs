@@ -910,7 +910,7 @@ sealed partial class Checker
         if (c.Constexpr)
             error(c , pos , $"{constantPlace(c)}에서는 객체를 만들수 없습니다.");
         var ctor = t.Ctor!;
-        var bound = bindArgs(ctor , args , c , pos , $"'{t.Name}'의 생성자");
+        var bound = bindArgs(ctor , ref args , c , pos , $"'{t.Name}'의 생성자");
         if (bound is null)
             return bad(new NameExpr { Name = t.Name , Pos = pos });
         var inst = getInstance(ctor , new JType[] { t.Type }.Concat(bound.Select(b => b.Type)).ToList() , c , pos);
@@ -920,17 +920,18 @@ sealed partial class Checker
         return new BNew { Class = t , Ctor = inst , Args = bound , Type = t.Type , Pos = pos };
     }
 
-    // 메서드와 생성자의 인자 (this 빼고): 타입을 적은 매개변수는 그 타입으로
-    List<BExpr>? bindArgs(FunctionSymbol f , IReadOnlyList<Expr> args , Ctx c , SourcePos pos , string what)
+    // 메서드와 생성자의 인자 (this 빼고): 타입을 적은 매개변수는 그 타입으로. 빠진 인자는 기본값으로 채움
+    List<BExpr>? bindArgs(FunctionSymbol f , ref IReadOnlyList<Expr> args , Ctx c , SourcePos pos , string what)
     {
         int n = f.DeclaredParams.Length - 1;
-        if (args.Count != n)
+        if (withDefaults(f , args , c , pos) is not IReadOnlyList<Expr> all)
         {
-            error(c , pos , $"{what}은(는) 인자 {n}개를 받는데 {args.Count}개를 넣었습니다.");
+            error(c , pos , $"{what}은(는) 인자 {arity(f.Decl.Params)}개를 받는데 {args.Count}개를 넣었습니다.");
             foreach (var a in args)
                 bindExpr(a , c);
             return null;
         }
+        args = all;
         var bound = new BExpr[n];
         for (int i = 0 ; i < n ; i++)
             if (!deferred(args[i]))
@@ -969,7 +970,7 @@ sealed partial class Checker
                 receiver = new BCopy { Operand = receiver , Type = receiver.Type , Pos = receiver.Pos };
             return callGeneric(m , args , typeArgs , c , pos , receiver);
         }
-        var bound = bindArgs(m , args , c , pos , m.Title);
+        var bound = bindArgs(m , ref args , c , pos , m.Title);
         if (bound is null)
             return bad(new NameExpr { Name = m.Name , Pos = pos });
         if (Unifier.StructOf(receiver.Type) is not null && !isPlace(receiver) && !isFresh(receiver))

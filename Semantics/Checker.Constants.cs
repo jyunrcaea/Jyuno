@@ -361,10 +361,10 @@ sealed partial class Checker
         return ok ? result : null;
     }
 
-    ConstArg? constArg(FunctionSymbol f , BExpr x , Param p , Ctx c , SourcePos pos)
+    ConstArg? constArg(FunctionSymbol f , BExpr x , Param p , Ctx c , SourcePos pos , string? what = null)
     {
         var symbol = new VariableSymbol { Name = p.Name , Scope = VarScope.Param , Const = true , Constexpr = true , Pos = p.Pos , Unit = f.Unit , Type = x.Type };
-        string what = $"{f.Title}의 constexpr 매개변수 '{p.Name}'에 넘기는 값";
+        what ??= $"{f.Title}의 constexpr 매개변수 '{p.Name}'에 넘기는 값";
         if (x is BError)
             return null;
         // 컬렉션 상수나 타입이 아직 정해지지 않은 상수의 이름을 그대로 넘김: 같은 상수를 씀 (복사하지 않음)

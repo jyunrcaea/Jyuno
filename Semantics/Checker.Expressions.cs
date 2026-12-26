@@ -21,10 +21,21 @@ sealed partial class Checker
 
     BExpr bindExprCore(Expr e , Ctx c , JType? expected)
     {
+        if (e.AsCall is MinusCall minus)
+            return bindMinusCall(e , minus , c , expected);
+        if (probed.Count > 0 && probed.Remove(e , out var known))
+            return known;
+        return bindOperators(e , c , expected);
+    }
+
+    BExpr bindOperators(Expr e , Ctx c , JType? expected)
+    {
         switch (e)
         {
             case LiteralExpr lit:
                 return bindLiteral(lit , c);
+            case InterpolatedExpr text:
+                return bindInterpolated(text , c);
             case NameExpr n:
             {
                 var sym = lookup(n.Name , c , n.Global , n.Pos);
@@ -66,8 +77,8 @@ sealed partial class Checker
                         return bad(e);
                     }
                     var member = bindUserMember(target , ut , m.Name , m.NullConditional , c , m.Pos , m.TypeArgs);
-                    var known = narrowMember(member , m , c);
-                    return known != member && known.Type.Find() is FuncType ? invokeDelegate(known , new List<Expr>() , c , m.Pos) : known;
+                    var narrow = narrowMember(member , m , c);
+                    return narrow != member && narrow.Type.Find() is FuncType ? invokeDelegate(narrow , new List<Expr>() , c , m.Pos) : narrow;
                 }
                 if (target is not BError && !noTypeArgs(m.TypeArgs , m.Name , c , m.Pos))
                     return bad(e);
@@ -97,6 +108,8 @@ sealed partial class Checker
                 var result = bindCall(call , c , expected);
                 if (call.Loose is not null && errors.Count > before)
                     hintLoose(call , before);
+                if (errors.Count > before)
+                    hintArguments(call , before);
                 return result;
             }
             case FuncRefExpr fr:
@@ -176,6 +189,43 @@ sealed partial class Checker
             return bad(e);
         }
         return new BConvert { Operand = operand , Type = nonNull(operand.Type) ?? operand.Type , Kind = ConvKind.NonNull , Pos = e.Pos };
+    }
+
+    /// <summary>
+    /// 보간 문자열: 글과 값을 문자열로 이은 것 (<c>"가" + x + "나"</c>와 같고, 스크립트의 연산자 오버로드는 쓰지 않음).
+    /// 자리와 서식을 적은 값은 String.Format으로
+    /// </summary>
+    BExpr bindInterpolated(InterpolatedExpr s , Ctx c)
+    {
+        BExpr result = text(s.Holes[0].Before , s.Pos);
+        for (int i = 0 ; i < s.Holes.Count ; i++)
+        {
+            var hole = s.Holes[i];
+            var value = bindExpr(hole.Value , c);
+            if (Unifier.IsVoid(value.Type))
+            {
+                error(c , hole.Value.Pos , "반환값이 없는 함수의 결과는 문자열에 넣을수 없습니다.");
+                value = bad(hole.Value);
+            }
+            else if (hole.Format.Length > 0 && value is not BError)
+            {
+                if (findNamespace("Jyuno.String")?.Members.TryGetValue("Format" , out var sym) != true || sym is not LibraryFunctionSymbol format)
+                {
+                    error(c , hole.Pos , "보간 문자열의 서식을 쓸수 없습니다.");
+                    return bad(s);
+                }
+                value = callLibrary(format , new Expr[] { pre(text("{0" + hole.Format + "}" , hole.Pos)) , pre(value) } , c , hole.Pos , null);
+            }
+            append(value);
+            string after = i + 1 < s.Holes.Count ? s.Holes[i + 1].Before : s.Tail;
+            if (after.Length > 0)
+                append(text(after , s.Pos));
+        }
+        return result;
+
+        static Expr pre(BExpr e) => new PreboundExpr { Bound = e , Pos = e.Pos };
+        static BExpr text(string value , SourcePos pos) => new BLiteral { Value = value , Kind = LiteralKind.String , Type = PrimType.String , Pos = pos };
+        void append(BExpr value) => result = new BBinary { Op = BinaryOp.Add , Left = result , Right = value , Type = PrimType.String , Pos = value.Pos };
     }
 
     // ---------- 상수 ----------

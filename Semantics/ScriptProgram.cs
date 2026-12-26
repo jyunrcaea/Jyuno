@@ -515,6 +515,14 @@ sealed class ScriptProgram
         return inst;
     }
 
+    /// <summary>이 파일에서 이름으로 찾을수 있는 스크립트 함수 (메서드, 연산자, 기본 함수는 빼고)</summary>
+    public IReadOnlyList<ScriptFunction> FunctionsOf(UnitInfo unit)
+    {
+        lock (CompileLock)
+            return Functions.Where(f => f.Owner is null && f.Decl.Operator is null && !f.Namespace.Reserved && FindName(unit , f.FullName) == f)
+                .Select(f => new ScriptFunction(f)).ToArray();
+    }
+
     /// <summary>스크립트의 이름 (전역 변수 또는 함수, 점으로 이은 전체 이름도 됨)</summary>
     public Symbol? FindName(UnitInfo unit , string name)
     {

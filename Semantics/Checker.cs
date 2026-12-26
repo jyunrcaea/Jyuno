@@ -109,6 +109,8 @@ sealed partial class Checker
         // 타입을 모두 적은 함수는 부르지 않아도 검사 (auto 함수는 부르는 곳의 타입으로 검사)
         foreach (var t in program.Types.Where(t => t.Unit == unit).ToList())
             ensureResolved(t);
+        foreach (var f in program.Functions.Where(f => f.Unit == unit).Concat(program.Types.Where(t => t.IsInterface && t.Unit == unit).SelectMany(t => t.OwnMethods)).ToList())
+            checkDefaults(f);
         // 확인하다 닫힌 제네릭 타입이 연산자를 더할수 있으므로 복사본으로
         foreach (var list in program.Operators.Values.ToList())
             foreach (var f in list.Where(f => f.Unit == unit).ToList())

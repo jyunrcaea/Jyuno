@@ -251,14 +251,15 @@ sealed partial class Checker
         if (c.Constexpr && !f.Constexpr)
             error(c , pos , $"{constantPlace(c)}에서는 constexpr이 아닌 함수 '{f.Name}'을(를) 부를수 없습니다.");
         int n = f.DeclaredParams.Length;
-        if (args.Count != n)
+        if (withDefaults(f , args , c , pos) is not IReadOnlyList<Expr> all)
         {
-            error(c , pos , $"'{f.Name}'은(는) 인자 {n}개를 받는데 {args.Count}개를 넣었습니다."
+            error(c , pos , $"'{f.Name}'은(는) 인자 {arity(f.Decl.Params)}개를 받는데 {args.Count}개를 넣었습니다."
                 + (args.Count == 0 && n > 0 ? " (함수 값은 :" + f.Name + ")" : ""));
             foreach (var a in args)
                 bindExpr(a , c);
             return bad(new NameExpr { Name = f.Name , Pos = pos });
         }
+        args = all;
         var bound = new BExpr[n];
         for (int i = 0 ; i < n ; i++)
             if (!deferred(args[i]))
@@ -336,10 +337,12 @@ sealed partial class Checker
         for (int i = 0 ; i < args.Count ; i++)
             if (!deferred(args[i]))
                 bound[i] = bindExpr(args[i] , c);
-        var candidates = lf.Overloads.Where(o => o.Variadic || o.Parameters.Length == args.Count).ToList();
+        // 기본값으로 채워야 하는 것은 뒤에 (똑같이 맞으면 C#처럼 채우지 않는 것)
+        var candidates = lf.Overloads.Where(o => o.Variadic || o.Accepts(args.Count)).OrderBy(o => !o.Variadic && o.Parameters.Length > args.Count).ToList();
         if (candidates.Count == 0)
         {
-            var counts = string.Join(", " , lf.Overloads.Select(o => o.Parameters.Length).Distinct().OrderBy(x => x));
+            var counts = string.Join(", " , lf.Overloads.Select(o => (from: o.Required, to: o.Parameters.Length)).Distinct().OrderBy(x => x)
+                .Select(x => x.from == x.to ? $"{x.to}" : $"{x.from}~{x.to}"));
             error(c , pos , $"'{lf.FullName}'은(는) 인자 {counts}개를 받는데 {args.Count}개를 넣었습니다.");
             foreach (var (a, i) in args.Select((a , i) => (a, i)))
                 if (deferred(a))
@@ -401,7 +404,9 @@ sealed partial class Checker
         call.TypeArgs = map.Values.ToArray();
         var ps = best.Parameters;
         var paramTypes = ps.Select(p => paramType(p , map)).ToArray();
-        var final = new BExpr[args.Count];
+        var final = new BExpr[ps.Length];
+        for (int i = args.Count ; i < ps.Length ; i++)
+            final[i] = hostDefault(ps[i] , paramTypes[i] , pos);
         for (int i = 0 ; i < args.Count ; i++)
             if (bound[i] is BExpr b)
                 final[i] = coerce(b , paramTypes[i] , c , args[i].Pos , $"'{lf.FullName}'의 {i + 1}번째 인자");
@@ -454,7 +459,7 @@ sealed partial class Checker
         var ps = o.Parameters;
         var local = new Dictionary<Type , JType>();
         int total = 1;
-        for (int i = 0 ; i < ps.Length ; i++)
+        for (int i = 0 ; i < bound.Length ; i++)
         {
             var p = ps[i].ParameterType;
             int s;

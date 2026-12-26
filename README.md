@@ -107,6 +107,7 @@ Score += 10
 ```
 
 - 호스트 함수의 매개변수와 반환 타입은 .NET 타입 그대로입니다 (`int`, `string`, `List<T>`, `Func<...>` 등). `string?` 같은 매개변수는 null을 받지만, `string?`로 돌려주는 값은 스크립트에 `string`으로 보입니다. 스크립트의 람다와 함수 값은 `Func`/`Action`으로 받습니다.
+- C#의 기본값이 있는 매개변수(`int count = 1`)는 스크립트에서 뺄 수 있습니다.
 - 첫 매개변수가 `ExecContext`면 스크립트는 그 매개변수를 보지 않고 실행 문맥(출력, 취소 등)이 들어갑니다.
 - `pure: true`(또는 `[Pure]`)인 함수는 상수 인자면 컴파일할 때 미리 계산하고, `constexpr` 함수 안에서 쓸수 있습니다.
 
@@ -124,7 +125,9 @@ runtime.Conversion = ConversionMode.Lenient;    // 관대: C 계열처럼 좁아
 | 멤버 | |
 |---|---|
 | `Run(CancellationToken)` | 전역 변수를 처음 상태로 두고 처음부터 실행. 최상위의 `return` 값을 돌려줌 |
-| `GetFunction<TDelegate>(name)` | 스크립트 함수를 델리게이트로 (`auto` 함수는 그 타입으로 새로 만듦) |
+| `GetFunction<TDelegate>(name)` | 스크립트 함수를 델리게이트로 (`auto` 함수는 그 타입으로 새로 만듦). 없거나 타입이 다르면 `ArgumentException` |
+| `TryGetFunction<TDelegate>(name, out f)` | 같지만 없거나 타입이 다르면 `false`. 스크립트에 있을 때만 부르는 `OnStart` 같은 함수에 씀 |
+| `Functions` | 스크립트가 선언한 함수의 목록 (`Name`, `Parameters`, `ReturnType`, `TypeParameters`) |
 | `GetGlobal(name)`, `SetGlobal(name, value)` | 전역 변수 (네임스페이스의 변수는 `"Game.score"`처럼 점이 있는 이름) |
 | `Mode` | 실행 방식 |
 | `Warnings` | 컴파일 경고 (`Diagnostic`마다 파일, 줄, 칸, 메시지) |

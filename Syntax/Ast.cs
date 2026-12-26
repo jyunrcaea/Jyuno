@@ -42,10 +42,32 @@ public sealed class Param : Node
     public required string Name { get; init; }
     /// <summary><c>constexpr int x</c>: 인자가 컴파일할 때 정해지는 값이어야 하고, 본문 안에서는 상수</summary>
     public bool Constexpr { get; init; }
+    /// <summary>이름 바로 뒤에 적은 기본값 <c>int x 1</c>: 부를 때 이 인자를 빼면 쓰는 상수 (없으면 null)</summary>
+    public Expr? Default { get; init; }
 }
 
 // ---------- 식 ----------
-public abstract class Expr : Node { }
+public abstract class Expr : Node
+{
+    /// <summary>
+    /// 앞을 띄우고 뒤를 붙여 쓴 '-' (<c>F -5</c>): <c>F</c>가 인자를 받는 함수인지는 검사기가 알 수 있어서 두 가지로 읽어 둠.
+    /// 이 식은 뺄셈 <c>F - 5</c>이고, 함수면 대신 <see cref="MinusCall.Call"/> (없으면 null)
+    /// </summary>
+    public MinusCall? AsCall { get; internal set; }
+}
+
+/// <summary><c>F -5</c>를 호출로 읽은 것</summary>
+public sealed class MinusCall
+{
+    /// <summary>호출, 또는 앞의 단항 연산자와 형변환까지 붙은 호출 (<c>!F -5</c>)</summary>
+    public required Expr Call { get; init; }
+    /// <summary><see cref="Call"/> 안의 호출</summary>
+    public required CallExpr Inner { get; init; }
+    /// <summary>뺄셈으로 읽으면 식 뒤에 남는 것 (<c>F -5 3</c>의 3). 있으면 호출일 때만 올바름</summary>
+    public Token? Extra { get; init; }
+    /// <summary>검사기가 호출로 정했음 (마지막으로 검사한 인스턴스에서)</summary>
+    internal bool Chosen;
+}
 
 public enum LiteralKind { Integer, Real, String, Char, Bool, Null }
 
@@ -55,6 +77,23 @@ public sealed class LiteralExpr : Expr
     /// <summary>정수는 원문(10진수), 실수는 원문, 문자열/문자는 값, bool은 "true"/"false"</summary>
     public required string Text { get; init; }
     public string Suffix { get; init; } = "";
+}
+
+/// <summary>보간 문자열 <c>$"가{x}나{y,5:F2}다"</c></summary>
+public sealed class InterpolatedExpr : Expr
+{
+    public required IReadOnlyList<InterpolationHole> Holes { get; init; }
+    /// <summary>마지막 값 뒤의 글</summary>
+    public required string Tail { get; init; }
+}
+
+/// <summary>보간 문자열의 <c>{값,자리:서식}</c>과 그 앞의 글</summary>
+public sealed class InterpolationHole : Node
+{
+    public required string Before { get; init; }
+    public required Expr Value { get; init; }
+    /// <summary>값 뒤에 적은 <c>,자리:서식</c> 그대로 (String.Format과 같은 모양, 없으면 빈 문자열)</summary>
+    public string Format { get; init; } = "";
 }
 
 public sealed class NameExpr : Expr
@@ -119,6 +158,8 @@ public sealed class CallExpr : Expr
     public required IReadOnlyList<Expr> Args { get; init; }
     /// <summary>괄호 없이 쓴 연산자 식인 인자 (<c>Even n &amp;&amp; b</c>의 <c>n &amp;&amp; b</c>). 타입이 맞지 않으면 호출을 괄호로 묶으라고 알림</summary>
     public Expr? Loose { get; init; }
+    /// <summary>두번째 뒤의 인자 중 '-'를 앞을 띄우고 뒤를 붙여 써서 새 인자가 된 것 (<c>F x -1</c>의 <c>-1</c>)</summary>
+    public Expr? Minus { get; init; }
 }
 
 /// <summary>함수 값 <c>:F</c></summary>

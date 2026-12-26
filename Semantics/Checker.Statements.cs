@@ -311,7 +311,9 @@ sealed partial class Checker
     // 식 안의 람다가 그 이름(람다의 매개변수가 가리지 않은 것)에 대입하는지
     static bool lambdaAssigns(Expr? e , string name , string? path = null) => e switch {
         null => false,
+        { AsCall: MinusCall { Call: var call } } => lambdaAssigns(call , name , path),
         LambdaExpr l => !l.Params.Any(p => p.Name == name) && assigns(l.Body , name , path),
+        InterpolatedExpr s => s.Holes.Any(h => lambdaAssigns(h.Value , name , path)),
         MemberExpr m => lambdaAssigns(m.Target , name , path),
         IndexExpr ix => lambdaAssigns(ix.Target , name , path) || ix.Items.Any(x => lambdaAssigns(x , name , path)),
         ArrayCreationExpr ac => ac.Items.Any(x => lambdaAssigns(x , name , path)),
@@ -907,13 +909,14 @@ sealed partial class Checker
         var parent = c.Owner!.Base!;
         ensureResolved(parent);
         var ctor = parent.Ctor!;
-        var bound = bindArgs(ctor , b.Args , c , b.Pos , $"'{parent.Name}'의 생성자");
+        var given = b.Args;
+        var bound = bindArgs(ctor , ref given , c , b.Pos , $"'{parent.Name}'의 생성자");
         if (bound is null)
             return null;
         var inst = getInstance(ctor , new JType[] { parent.Type }.Concat(bound.Select(x => x.Type)).ToList() , c , b.Pos);
         for (int i = 0 ; i < bound.Count ; i++)
             if (ctor.DeclaredParams[i + 1] is null)
-                bound[i] = coerce(bound[i] , inst.ParamTypes[i + 1] , c , b.Args[i].Pos , $"'{parent.Name}'의 생성자의 {i + 1}번째 인자");
+                bound[i] = coerce(bound[i] , inst.ParamTypes[i + 1] , c , given[i].Pos , $"'{parent.Name}'의 생성자의 {i + 1}번째 인자");
         var args = new List<BExpr> { thisRead(c , b.Pos)! };
         args.AddRange(bound);
         return new BExprStmt { Expr = new BCall { Kind = CallKind.Script , Function = inst , Args = args , Receiver = true , Type = inst.ReturnType , Pos = b.Pos } };

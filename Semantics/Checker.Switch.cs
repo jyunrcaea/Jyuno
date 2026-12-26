@@ -114,10 +114,10 @@ sealed partial class Checker
         {
             var body = k.Body!;
             // 값만 적은 케이스 (1 => "one"): 값을 쓰는 곳이 없음
-            if (body is ExprStmt { Expr: LiteralExpr or BinaryExpr or UnaryExpr or ConditionalExpr or ListExpr or DictExpr or CastExpr or LambdaExpr } && !c.Interactive)
+            if (body is ExprStmt { Expr: LiteralExpr or InterpolatedExpr or BinaryExpr or UnaryExpr or ConditionalExpr or ListExpr or DictExpr or CastExpr or LambdaExpr } value && value.Expr.AsCall is null && !c.Interactive)
             {
                 if (!warned)
-                    error(c , body.Pos , body is ExprStmt { Expr: LambdaExpr }
+                    error(c , body.Pos , value.Expr is LambdaExpr
                         ? "'=>' 뒤의 { }는 함수 값(람다)입니다. 케이스의 본문은 '=>' 없이 쓰세요. (switch x [ 1 { 본문 } ])"
                         : hasDefault(s)
                         ? "값만 있는 케이스는 문장인 switch에 쓸수 없습니다. switch의 값을 쓰려면 변수에 넣거나 return, 인자 자리에 쓰세요. (x = switch ...)"

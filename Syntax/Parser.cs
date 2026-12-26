@@ -4,7 +4,8 @@
 /// 토큰을 문법 트리로 바꿉니다.
 /// <para>
 /// 호출은 <c>함수 인자1 인자2</c>처럼 이름 뒤에 인자를 공백으로 나열합니다. 인자 하나는 연산자 식이고(<c>Console.WriteLine x + 1</c>),
-/// 인자 안에서 다른 함수를 인자와 함께 부르려면 괄호로 감쌉니다(<c>F (G 1) 2</c>). 인자 자리의 음수는 <c>F (-1)</c>입니다.
+/// 인자 안에서 다른 함수를 인자와 함께 부르려면 괄호로 감쌉니다(<c>F (G 1) 2</c>).
+/// 앞의 이름이 인자를 받는 함수면 뒤는 모두 인자라서 <c>F -5</c>는 -5를 넘기는 호출이고, 함수가 아니면(<c>n -5</c>) 뺄셈입니다(<see cref="Expr.AsCall"/>).
 /// </para>
 /// </summary>
 public sealed class Parser
@@ -375,6 +376,7 @@ public sealed class Parser
                     if (atTerminator())
                         throw error(pos , "base = 뒤에 부모 타입이 필요합니다. (base = Animal \"meow\")");
                     var e = fullExpr(noLambda: false);
+                    e = e.AsCall?.Call ?? e; // 'base = Animal -5'
                     return e switch {
                         CallExpr { Callee: NameExpr or MemberExpr } call => new BaseStmt { Type = call.Callee , Args = call.Args , Pos = pos },
                         NameExpr or MemberExpr => new BaseStmt { Type = e , Args = Array.Empty<Expr>() , Pos = pos },
@@ -930,7 +932,7 @@ public sealed class Parser
             string which = next().Text;
             if (!at(TokenKind.LBrace))
                 throw error(peek().Pos , $"{which} 뒤에는 본문 '{{ ... }}'이 필요합니다.");
-            var fn = (LambdaExpr)lambda();
+            var fn = (LambdaExpr)lambda(what);
             var accessor = new AccessorDecl { Private = priv , Params = fn.Params , Body = fn.Body , Pos = apos };
             if (which == "get")
             {
@@ -996,7 +998,7 @@ public sealed class Parser
             throw error(pos , "연산자 오버로드에는 constexpr을 쓸수 없습니다.");
         if (!at(TokenKind.LBrace))
             throw error(peek().Pos , $"operator{op} 뒤에는 '{{ 매개변수 => 본문 }}'이 필요합니다.");
-        var fn = (LambdaExpr)lambda();
+        var fn = (LambdaExpr)lambda("연산자 오버로드");
         return new FuncDecl { ReturnType = type , Name = "operator" + op , Operator = op , Params = fn.Params , Body = fn.Body , Pos = pos };
     }
 
@@ -1116,17 +1118,9 @@ public sealed class Parser
             {
                 do
                 {
-                    var ppos = peek().Pos;
                     if (atKeyword("constexpr"))
-                        throw error(ppos , "인터페이스의 메서드에는 constexpr 매개변수를 쓸수 없습니다. (어느 메서드가 불릴지 실행할 때 정해집니다)");
-                    var save = mark();
-                    if (tryType(out var ptype) && at(TokenKind.Identifier))
-                        ps.Add(new Param { Type = ptype , Name = next().Text , Pos = ppos });
-                    else
-                    {
-                        reset(save);
-                        ps.Add(new Param { Name = identifier("매개변수 이름") , Pos = ppos });
-                    }
+                        throw error(peek().Pos , "인터페이스의 메서드에는 constexpr 매개변수를 쓸수 없습니다. (어느 메서드가 불릴지 실행할 때 정해집니다)");
+                    ps.Add(parameter(ps , "매개변수 이름" , noDefault: null));
                 }
                 while (accept(TokenKind.Comma));
             }
@@ -1363,10 +1357,26 @@ public sealed class Parser
     // ---------- 식 ----------
 
     /// <summary>
-    /// 호출을 포함한 식. 맨 앞이 이름(또는 멤버, 괄호 식)이고 그 뒤에 인자가 시작되면 호출입니다.
+    /// 호출을 포함한 식. 맨 앞이 이름(또는 멤버, 괄호 식)이고 그 뒤에 인자가 시작되면 호출이고, 뒤의 것은 모두 그 인자입니다.
     /// </summary>
     /// <param name="noLambda">제어문 머리(if, while 등): <c>{</c>는 람다가 아니라 본문</param>
     Expr fullExpr(bool noLambda)
+    {
+        // 괄호나 람다 안: 바깥 호출의 인자가 아님
+        var saved = (inArgument, operands);
+        inArgument = false;
+        operands = null;
+        try
+        {
+            return fullExprCore(noLambda);
+        }
+        finally
+        {
+            (inArgument, operands) = saved;
+        }
+    }
+
+    Expr fullExprCore(bool noLambda)
     {
         var t = peek();
         // 'int[] n', 'Vec2[] 10': 배열 타입을 길이 하나로 부름 (길이 n인 배열)
@@ -1381,30 +1391,119 @@ public sealed class Parser
             var element = new TypeSyntax { Name = arrayType.Name , Args = arrayType.Args , Nullable = arrayType.Nullable , ArrayRank = arrayType.ArrayRank - 1 , Pos = arrayType.Pos };
             return new ArrayCreationExpr { Element = element , Items = args , Pos = t.Pos };
         }
-        // 단항 연산자나 상수로 시작하면 호출이 아님
-        bool cast = t.Kind == TokenKind.LParen && peek(1).Kind == TokenKind.Keyword && IsTypeKeyword(peek(1).Text);
+        // 앞에 붙은 단항 연산자와 형변환은 뒤의 호출 전체에 적용: '!d.ContainsKey w'는 !(d.ContainsKey w)
+        var prefixes = new List<Prefix>();
+        while (tryPrefix(out var prefix))
+            prefixes.Add(prefix);
+        t = peek();
         // 문자열, 문자, 리스트 상수는 멤버 호출만 ("a,b".Split ",")
-        bool literal = t.Kind is TokenKind.String or TokenKind.Char || t.Kind == TokenKind.LBracket || atArrayCreation();
+        bool literal = t.Kind is TokenKind.String or TokenKind.Char or TokenKind.InterpolationStart || t.Kind == TokenKind.LBracket || atArrayCreation();
         bool self = t.Kind == TokenKind.Keyword && t.Text is "this" or "base";
-        if (!cast && (t.Kind is TokenKind.Identifier or TokenKind.ColonColon or TokenKind.LParen || literal || self))
+        if (!(t.Kind is TokenKind.Identifier or TokenKind.ColonColon or TokenKind.LParen || literal || self))
+            return prefixes.Count == 0 ? conditional(noLambda) : conditional(noLambda , wrap(prefixes , unary(noLambda)));
+        var head = postfix(noLambda);
+        if (!(literal ? head is MemberExpr : canCall(head)) || !argStart(noLambda) && !minusArg())
+            return conditional(noLambda , wrap(prefixes , head));
+        if (!minusArg())
+            return wrap(prefixes , call(head , noLambda));
+        // 'F -5': F가 인자를 받는 함수면 F(-5), 아니면 F - 5. 두 가지로 읽고 검사기가 고름.
+        // 앞에서 읽은 피연산자를 다시 쓰므로 괄호가 겹쳐도 한번씩만 읽음
+        int from = index;
+        operands = new();
+        var invoked = call(head , noLambda);
+        int to = index;
+        index = from;
+        inArgument = false;
+        var plain = conditional(noLambda , wrap(prefixes , head));
+        operands = null;
+        plain.AsCall = new MinusCall { Call = wrap(prefixes , invoked) , Inner = invoked , Extra = index < to ? peek() : null };
+        index = to;
+        return plain;
+    }
+
+    /// <summary>이름 뒤의 인자들을 읽은 호출</summary>
+    CallExpr call(Expr head , bool noLambda)
+    {
+        var args = new List<Expr>();
+        Expr? loose = null, minus = null;
+        inArgument = true;
+        bool negative;
+        while ((negative = minusArg()) || argStart(noLambda))
         {
-            var head = postfix(noLambda);
-            if ((literal ? head is MemberExpr : canCall(head)) && argStart(noLambda))
-            {
-                var args = new List<Expr>();
-                Expr? loose = null;
-                while (argStart(noLambda))
-                {
-                    var arg = conditional(noLambda);
-                    args.Add(arg);
-                    if (arg is BinaryExpr or ConditionalExpr && !ReferenceEquals(arg , grouped))
-                        loose = arg;
-                }
-                return new CallExpr { Callee = head , Args = args , Loose = loose , Pos = head.Pos };
-            }
-            return conditional(noLambda , head);
+            var arg = conditional(noLambda);
+            args.Add(arg);
+            if (arg is BinaryExpr or ConditionalExpr && !ReferenceEquals(arg , grouped))
+                loose = arg;
+            if (negative && args.Count > 1)
+                minus ??= arg;
         }
-        return conditional(noLambda);
+        inArgument = false;
+        return new CallExpr { Callee = head , Args = args , Loose = loose , Minus = minus , Pos = head.Pos };
+    }
+
+    /// <summary>괄호 없이 나열한 인자를 읽는 중: 앞을 띄우고 뒤를 붙여 쓴 '-'는 새 인자 (<c>F x -1</c>은 F(x, -1), <c>F x - 1</c>은 F(x - 1))</summary>
+    bool inArgument;
+
+    /// <summary>앞을 띄우고 뒤의 값에 붙여 쓴 '-' (<c>F -5</c>). <c>F - 5</c>와 <c>F-5</c>는 뺄셈</summary>
+    bool minusArg()
+    {
+        var after = peek(1);
+        return at(TokenKind.Minus) && peek().SpaceBefore && !after.SpaceBefore && after.Kind is not (TokenKind.NewLine or TokenKind.End);
+    }
+
+    /// <summary>'F -5'를 두 가지로 읽는 동안: 자리마다 읽은 피연산자와 그 끝</summary>
+    Dictionary<int , (Expr operand, int end)>? operands;
+
+    /// <summary>앞에 붙은 단항 연산자나 형변환</summary>
+    readonly record struct Prefix(UnaryOp Op , TypeSyntax? Cast , SourcePos Pos);
+
+    bool tryPrefix(out Prefix prefix)
+    {
+        var t = peek();
+        prefix = default;
+        if (unaryOp(t.Kind) is UnaryOp op)
+        {
+            next();
+            prefix = new Prefix(op , null , t.Pos);
+            return true;
+        }
+        // 형변환 (int)x : 괄호 안이 키워드 타입일 때만
+        if (t.Kind != TokenKind.LParen || peek(1).Kind != TokenKind.Keyword || !IsTypeKeyword(peek(1).Text))
+            return false;
+        var save = mark();
+        next();
+        if (tryType(out var type) && accept(TokenKind.RParen))
+        {
+            prefix = new Prefix(default , type , t.Pos);
+            return true;
+        }
+        reset(save);
+        return false;
+    }
+
+    static UnaryOp? unaryOp(TokenKind kind) => kind switch {
+        TokenKind.Minus => UnaryOp.Negate,
+        TokenKind.Plus => UnaryOp.Plus,
+        TokenKind.Bang => UnaryOp.Not,
+        TokenKind.Tilde => UnaryOp.Complement,
+        _ => null
+    };
+
+    static Expr wrap(List<Prefix> prefixes , Expr operand)
+    {
+        for (int i = prefixes.Count - 1 ; i >= 0 ; i--)
+            operand = wrap(prefixes[i] , operand);
+        return operand;
+    }
+
+    static Expr wrap(Prefix p , Expr operand)
+    {
+        if (p.Cast is not null)
+            return new CastExpr { Type = p.Cast , Operand = operand , Pos = p.Pos };
+        // -123 은 바로 음수 상수로 (long.MinValue 같은 상수를 쓸수 있도록)
+        if (p.Op == UnaryOp.Negate && operand is LiteralExpr { Kind: LiteralKind.Integer or LiteralKind.Real } lit && !lit.Text.StartsWith("-"))
+            return new LiteralExpr { Kind = lit.Kind , Text = "-" + lit.Text , Suffix = lit.Suffix , Pos = p.Pos };
+        return new UnaryExpr { Op = p.Op , Operand = operand , Pos = p.Pos };
     }
 
     /// <summary>마지막으로 읽은 괄호 안의 식 (인자가 괄호로 묶은 식인지 확인할 때)</summary>
@@ -1428,14 +1527,15 @@ public sealed class Parser
         }
     }
 
-    // 다음 토큰이 인자의 시작인지 (연산자는 인자를 시작하지 않음: F -1 은 F - 1)
+    // 다음 토큰이 인자의 시작인지 ('-'는 minusArg)
     bool argStart(bool noLambda)
     {
         var t = peek();
-        if (keyColon && t.Kind == TokenKind.Colon && !t.SpaceBefore)
+        // '["a" : 1]'의 ':'는 키와 값 사이 (함수 값 ':F'는 이름에 붙여 씀)
+        if (keyColon && t.Kind == TokenKind.Colon && (!t.SpaceBefore || peek(1).SpaceBefore))
             return false;
         return t.Kind switch {
-            TokenKind.Identifier or TokenKind.Integer or TokenKind.Real or TokenKind.String or TokenKind.Char
+            TokenKind.Identifier or TokenKind.Integer or TokenKind.Real or TokenKind.String or TokenKind.Char or TokenKind.InterpolationStart
                 or TokenKind.LParen or TokenKind.Colon or TokenKind.ColonColon or TokenKind.Bang or TokenKind.Tilde => true,
             TokenKind.LBracket => t.SpaceBefore && !t.SwitchCases,
             TokenKind.LBrace => !noLambda,
@@ -1451,7 +1551,11 @@ public sealed class Parser
         if (at(TokenKind.Question))
         {
             var q = next();
+            // ':' 앞에서는 새 인자가 시작될수 없음
+            bool saved = inArgument;
+            inArgument = false;
             var a = conditional(noLambda);
+            inArgument = saved;
             expect(TokenKind.Colon , "조건 연산자의 ':'");
             var b = conditional(noLambda);
             return new ConditionalExpr { Condition = cond , WhenTrue = a , WhenFalse = b , Pos = q.Pos };
@@ -1517,7 +1621,7 @@ public sealed class Parser
                 continue;
             }
             int prec = precedence(t.Kind);
-            if (prec < 0 || prec < minPrec)
+            if (prec < 0 || prec < minPrec || inArgument && minusArg())
                 return left;
             next();
             if (at(TokenKind.NewLine) || at(TokenKind.End))
@@ -1530,39 +1634,29 @@ public sealed class Parser
 
     Expr unary(bool noLambda)
     {
-        var t = peek();
-        UnaryOp? op = t.Kind switch {
-            TokenKind.Minus => UnaryOp.Negate,
-            TokenKind.Plus => UnaryOp.Plus,
-            TokenKind.Bang => UnaryOp.Not,
-            TokenKind.Tilde => UnaryOp.Complement,
-            _ => null
-        };
-        // ^n: 끝에서 센 인덱스 (인덱스 자리에서만 씀, 검사기가 확인)
-        if (t.Kind == TokenKind.Caret)
+        if (operands is null)
+            return unaryCore(noLambda);
+        // 같은 자리의 피연산자는 다시 읽지 않음 ('F -5'를 두 가지로 읽을 때)
+        int at = index;
+        if (operands.TryGetValue(at , out var read))
         {
-            next();
+            index = read.end;
+            return read.operand;
+        }
+        var operand = unaryCore(noLambda);
+        operands[at] = (operand, index);
+        return operand;
+    }
+
+    Expr unaryCore(bool noLambda)
+    {
+        // ^n: 끝에서 센 인덱스 (인덱스 자리에서만 씀, 검사기가 확인)
+        if (at(TokenKind.Caret))
+        {
+            var t = next();
             return new FromEndExpr { Operand = unary(noLambda) , Pos = t.Pos };
         }
-        if (op is UnaryOp u)
-        {
-            next();
-            var operand = unary(noLambda);
-            // -123 은 바로 음수 상수로 (long.MinValue 같은 상수를 쓸수 있도록)
-            if (u == UnaryOp.Negate && operand is LiteralExpr { Kind: LiteralKind.Integer or LiteralKind.Real } lit && !lit.Text.StartsWith("-"))
-                return new LiteralExpr { Kind = lit.Kind , Text = "-" + lit.Text , Suffix = lit.Suffix , Pos = t.Pos };
-            return new UnaryExpr { Op = u , Operand = operand , Pos = t.Pos };
-        }
-        // 형변환 (int)x : 괄호 안이 키워드 타입일 때만
-        if (t.Kind == TokenKind.LParen && peek(1).Kind == TokenKind.Keyword && IsTypeKeyword(peek(1).Text))
-        {
-            var save = mark();
-            next();
-            if (tryType(out var type) && accept(TokenKind.RParen))
-                return new CastExpr { Type = type , Operand = unary(noLambda) , Pos = t.Pos };
-            reset(save);
-        }
-        return postfix(noLambda);
+        return tryPrefix(out var prefix) ? wrap(prefix , unary(noLambda)) : postfix(noLambda);
     }
 
     Expr postfix(bool noLambda)
@@ -1622,6 +1716,8 @@ public sealed class Parser
             case TokenKind.Char:
                 next();
                 return new LiteralExpr { Kind = LiteralKind.Char , Text = t.Text , Pos = t.Pos };
+            case TokenKind.InterpolationStart:
+                return interpolated();
             case TokenKind.Keyword when atArrayCreation():
             case TokenKind.Identifier when peek(1).Kind is TokenKind.Less or TokenKind.Question && atArrayCreation():
             {
@@ -1713,7 +1809,7 @@ public sealed class Parser
             case TokenKind.LBrace:
                 if (noLambda)
                     throw error(t.Pos , "여기서는 람다를 쓸수 없습니다. 조건 안의 람다는 괄호로 감싸세요.");
-                return lambda();
+                return lambda("람다");
             case TokenKind.NewLine:
             case TokenKind.End:
                 throw error(t.Pos , "값이 필요합니다.");
@@ -1721,6 +1817,30 @@ public sealed class Parser
                 throw error(t.Pos , $"'{t.Text}'은(는) 여기에 쓸수 없습니다.");
             default:
                 throw error(t.Pos , $"{t}은(는) 값이 아닙니다.");
+        }
+    }
+
+    // $"가{x}나{y,5:F2}다"
+    Expr interpolated()
+    {
+        var start = next();
+        string before = start.Text;
+        var holes = new List<InterpolationHole>();
+        while (true)
+        {
+            var t = peek();
+            if (t.Kind is TokenKind.InterpolationText or TokenKind.InterpolationEnd or TokenKind.InterpolationFormat)
+                throw error(t.Pos , "보간 문자열의 '{ }' 안에 값이 필요합니다. (중괄호를 그대로 쓰려면 '{{'와 '}}')");
+            var value = fullExpr(noLambda: false);
+            string format = at(TokenKind.InterpolationFormat) ? next().Text : "";
+            holes.Add(new InterpolationHole { Before = before , Value = value , Format = format , Pos = t.Pos });
+            if (at(TokenKind.InterpolationText))
+            {
+                before = next().Text;
+                continue;
+            }
+            var end = expect(TokenKind.InterpolationEnd , "보간 문자열의 닫는 중괄호(})");
+            return new InterpolatedExpr { Holes = holes , Tail = end.Text , Pos = start.Pos };
         }
     }
 
@@ -1862,7 +1982,45 @@ public sealed class Parser
         }
     }
 
-    Expr lambda()
+    /// <summary>매개변수 하나: <c>[constexpr] [타입] 이름 [기본값]</c></summary>
+    /// <param name="before">앞의 매개변수들</param>
+    /// <param name="noDefault">기본값을 쓸수 없는 곳이면 그 이름 (쓸수 있으면 null)</param>
+    Param parameter(IReadOnlyList<Param> before , string what , string? noDefault)
+    {
+        var pos = peek().Pos;
+        // 'constexpr int x', 'constexpr y': 인자가 상수여야 하는 매개변수
+        bool constant = atKeyword("constexpr");
+        if (constant)
+            next();
+        TypeSyntax? type = null;
+        var save = mark();
+        if (tryType(out var written) && at(TokenKind.Identifier))
+            type = written;
+        else
+            reset(save);
+        string name = identifier(what);
+        Expr? value = null;
+        // 오류를 넣고 이어서 읽음 (뒤의 본문까지 오류가 되지 않게)
+        if (at(TokenKind.Assign))
+        {
+            error(peek().Pos , $"매개변수의 기본값은 '=' 없이 이름 바로 뒤에 씁니다. ('{(type is null ? "" : type + " ")}{name} 1')");
+            next();
+        }
+        if (!at(TokenKind.Comma) && !at(TokenKind.Arrow) && !at(TokenKind.RBrace))
+        {
+            // 'int x 1', 'int x -1', 'string s "a"'
+            var start = peek();
+            value = fullExpr(noLambda: true);
+            if (noDefault is not null)
+                error(start.Pos , $"{noDefault}의 매개변수에는 기본값을 쓸수 없습니다. (함수, 메서드, 생성자에만: 'auto F {{ int x 1 => ... }}')");
+        }
+        else if (before.Count > 0 && before[^1].Default is not null)
+            error(pos , $"기본값이 있는 매개변수 뒤에는 기본값이 없는 매개변수 '{name}'을(를) 쓸수 없습니다. 기본값이 있는 것을 뒤로 옮기세요.");
+        return new Param { Type = type , Name = name , Constexpr = constant , Default = value , Pos = pos };
+    }
+
+    /// <param name="noDefault">매개변수에 기본값을 쓸수 없는 곳의 이름 (함수, 메서드, 생성자의 선언이면 null)</param>
+    Expr lambda(string? noDefault = null)
     {
         var open = next();
         var ps = new List<Param>();
@@ -1872,21 +2030,7 @@ public sealed class Parser
             if (!at(TokenKind.Arrow))
             {
                 do
-                {
-                    var ppos = peek().Pos;
-                    // 'constexpr int x', 'constexpr y': 인자가 상수여야 하는 매개변수
-                    bool constant = atKeyword("constexpr");
-                    if (constant)
-                        next();
-                    var save = mark();
-                    if (tryType(out var ptype) && at(TokenKind.Identifier))
-                        ps.Add(new Param { Type = ptype , Name = next().Text , Constexpr = constant , Pos = ppos });
-                    else
-                    {
-                        reset(save);
-                        ps.Add(new Param { Name = identifier("람다의 매개변수 이름") , Constexpr = constant , Pos = ppos });
-                    }
-                }
+                    ps.Add(parameter(ps , "람다의 매개변수 이름" , noDefault));
                 while (accept(TokenKind.Comma));
             }
             expect(TokenKind.Arrow , "'=>'");

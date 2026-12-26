@@ -313,6 +313,24 @@ public sealed class LibraryOverload
     /// <summary>스크립트가 넣는 매개변수 (실행 문맥과 타입 모양은 뺌)</summary>
     public ParameterInfo[] Parameters => Method.GetParameters().Skip(Hidden).ToArray();
     public int Hidden => (NeedsContext ? 1 : 0) + (Shape ? 1 : 0);
+    /// <summary>꼭 넣어야 하는 인자의 개수 (끝에 이어진, C#의 기본값이 있는 매개변수는 뺄수 있음)</summary>
+    public int Required
+    {
+        get
+        {
+            var ps = Parameters;
+            int n = ps.Length;
+            while (n > 0 && optional(ps[n - 1]))
+                n--;
+            return n;
+        }
+    }
+    /// <summary>인자를 이만큼 넣을수 있는지</summary>
+    public bool Accepts(int count) => count == Parameters.Length || count < Parameters.Length && count >= Required;
+
+    // 스크립트의 상수로 쓸수 있는 기본값만 (숫자, char, bool, string, null이나 타입의 처음 값)
+    static bool optional(ParameterInfo p) => p.IsOptional && p.HasDefaultValue && !p.ParameterType.IsGenericParameter && p.DefaultValue is null or bool or char or string or decimal
+        or sbyte or byte or short or ushort or int or uint or long or ulong or float or double;
 }
 
 public sealed class LibraryFunctionSymbol : Symbol
