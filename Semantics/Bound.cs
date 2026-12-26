@@ -102,8 +102,6 @@ internal sealed class BCall : BExpr
     public JType[]? TypeArgs;
     public BExpr? Target;
     public List<BExpr> Args = new();
-    /// <summary>constexpr 함수를 상수 인자로 부름 (마무리 뒤 미리 계산)</summary>
-    public bool FoldRequired;
     /// <summary>Virtual: 가상 함수 자리, Interface: 인터페이스 안의 메서드 순서</summary>
     public int Slot;
     /// <summary>Interface: 부르는 인터페이스</summary>

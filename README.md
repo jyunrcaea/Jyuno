@@ -32,6 +32,9 @@ Jyuno 스크립트는 프로그램이 넣어준 함수만 쓸수 있으므로, �
 - 형변환 옵션 `Runtime.Conversion`: 기본(`Widening`)은 C#처럼 넓어지는 변환만 자동(`int` → `long`, `int` → `double`, `char` → `int`), 엄격(`Strict`)은 타입이 다른 숫자끼리 모두 형변환을 적음, 관대(`Lenient`)는 C 계열처럼 좁아지는 쪽(`int i = someLong`)과 숫자 ↔ `bool`(`bool on = 2`, `if count { }`, `true + 1`)도 자동. AOT와 Native JS를 만들 때도 같은 옵션
 - null을 확인하지 않은 값을 null이 아닌 타입에 넣기 (`string s = Console.ReadLine`): 엄격은 오류, 기본은 경고(`Script.Warnings`, `Runtime.OnWarning`)하고 변환, 관대는 그냥 변환. 정말 null이면 그 줄에서 실행 오류. 필드(`a.Next`)도 null을 확인한 뒤에는 `?`가 빠진 타입
 - 선언(`auto x`, `int x`)은 언제나 지역 변수: 같은 이름의 전역 변수가 있어도 바뀌지 않고, 최상위의 `if`, `for` 블록 안에서 선언한 변수는 그 블록에만 있음. 선언하지 않은 `x = 값`은 전처럼 같은 이름의 전역 변수를 바꿈
+- 정수 계산이 넘치면 오류이고 순환은 `unchecked { }`에서만, 값을 넣지 않았을 수 있는 변수를 읽으면 컴파일 오류, 직접 정의한 `==`·`<`·`ToString`을 라이브러리와 출력도 씀, 나중에 문법이 될 단어(`is`, `as`, `static`, `async` 등)는 예약어 (preview.8 이후)
+- 문자열 보간 `$"{name}: {x:F2}"`, 기본값 매개변수 `int Area { int w 1, int h 2 => w * h }` (preview.8 이후)
+- 호스트 API: 믿지 못하는 코드를 위한 `Runtime.CreateSandboxed`와 `TimeLimit`, 동시에 실행하는 `Script.CreateInstance`, 콜백마다 토큰과 한도를 주는 `Script.Call`, 호스트 객체의 멤버 `[JyunoMember]`, 오류를 구분하는 `JyunoErrorCode`, [호환을 보장하는 범위](#호환을-보장하는-범위) (preview.8 이후)
 - 표준 API: Dictionary 리터럴 `["a": 1]`과 HashSet, Queue, Stack, PriorityQueue, 크기 제한 없는 정수 `bigint`(`10n`), Json(`Parse`, `Stringify`, 타입으로 읽는 `Deserialize`), `DateTime`/`TimeSpan`/`Stopwatch`, `String.Format`과 `StringBuilder`, 시드를 정한 `Random.New 42`, Base64, SHA-256 (프리뷰)
 
 언어 문법은 [Language/README.md](Language/README.md)를 보세요.
@@ -64,12 +67,15 @@ dotnet add package Jyuno --prerelease
 ```cs
 using Jyuno;
 
-var runtime = new Runtime();
+var runtime = Runtime.CreateSandboxed();             // 플러그인처럼 믿지 못하는 코드: 실행 한 번에 메모리 64MB, 5초
 runtime.AddLibrary(JyunoLibrary.Default);           // Console, Math, Random, Time(Wait)
 
 Script script = runtime.CompileFile("main.uno");     // 문법, 이름, 타입 오류는 JyunoCompileException
-object? result = script.Run();                       // 최상위의 return 값
+object? result = script.Run();                       // 최상위의 return 값, 실행 오류는 JyunoException
 ```
+- `Runtime.CreateSandboxed()`는 `new Runtime()`에 `MemoryLimit` 64MB, `TimeLimit` 5초, 빈 `In`을 정한 것입니다. 값은 만든 뒤에 바꿀수 있습니다.
+- `new Runtime()`은 메모리와 시간에 한도가 없습니다. 직접 쓴 스크립트에 쓰세요. 호출 깊이의 한도와 import 막기는 둘 다 같습니다.
+- 스크립트가 할수 있는 일은 넣은 라이브러리와 호스트 함수가 정합니다. 호스트 함수가 하는 일(파일, 네트워크, 오래 걸리는 계산)은 한도가 막지 못하고, 프로세스를 나눈 것과 같은 격리는 아닙니다.
 
 ### 런타임(Runtime)
 스크립트가 쓸 함수와 값, 실행 설정을 담습니다. 여기서 컴파일한 스크립트는 런타임의 이름을 쓰고, 스크립트가 선언한 이름은 다른 스크립트에 보이지 않습니다.
@@ -81,19 +87,22 @@ object? result = script.Run();                       // 최상위의 return 값
 | `AddVariadicFunction(name, Func<object?[], object?>)` | 인자 개수와 타입을 검사하지 않는 함수 |
 | `AddProperty<T>(name, getter, setter)` | 스크립트가 읽고(쓰는) 값 |
 | `AddConstant<T>(name, value)` | 상수 |
-| `AddType(typeof(정적 클래스))` | 정적 클래스의 public static 메서드, 상수, 프로퍼티. 네임스페이스는 `[JyunoNamespace("Game")]`. `[JyunoExtends(typeof(Player))]`를 붙이면 `Player` 값에 `p.Heal 5`처럼 멤버로 부름 |
+| `AddType(typeof(정적 클래스))` | 정적 클래스의 public static 메서드, 상수, 프로퍼티. 네임스페이스는 `[JyunoNamespace("Game")]`. 호스트의 타입은 `[JyunoType(typeof(Player))]`로 이름을 넣고, `[JyunoExtends(typeof(Player))]`를 붙이면 `Player` 값에 `p.Heal 5`처럼 멤버로 부름 ([호스트 객체](#호스트-객체-jyunomember)) |
 | `Out`, `In` | Console 함수가 쓰는 곳 (`In`이 끝나면 `Console.ReadLine`은 null) |
 | `CallDepthLimit` | 함수 호출 깊이의 상한 (기본 1000) |
 | `MaxThreads` | 스크립트가 한번에 실행할수 있는 스레드 수 (기본 16) |
 | `MaxStringLength`, `MaxCollectionCount` | 스크립트와 라이브러리가 만드는 문자열(값을 글로 바꾼 것 포함)의 길이와 컬렉션 원소 수의 상한 (기본 2^26). 넘으면 `JyunoLimitException` |
 | `MaxBigIntegerBits`, `MaxJsonDepth` | `bigint`의 비트 수 (기본 262144)와 Json 깊이 (기본 64)의 상한 |
 | `MemoryLimit` | 실행 한 번이 만드는 값의 어림 크기 합계 상한 (바이트, 기본 0 = 끔). 넘으면 `JyunoLimitException` (아래) |
+| `TimeLimit` | 실행 한 번(`Run`이나 `Call`)의 시간 (기본 null = 끔). 지나면 취소처럼 멈추고 `JyunoLimitException`(`Code`는 `Time`). 호스트 함수 안에서는 멈추지 못하고, 만든 JavaScript에는 적용하지 않음 |
 | `Import`, `ImportBase` | import 허용 설정 (아래) |
 | `DefaultMode` | 실행 방식의 기본값 (Interpret) |
 | `Conversion` | 숫자, `char`, `bool` 사이와 `T?` → `T`의 암묵적 형변환 규칙 (아래) |
 | `OnWarning` | 컴파일 경고마다 부르는 함수 (`Action<Diagnostic>`, 기본 null) |
 | `Compile(source, file, mode)`, `CompileFile(path, mode)`, `Run(source)` | 컴파일과 실행 |
 | `CreateRepl(mode)` | 대화형 실행 (아래) |
+| `Runtime.CreateSandboxed()` | 믿지 못하는 코드를 위한 설정의 런타임 (위) |
+| `Runtime.Show(value)` | 값을 스크립트의 출력과 같은 모양의 글자로 (`[1, 2, 3]`, `Point { X = 1 }`) |
 
 ```cs
 runtime.AddFunction("Game.Spawn" , (string name , int count) => world.Spawn(name , count));
@@ -109,8 +118,42 @@ Score += 10
 - 호스트 함수의 매개변수와 반환 타입은 .NET 타입 그대로입니다 (`int`, `string`, `List<T>`, `Func<...>` 등). `string?` 같은 매개변수는 null을 받지만, `string?`로 돌려주는 값은 스크립트에 `string`으로 보입니다. 스크립트의 람다와 함수 값은 `Func`/`Action`으로 받습니다.
 - C#의 기본값이 있는 매개변수(`int count = 1`)는 스크립트에서 뺄 수 있습니다.
 - .NET의 enum(`DayOfWeek` 등)은 스크립트에서 그 안의 정수 타입입니다. 매개변수에는 정수를 넘기고, 돌려준 값은 정수로 읽습니다. (`List<DayOfWeek>`처럼 원소가 enum인 컬렉션은 쓸 수 없습니다)
-- 첫 매개변수가 `ExecContext`면 스크립트는 그 매개변수를 보지 않고 실행 문맥(출력, 취소 등)이 들어갑니다.
+- 첫 매개변수가 `ExecContext`면 스크립트는 그 매개변수를 보지 않고 실행 문맥(`Out`, `In`, `Token`, `Runtime`)이 들어갑니다. `ctx.Token`은 실행이 취소되거나 `TimeLimit`이 지나면 취소되므로, 오래 걸리는 호스트 함수는 이 토큰을 보거나 넘기세요.
 - `pure: true`(또는 `[Pure]`)인 함수는 상수 인자면 컴파일할 때 미리 계산하고, `constexpr` 함수 안에서 쓸수 있습니다.
+
+### 호스트 객체 (JyunoMember)
+호스트의 클래스를 스크립트에 넘길 때는 `[JyunoMember]`를 붙인 속성과 메서드만 보입니다.
+
+```cs
+public class Player
+{
+    [JyunoMember] public int Hp { get; set; } = 100;
+    [JyunoMember] public string Name { get; init; } = "지윤";
+    [JyunoMember] public void Heal(int amount) => Hp += amount;
+    public void Delete() { /* 표시하지 않았으므로 스크립트에 보이지 않음 */ }
+}
+
+[JyunoNamespace("Game"), JyunoType(typeof(Player))]
+public static class GameApi
+{
+    public static Player Me { get; } = new();
+}
+
+runtime.AddType(typeof(GameApi));
+```
+```
+using Game
+Player p = Me
+p.Heal 10
+p.Hp -= 3
+Console.WriteLine $"{p.Name} {p.Hp}"       // 지윤 107
+```
+- 부모 클래스와 인터페이스에 붙인 것도 이어받습니다. 오버로드, 기본값 매개변수, 제네릭 메서드도 됩니다. 필드, 인덱서, `ref`/`out` 매개변수는 쓸수 없습니다.
+- public인 set이 없으면(`init`, `private set`) 읽기만 됩니다. 구조체의 속성은 복사본이라서 읽기만 됩니다.
+- C#의 `?`를 그대로 읽습니다: `Player? Target`은 스크립트에서도 `Player?`이고, `p.Target?.Hp`처럼 씁니다. null인 객체의 멤버를 쓰면 스크립트의 실행 오류(`NullValue`)입니다.
+- 호스트의 자식 클래스는 부모 클래스나 인터페이스가 필요한 자리에 그대로 넣습니다.
+- 고칠수 없는 타입(다른 라이브러리의 것)에는 `[JyunoExtends(typeof(Vector2))]`를 붙인 정적 클래스의 함수(`static float X(Vector2 v) => v.X`)로 멤버를 더합니다.
+- Native JS에서는 호스트 함수가 돌려준 JavaScript 객체의 같은 이름의 속성과 메서드를 씁니다.
 
 ### 형변환 옵션 (ConversionMode)
 ```cs
@@ -126,14 +169,38 @@ runtime.Conversion = ConversionMode.Lenient;    // 관대: C 계열처럼 좁아
 | 멤버 | |
 |---|---|
 | `Run(CancellationToken)` | 전역 변수를 처음 상태로 두고 처음부터 실행. 최상위의 `return` 값을 돌려줌 |
+| `Call(() => f(...), CancellationToken)` | `Run`이 끝난 뒤에 스크립트 함수를 부름. 부를 때마다 토큰과 한도를 새로 받음 (아래) |
+| `CreateInstance()` | 다시 컴파일하지 않고 전역 변수와 실행 상태를 따로 가지는 새 `Script` (아래) |
 | `GetFunction<TDelegate>(name)` | 스크립트 함수를 델리게이트로 (`auto` 함수는 그 타입으로 새로 만듦). 없거나 타입이 다르면 `ArgumentException` |
 | `TryGetFunction<TDelegate>(name, out f)` | 같지만 없거나 타입이 다르면 `false`. 스크립트에 있을 때만 부르는 `OnStart` 같은 함수에 씀 |
 | `Functions` | 스크립트가 선언한 함수의 목록 (`Name`, `Parameters`, `ReturnType`, `TypeParameters`) |
 | `GetGlobal(name)`, `SetGlobal(name, value)` | 전역 변수 (네임스페이스의 변수는 `"Game.score"`처럼 점이 있는 이름) |
 | `Mode` | 실행 방식 |
-| `Warnings` | 컴파일 경고 (`Diagnostic`마다 파일, 줄, 칸, 메시지) |
+| `Warnings` | 컴파일 경고 (`Diagnostic`마다 파일, 줄, 칸, 메시지, 코드) |
 
-한 `Script`는 한번에 한 실행만 됩니다. 실행 중에 `Run`을 또 부르면 `InvalidOperationException`입니다. (전역 변수와 실행 상태를 함께 쓰므로, 동시에 실행하려면 `Compile`을 따로 부르세요) 스크립트가 `Jyuno.Thread`로 만든 스레드는 괜찮습니다.
+**이벤트마다 스크립트 함수 부르기**
+```cs
+script.Run();
+var onTick = script.GetFunction<Action<double>>("OnTick");
+// 프레임마다
+script.Call(() => onTick(dt) , token);
+```
+- `Call`은 `Run`처럼 부를 때마다 취소 토큰과 한도(`TimeLimit`, `MemoryLimit`, `CallDepthLimit`)를 새로 받습니다. 전역 변수는 그대로 이어 씁니다. 값을 돌려받으려면 `int n = script.Call(() => count())`처럼 씁니다.
+- 함수를 `Call` 없이 바로 부르면 끝난 `Run`의 토큰을 쓰지 않으므로, 무한 반복을 멈출 방법이 없고 만든 값도 세지 않습니다. 믿지 못하는 코드에는 `Call`을 쓰세요.
+- 스크립트가 부른 호스트 함수 안에서 콜백을 부를 때는 그 실행의 토큰과 한도를 쓰므로 `Call` 없이 바로 부릅니다.
+
+**동시에 실행하기**
+```cs
+var script = runtime.Compile(code);                  // 한번만 컴파일
+Parallel.ForEach(rooms , room => {
+    var instance = script.CreateInstance();          // 전역 변수가 따로
+    instance.Run(token);
+    instance.SetGlobal("room" , room.Id);
+    instance.Call(instance.GetFunction<Action>("Update") , token);
+});
+```
+- 한 `Script`(인스턴스)는 한번에 한 실행만 됩니다. 실행 중에 `Run`이나 `Call`을 또 부르면 `InvalidOperationException`입니다. 동시에 실행하려면 `CreateInstance`로 나누세요. 스크립트가 `Jyuno.Thread`로 만든 스레드는 괜찮습니다.
+- 인스턴스끼리는 컴파일한 코드와 런타임(호스트 함수, 출력)을 함께 쓰므로, 호스트 함수는 여러 스레드에서 불려도 되게 만드세요.
 
 ### 스크립트의 스레드 (JyunoLibrary.Thread)
 ```cs
@@ -196,7 +263,7 @@ const r = JyunoProgram.run({
     readLine: () => null,                          // 입력이 없으면 null
     host: { 'Game.Score': (x) => x * 2 },          // 호스트 함수 (전체 이름)
 });
-// r.status: 'ok' | 'error' | 'throw' | 'limit' | 'host', r.value, r.text, r.message, r.line, r.file
+// r.status: 'ok' | 'error' | 'throw' | 'limit' | 'host', r.value, r.text, r.code, r.message, r.line, r.file
 ```
 - 출력, 오류 메시지, 줄 번호를 Interpret, JIT와 같게 맞췄습니다 (숫자 표시, 정수 넘침, 실수를 정수로 바꾸기, 문자열과 리스트 함수). 테스트가 예제를 Node.js로도 실행해서 비교합니다.
 - `long`과 `ulong`은 2^53 미만이면 number, 그보다 크면 BigInt입니다. `object`에 담은 숫자와 문자는 .NET처럼 타입을 기억합니다 (`object`에 담은 `1`과 `1.0`은 같지 않음). 호스트 함수에는 그냥 값(number, BigInt, string, boolean, 배열)이 넘어갑니다.
@@ -221,17 +288,23 @@ Console.WriteLine(script.MemoryUsed);     // 마지막 실행이 만든 값의 �
 - 합계는 만든 크기의 누적입니다. 쓰레기 수집으로 돌려받은 메모리는 빼지 않습니다 (실행 한 번의 할당량 제한).
 - 실행할 때마다 0부터 다시 셉니다 (REPL은 조각마다). 스크립트의 스레드는 메인과 같은 한도를 함께 씁니다.
 - 어림 한도라서 넘는 순간을 셉니다: `List.Add`, `StringBuilder.Append`, `Json.Parse`처럼 늘리는 함수는 늘리기 전에 세지만, 값 하나를 통째로 만드는 함수(`Array.New 10_000_000`, `"ab".Repeat n`, 리스트 식)는 만든 직후에 세어서 그 값의 메모리는 이미 잡힌 뒤 멈춥니다. 값 하나의 크기는 `MaxCollectionCount`, `MaxStringLength`가 먼저 막습니다.
-- 호스트가 `GetFunction`으로 받은 함수를 `Run` 밖에서 직접 부르면 세지 않습니다 (실행 문맥 밖이라 마지막 `Run`의 합계도 그대로). 한도를 걸려면 스크립트 안에서 부르세요.
+- 호스트가 `GetFunction`으로 받은 함수를 `Run` 밖에서 직접 부르면 세지 않습니다 (실행 문맥 밖이라 마지막 `Run`의 합계도 그대로). 한도를 걸려면 `script.Call(() => f())`로 부르세요.
 - 세지 않는 것: 소스의 문자열 상수, 호스트 함수가 돌려준 값, 람다와 클로저, 숫자 값.
 - Interpret, JIT, AOT(Native C#), Native JS가 같은 계산을 씁니다. 한도는 컴파일(AOT, Native JS는 생성)할 때 켜져 있어야 세는 코드가 들어갑니다. AOT 코드는 실행하는 런타임의 `MemoryLimit`를, Native JS는 만들 때의 값을 쓰고 `run({ memoryLimit })`으로 바꿀수 있으며 결과의 `memory`가 쓴 양입니다.
 
 ### 실행 중단과 오류
-- 컴파일 오류: `JyunoCompileException` (`Errors`에 오류마다 파일, 줄, 칸)
-- 컴파일 경고: 컴파일과 실행은 그대로 됩니다. `Script.Warnings`(REPL은 마지막 조각의 `ReplSession.Warnings`)로 보거나 `runtime.OnWarning = w => Console.Error.WriteLine(w)`처럼 받습니다. `OnWarning`은 실행 중의 `import`와 AOT, Native JS 코드를 만들 때의 경고도 받습니다.
+- 컴파일 오류: `JyunoCompileException` (`Errors`에 오류마다 파일, 줄, 칸, 코드)
+- 컴파일 경고: 컴파일과 실행은 그대로 됩니다. `Script.Warnings`(REPL은 마지막 조각의 `ReplSession.Warnings`)로 보거나 `runtime.OnWarning = w => Console.Error.WriteLine(w)`처럼 받습니다. `OnWarning`은 실행 중의 `import`와 AOT, Native JS 코드를 만들 때의 경고도 받습니다. 경고는 세 가지입니다: 확인하지 않은 null(`PossibleNull`), 오타로 새로 만든 것 같은 변수(`MistypedVariable`), 부르는 곳이 없어서 검사하지 않은 `auto` 함수나 제네릭 함수가 쓴 없는 이름(`UncheckedName`).
 - 스크립트의 실행 오류: `JyunoException` (`Line`, `File`). 스크립트의 `catch`로 잡을수 있음
 - 잡지 않은 `throw`: `JyunoThrownException` (`Value`)
-- 한도(호출 깊이, 스택, 스레드 수, 문자열 길이, 원소 수, bigint 비트 수, Json 깊이, 메모리): `JyunoLimitException`. 스크립트가 잡을수 없음
-- 호출 깊이와 스택의 한도를 넘으면 스크립트의 `finally`도 건너뜁니다. 다른 한도와 취소에서는 `finally`가 돕니다.
+- 한도(호출 깊이, 스택, 스레드 수, 문자열 길이, 원소 수, bigint 비트 수, Json 깊이, 메모리, 시간): `JyunoLimitException`. 스크립트가 잡을수 없음
+- 호출 깊이, 스택, 메모리의 한도를 넘으면 스크립트의 `finally`도 건너뜁니다. 다른 한도와 취소에서는 `finally`가 돕니다.
+- **오류의 종류는 `Code`로 구분하세요.** `Diagnostic.Code`와 `JyunoException.Code`는 `JyunoErrorCode`이고(스크립트에서는 이름인 `e.Code`), 심각도는 `Diagnostic.Severity`입니다. 코드의 이름과 숫자는 바뀌지 않지만 새 코드가 더해질수 있습니다.
+  ```cs
+  try { script.Run(token); }
+  catch (JyunoException e) when (e.Code == JyunoErrorCode.Time) { log.Warn("스크립트가 너무 오래 걸립니다."); }
+  ```
+- **메시지는 사람이 읽는 글이고 2.0에서는 한국어입니다.** 문장은 버전마다 바뀔수 있으니 프로그램이 비교하지 마세요. 영어 메시지는 2.1에서 더할 계획입니다.
 - 취소: `Run(token)`의 토큰이 취소되면 `OperationCanceledException`. 반복과 함수 호출마다 확인하며 `finally` 안에서도 확인함
 - 컴파일도 한도가 있어서, 믿을 수 없는 코드를 넣어도 프로세스가 죽거나 컴파일이 끝나지 않는 일이 없게 합니다. 넘으면 `JyunoCompileException`입니다.
   - 괄호와 블록의 중첩 200번, 한 식에 이어 쓴 연산자와 `else if` 600개. 호출한 스레드의 스택이 작으면 그보다 먼저 멈출 수 있습니다.
@@ -260,6 +333,19 @@ repl.Execute("x = 20");
 repl.Execute("x + 1");     // 21 (마지막 문장이 값이면 그 값)
 ```
 조각마다 컴파일하고 실행하며, 앞 조각의 변수와 함수를 뒤 조각에서 씁니다 (C# Interactive와 같음). 조각이 끝날 때 타입이 미정인 변수는 기본 타입(long/double)이 됩니다. 컴파일 오류가 난 조각은 없던 것이 됩니다. 조각이 끝나면 그 조각이 시작한 스레드는 `Run`처럼 정리됩니다.
+
+## 호환을 보장하는 범위
+2.0부터 2.x에서는 `Jyuno`와 `Jyuno.Library` 네임스페이스의 public API가 그대로 있습니다 (새 멤버는 더해질수 있음). 목록은 [Jyuno.Tests/PublicApi.txt](Jyuno.Tests/PublicApi.txt)에 있고, 바뀌면 테스트가 실패합니다.
+
+보장하지 않는 것은 C#의 `[Experimental]`로 표시해서, 쓰면 컴파일 오류가 납니다. 알고 쓸 때는 그 번호를 끕니다 (`<NoWarn>$(NoWarn);JYUNO001</NoWarn>`).
+
+| 번호 | |
+|---|---|
+| `JYUNO001` | `Jyuno.Syntax`: 토큰, 파서, 구문 트리. 편집기 같은 도구([JyunoSdk](https://github.com/jyunrcaea/JyunoSdk))가 씀 |
+| `JYUNO002` | AOT로 만든 C# 코드만 쓰는 것 (`Jyuno.Execution`, `NativeProgram` 등). 만든 코드에는 끄는 줄이 들어 있음 |
+
+- AOT로 만든 C# 코드는 만든 버전의 Jyuno와 함께 씁니다. Jyuno를 올리면 다시 만드세요.
+- 오류 메시지의 문장, 메모리의 어림 크기, 만든 C#과 JavaScript 코드의 모양은 바뀔수 있습니다.
 
 ## 구조
 | 폴더 | |

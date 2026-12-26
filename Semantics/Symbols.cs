@@ -124,10 +124,8 @@ internal sealed class FunctionSymbol : Symbol
     public TypeSymbol? AccessType;
     /// <summary>제네릭 함수의 타입 매개변수 <c>T Max&lt;T&gt;</c> (없으면 null)</summary>
     public IReadOnlyList<TypeParamDecl>? TypeParams;
-    /// <summary>제네릭 타입의 메서드: 타입 매개변수의 값 (닫힌 타입 <c>Box&lt;int&gt;</c>의 T = int)</summary>
-    public Dictionary<string , JType>? TypeEnv;
-    /// <summary>타입 이름을 찾을 때 쓰는 타입 매개변수의 값 (자기 것, 없으면 속한 타입의 것)</summary>
-    public Dictionary<string , JType>? Env => TypeEnv ?? Owner?.TypeEnv ?? AccessType?.TypeEnv;
+    /// <summary>타입 이름을 찾을 때 쓰는 타입 매개변수의 값 (속한 타입의 것, 닫힌 타입 <c>Box&lt;int&gt;</c>의 T = int)</summary>
+    public Dictionary<string , JType>? Env => Owner?.TypeEnv ?? AccessType?.TypeEnv;
 
     /// <summary>오류 메시지에 쓰는 이름 (<c>'Date.Day'의 get</c>, <c>'BitSet'의 인덱서</c>, <c>'Cat.Play'</c>)</summary>
     public string Title => Property is ScriptPropertySymbol p
@@ -285,9 +283,6 @@ internal sealed class FunctionInstance
     internal bool CopiesElided;
     /// <summary>함수 값으로 불릴 때 받는 쪽에서 복사할 구조체 매개변수 (<see cref="CopyElision.ProtectValues"/>가 정함, 없으면 null)</summary>
     internal bool[]? CopyParams;
-    // 실행 엔진이 쓰는 값
-    public object? InterpretCode;
-    public object? JitBox;
     public override string ToString() => $"{Symbol.FullName}{(TypeArgs is null ? "" : "<" + string.Join(", " , TypeArgs.Select(a => a.Find().Show())) + ">")}({string.Join(", " , ParamTypes.Select(p => p.Find().Show()))})";
 }
 
@@ -391,7 +386,6 @@ internal sealed class BodyInfo
     /// <summary>바깥 본문에서 붙잡은 변수 (람다)</summary>
     public readonly List<VariableSymbol> Captures = new();
     public UnitInfo Unit = null!;
-    public int SlotCount;
     public string Name = "";
 }
 
@@ -416,7 +410,6 @@ internal sealed class UnitInfo
     public BBlock Block = null!;
     public bool Checking, Checked;
     internal bool CopiesElided;
-    public int Index;
     /// <summary>실행 위치 하나로 파일과 줄을 함께 나타내려고 파일마다 겹치지 않게 준 범위의 시작 (위치 = Base + 줄)</summary>
     public int Base;
     /// <summary>REPL에서 줄마다 만드는 조각 (이전 조각의 이름이 보임)</summary>
