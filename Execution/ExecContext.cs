@@ -87,13 +87,19 @@ public sealed class ExecContext
     internal Cell<T> Global<T>(int slot)
     {
         var all = globals;
+        // 한 자리의 타입은 변하지 않음 (자리는 변수 하나의 것이고 다시 쓰지 않음)
+#if NETSTANDARD2_1
         if ((uint)slot < (uint)all.Length && all[slot] is Cell<T> cell)
             return cell;
-        return newGlobal<T>(slot);
+#else
+        if ((uint)slot < (uint)all.Length && all[slot] is { } cell)
+            return Unsafe.As<Cell<T>>(cell);
+#endif
+        return FindGlobal<T>(slot);
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    Cell<T> newGlobal<T>(int slot) => (Cell<T>)GlobalCell(slot , typeof(T));
+    internal Cell<T> FindGlobal<T>(int slot) => (Cell<T>)GlobalCell(slot , typeof(T));
 
     internal Cell GlobalCell(int slot , Type type)
     {

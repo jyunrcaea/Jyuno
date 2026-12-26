@@ -59,18 +59,38 @@ sealed class JitCompiler : Backend
 
     public void RunImportPath(ExecContext ctx , string path , UnitInfo importer) => RunImport(ctx , program.ImportAtRunTime(path , importer));
 
-    /// <summary>함수 값과 호스트에 주는 델리게이트 (실행 문맥을 스스로 찾음)</summary>
+    /// <summary>
+    /// 함수 값과 호스트에 주는 델리게이트: 실행 문맥을 스스로 찾고,
+    /// 부르는 쪽(라이브러리, 호스트)이 오류를 잡아도 호출 깊이가 맞게 되돌림
+    /// </summary>
     public override Delegate GetDelegate(FunctionInstance inst , object home)
     {
-        var ps = inst.ParamTypes.Select(p => p.Clr).ToArray();
+        var code = Compile(inst);
         var type = inst.FuncType.Clr;
-        if (ps.Length <= ContextBound.MaxParams)
+        var types = inst.ParamTypes.Select(p => p.Clr).ToArray();
+        bool copies = inst.CopyParams?.Contains(true) == true;
+        if (!copies && types.Length <= ContextBound.MaxParams)
         {
-            var d = ContextBound.Bind(compileValue(inst) , ps , inst.ReturnType.Clr , home);
-            return d.GetType() == type ? d : Delegate.CreateDelegate(type , d.Target , d.Method);
+            var bound = ContextBound.Bind(code , types , inst.ReturnType.Clr , home , restore: !inst.Summary.Leaf || inst.Summary.Throws);
+            return bound.GetType() == type ? bound : Delegate.CreateDelegate(type , bound.Target , bound.Method);
         }
-        var args = ps.Select((p , i) => E.Parameter(p , "a" + i)).ToList();
-        return E.Lambda(type , E.Invoke(E.Constant(compileValue(inst)) , args.Prepend<E>(E.Call(ofMethod , E.Constant(home , typeof(object))))) , inst.Symbol.FullName , args).Compile();
+        // 구조체를 복사해서 받거나 매개변수가 아주 많은 함수
+        var ctx = E.Variable(typeof(ExecContext) , "ctx");
+        var position = E.Variable(typeof(int) , "position");
+        var depth = E.Variable(typeof(int) , "depth");
+        var ps = types.Select((t , i) => E.Parameter(t , "a" + i)).ToList();
+        E call = E.Invoke(E.Constant(code) , ps.Select((p , i) => inst.CopyParams?[i] == true ? E.Call(copyOf , p) : (E)p).Prepend(ctx));
+        var result = call.Type == typeof(void) ? null : E.Variable(call.Type , "result");
+        var vars = new List<ParameterExpression> { ctx , position , depth };
+        if (result is not null)
+            vars.Add(result);
+        return E.Lambda(type , E.Block(inst.ReturnType.Clr , vars ,
+            E.Assign(ctx , E.Call(ofMethod , E.Constant(home , typeof(object)))) ,
+            E.Assign(position , E.Field(ctx , positionField)) ,
+            E.Assign(depth , E.Property(ctx , depthProperty)) ,
+            E.TryFinally(result is null ? call : E.Block(typeof(void) , E.Assign(result , call)) , E.Assign(E.Property(ctx , depthProperty) , depth)) ,
+            E.Assign(E.Field(ctx , positionField) , position) ,
+            result ?? (E)E.Empty()) , inst.Symbol.FullName , ps).Compile();
     }
 
     public override Delegate GetMethod(FunctionInstance inst) => Compile(inst);
@@ -85,8 +105,6 @@ sealed class JitCompiler : Backend
             return b;
         }
     }
-
-    readonly Dictionary<FunctionInstance , object> values = new();
 
     /// <summary>바로 부르는 델리게이트의 타입: 첫 매개변수로 실행 문맥을 받음</summary>
     static Type directType(FunctionInstance inst) =>
@@ -106,59 +124,6 @@ sealed class JitCompiler : Backend
             var ps = inst.Params.Select(p => body.Declare(p)).Prepend(body.Ctx).ToList();
             var lambda = E.Lambda(type , function(body , inst) , inst.Symbol.FullName , ps);
             var d = lambda.Compile();
-            b.Value = d;
-            return d;
-        }
-    }
-
-    /// <summary>함수 값의 코드 (인스턴스들이 함께 씀): 부르는 쪽(라이브러리, 호스트)이 오류를 잡아도 호출 깊이가 맞게 되돌림</summary>
-    Delegate compileValue(FunctionInstance inst)
-    {
-        var type = directType(inst);
-        var b = (IStrongBox)box(values , inst , type);
-        lock (b)
-        {
-            if (b.Value is Delegate done)
-                return done;
-            var direct = Compile(inst);
-            var summary = inst.Summary;
-            // 되돌릴 것도 복사할 것도 없으면 그대로
-            if (summary.Leaf && !summary.Throws && inst.CopyParams?.Contains(true) != true)
-            {
-                b.Value = direct;
-                return direct;
-            }
-            var ctx = E.Parameter(typeof(ExecContext) , "ctx");
-            var ps = inst.ParamTypes.Select((p , i) => E.Parameter(p.Clr , "a" + i)).ToList();
-            E call = E.Invoke(E.Constant(direct) , ps.Select((p , i) => inst.CopyParams?[i] == true ? E.Call(copyOf , p) : (E)p).Prepend(ctx));
-            var list = new List<E>();
-            var vars = new List<ParameterExpression>();
-            if (summary.Leaf && !summary.Throws)
-                list.Add(call);
-            else
-            {
-                var position = E.Variable(typeof(int) , "position");
-                var depth = E.Variable(typeof(int) , "depth");
-                var result = call.Type == typeof(void) ? null : E.Variable(call.Type , "result");
-                vars.Add(position);
-                vars.Add(depth);
-                list.Add(E.Assign(position , E.Field(ctx , positionField)));
-                if (result is not null)
-                {
-                    vars.Add(result);
-                    call = E.Assign(result , call);
-                }
-                if (summary.Leaf)
-                    list.Add(call);
-                else
-                {
-                    list.Add(E.Assign(depth , E.Property(ctx , depthProperty)));
-                    list.Add(E.TryFinally(call.Type == typeof(void) ? call : E.Block(typeof(void) , call) , E.Assign(E.Property(ctx , depthProperty) , depth)));
-                }
-                list.Add(E.Assign(E.Field(ctx , positionField) , position));
-                list.Add(result ?? (E)E.Empty());
-            }
-            var d = E.Lambda(type , E.Block(inst.ReturnType.Clr , vars , list) , inst.Symbol.FullName , ps.Prepend(ctx)).Compile();
             b.Value = d;
             return d;
         }
@@ -258,14 +223,17 @@ sealed class JitCompiler : Backend
             return p;
         }
 
-        /// <summary>인스턴스마다 다른 값: 반복 안에서 쓰면 들어올 때 한번만 읽음</summary>
-        public E PerInstance(object key , E value)
+        /// <summary>전역 변수의 저장소 (지금 인스턴스의 것): 반복 안에서 쓰면 들어올 때 한번만 읽음</summary>
+        public E Global(VariableSymbol v , int slot)
         {
-            if (Loops.Count == 0 && !hoisted.ContainsKey(key))
-                return value;
-            if (!hoisted.TryGetValue(key , out var p))
+            E read(MethodInfo m) => E.Call(Ctx , m.MakeGenericMethod(v.Type.Find().Clr) , E.Constant(slot));
+            if (Loops.Count == 0 && !hoisted.ContainsKey(v))
+                return read(globalMethod);
+            if (!hoisted.TryGetValue(v , out var p))
             {
-                hoisted[key] = p = E.Variable(value.Type , "h" + hoisted.Count);
+                // 한번만 읽으므로 펼치지 않음 (펼치면 .NET JIT가 반복을 덜 최적화함)
+                var value = read(findGlobalMethod);
+                hoisted[v] = p = E.Variable(value.Type , "h" + hoisted.Count);
                 Hoisted.Add((p, value));
             }
             return p;
@@ -305,6 +273,7 @@ sealed class JitCompiler : Backend
 
     static readonly PropertyInfo mainProperty = typeof(ExecContext).GetProperty(nameof(ExecContext.Main) , BindingFlags.Instance | BindingFlags.NonPublic)!;
     static readonly MethodInfo globalMethod = typeof(ExecContext).GetMethod(nameof(ExecContext.Global) , BindingFlags.Instance | BindingFlags.NonPublic)!;
+    static readonly MethodInfo findGlobalMethod = typeof(ExecContext).GetMethod(nameof(ExecContext.FindGlobal) , BindingFlags.Instance | BindingFlags.NonPublic)!;
 
     // 인스턴스에서 지금 스레드의 문맥. 스레드를 만들수 없는 프로그램은 인스턴스의 문맥이 하나뿐이라서 찾지 않음
     E of(E home) => program.HasThreads ? E.Call(ofMethod , home) : home;
@@ -816,11 +785,7 @@ sealed class JitCompiler : Backend
     }
 
     /// <summary>전역 변수 (지금 인스턴스의 것)</summary>
-    E global(VariableSymbol v , Body body)
-    {
-        var cell = E.Call(body.Ctx , globalMethod.MakeGenericMethod(v.Type.Find().Clr) , E.Constant(program.SlotOf(v)));
-        return E.Field(body.PerInstance(v , cell) , "Value");
-    }
+    E global(VariableSymbol v , Body body) => E.Field(body.Global(v , program.SlotOf(v)) , "Value");
 
     E variable(VariableSymbol v , Body body)
     {

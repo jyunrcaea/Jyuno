@@ -269,12 +269,36 @@ for n in range(0, MAX):
             outer = f"Action<{targs(n)}>" if n > 0 else "Action"
         name = f"ContextBound{kind}{n}"
         params = ", ".join(f"T{i} a{i}" for i in range(1, n + 1))
-        args = ", ".join(["ExecContext.Of(Home)"] + [f"a{i}" for i in range(1, n + 1)])
+        args = ", ".join(["Only ?? ExecContext.Of(Home)"] + [f"a{i}" for i in range(1, n + 1)])
         w(f"sealed class {name}{gen} : ContextBound")
         w("{")
         w(f"    {inner} target;")
         w(f"    public {rtype} Invoke({params}) => target({args});")
-        w(f"    public override Delegate Make(Delegate target) {{ this.target = ({inner})target; return new {outer}(Invoke); }}")
+        # 부르는 쪽(라이브러리, 호스트)이 오류를 잡아도 호출 깊이가 맞고, 끝나면 실행 위치가 돌아옴
+        rest = ", ".join(["ctx"] + [f"a{i}" for i in range(1, n + 1)])
+        w(f"    public {rtype} InvokeRestoring({params})")
+        w("    {")
+        w("        var ctx = Only ?? ExecContext.Of(Home);")
+        w("        int position = ctx.Position, depth = ctx.Depth;")
+        if kind == "F":
+            w("        R r;")
+        w("        try")
+        w("        {")
+        w(f"            {'r = ' if kind == 'F' else ''}target({rest});")
+        w("        }")
+        w("        finally")
+        w("        {")
+        w("            ctx.Depth = depth;")
+        w("        }")
+        w("        ctx.Position = position;")
+        if kind == "F":
+            w("        return r;")
+        w("    }")
+        w(f"    public override Delegate Make(Delegate target , bool restore)")
+        w("    {")
+        w(f"        this.target = ({inner})target;")
+        w(f"        return restore ? new {outer}(InvokeRestoring) : new {outer}(Invoke);")
+        w("    }")
         w("}")
         w("")
 

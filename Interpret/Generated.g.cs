@@ -3168,225 +3168,833 @@ sealed class ThunkA16<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T1
 sealed class ContextBoundF0<R> : ContextBound
 {
     Func<ExecContext, R> target;
-    public R Invoke() => target(ExecContext.Of(Home));
-    public override Delegate Make(Delegate target) { this.target = (Func<ExecContext, R>)target; return new Func<R>(Invoke); }
+    public R Invoke() => target(Only ?? ExecContext.Of(Home));
+    public R InvokeRestoring()
+    {
+        var ctx = Only ?? ExecContext.Of(Home);
+        int position = ctx.Position, depth = ctx.Depth;
+        R r;
+        try
+        {
+            r = target(ctx);
+        }
+        finally
+        {
+            ctx.Depth = depth;
+        }
+        ctx.Position = position;
+        return r;
+    }
+    public override Delegate Make(Delegate target , bool restore)
+    {
+        this.target = (Func<ExecContext, R>)target;
+        return restore ? new Func<R>(InvokeRestoring) : new Func<R>(Invoke);
+    }
 }
 
 sealed class ContextBoundA0 : ContextBound
 {
     Action<ExecContext> target;
-    public void Invoke() => target(ExecContext.Of(Home));
-    public override Delegate Make(Delegate target) { this.target = (Action<ExecContext>)target; return new Action(Invoke); }
+    public void Invoke() => target(Only ?? ExecContext.Of(Home));
+    public void InvokeRestoring()
+    {
+        var ctx = Only ?? ExecContext.Of(Home);
+        int position = ctx.Position, depth = ctx.Depth;
+        try
+        {
+            target(ctx);
+        }
+        finally
+        {
+            ctx.Depth = depth;
+        }
+        ctx.Position = position;
+    }
+    public override Delegate Make(Delegate target , bool restore)
+    {
+        this.target = (Action<ExecContext>)target;
+        return restore ? new Action(InvokeRestoring) : new Action(Invoke);
+    }
 }
 
 sealed class ContextBoundF1<T1, R> : ContextBound
 {
     Func<ExecContext, T1, R> target;
-    public R Invoke(T1 a1) => target(ExecContext.Of(Home), a1);
-    public override Delegate Make(Delegate target) { this.target = (Func<ExecContext, T1, R>)target; return new Func<T1, R>(Invoke); }
+    public R Invoke(T1 a1) => target(Only ?? ExecContext.Of(Home), a1);
+    public R InvokeRestoring(T1 a1)
+    {
+        var ctx = Only ?? ExecContext.Of(Home);
+        int position = ctx.Position, depth = ctx.Depth;
+        R r;
+        try
+        {
+            r = target(ctx, a1);
+        }
+        finally
+        {
+            ctx.Depth = depth;
+        }
+        ctx.Position = position;
+        return r;
+    }
+    public override Delegate Make(Delegate target , bool restore)
+    {
+        this.target = (Func<ExecContext, T1, R>)target;
+        return restore ? new Func<T1, R>(InvokeRestoring) : new Func<T1, R>(Invoke);
+    }
 }
 
 sealed class ContextBoundA1<T1> : ContextBound
 {
     Action<ExecContext, T1> target;
-    public void Invoke(T1 a1) => target(ExecContext.Of(Home), a1);
-    public override Delegate Make(Delegate target) { this.target = (Action<ExecContext, T1>)target; return new Action<T1>(Invoke); }
+    public void Invoke(T1 a1) => target(Only ?? ExecContext.Of(Home), a1);
+    public void InvokeRestoring(T1 a1)
+    {
+        var ctx = Only ?? ExecContext.Of(Home);
+        int position = ctx.Position, depth = ctx.Depth;
+        try
+        {
+            target(ctx, a1);
+        }
+        finally
+        {
+            ctx.Depth = depth;
+        }
+        ctx.Position = position;
+    }
+    public override Delegate Make(Delegate target , bool restore)
+    {
+        this.target = (Action<ExecContext, T1>)target;
+        return restore ? new Action<T1>(InvokeRestoring) : new Action<T1>(Invoke);
+    }
 }
 
 sealed class ContextBoundF2<T1, T2, R> : ContextBound
 {
     Func<ExecContext, T1, T2, R> target;
-    public R Invoke(T1 a1, T2 a2) => target(ExecContext.Of(Home), a1, a2);
-    public override Delegate Make(Delegate target) { this.target = (Func<ExecContext, T1, T2, R>)target; return new Func<T1, T2, R>(Invoke); }
+    public R Invoke(T1 a1, T2 a2) => target(Only ?? ExecContext.Of(Home), a1, a2);
+    public R InvokeRestoring(T1 a1, T2 a2)
+    {
+        var ctx = Only ?? ExecContext.Of(Home);
+        int position = ctx.Position, depth = ctx.Depth;
+        R r;
+        try
+        {
+            r = target(ctx, a1, a2);
+        }
+        finally
+        {
+            ctx.Depth = depth;
+        }
+        ctx.Position = position;
+        return r;
+    }
+    public override Delegate Make(Delegate target , bool restore)
+    {
+        this.target = (Func<ExecContext, T1, T2, R>)target;
+        return restore ? new Func<T1, T2, R>(InvokeRestoring) : new Func<T1, T2, R>(Invoke);
+    }
 }
 
 sealed class ContextBoundA2<T1, T2> : ContextBound
 {
     Action<ExecContext, T1, T2> target;
-    public void Invoke(T1 a1, T2 a2) => target(ExecContext.Of(Home), a1, a2);
-    public override Delegate Make(Delegate target) { this.target = (Action<ExecContext, T1, T2>)target; return new Action<T1, T2>(Invoke); }
+    public void Invoke(T1 a1, T2 a2) => target(Only ?? ExecContext.Of(Home), a1, a2);
+    public void InvokeRestoring(T1 a1, T2 a2)
+    {
+        var ctx = Only ?? ExecContext.Of(Home);
+        int position = ctx.Position, depth = ctx.Depth;
+        try
+        {
+            target(ctx, a1, a2);
+        }
+        finally
+        {
+            ctx.Depth = depth;
+        }
+        ctx.Position = position;
+    }
+    public override Delegate Make(Delegate target , bool restore)
+    {
+        this.target = (Action<ExecContext, T1, T2>)target;
+        return restore ? new Action<T1, T2>(InvokeRestoring) : new Action<T1, T2>(Invoke);
+    }
 }
 
 sealed class ContextBoundF3<T1, T2, T3, R> : ContextBound
 {
     Func<ExecContext, T1, T2, T3, R> target;
-    public R Invoke(T1 a1, T2 a2, T3 a3) => target(ExecContext.Of(Home), a1, a2, a3);
-    public override Delegate Make(Delegate target) { this.target = (Func<ExecContext, T1, T2, T3, R>)target; return new Func<T1, T2, T3, R>(Invoke); }
+    public R Invoke(T1 a1, T2 a2, T3 a3) => target(Only ?? ExecContext.Of(Home), a1, a2, a3);
+    public R InvokeRestoring(T1 a1, T2 a2, T3 a3)
+    {
+        var ctx = Only ?? ExecContext.Of(Home);
+        int position = ctx.Position, depth = ctx.Depth;
+        R r;
+        try
+        {
+            r = target(ctx, a1, a2, a3);
+        }
+        finally
+        {
+            ctx.Depth = depth;
+        }
+        ctx.Position = position;
+        return r;
+    }
+    public override Delegate Make(Delegate target , bool restore)
+    {
+        this.target = (Func<ExecContext, T1, T2, T3, R>)target;
+        return restore ? new Func<T1, T2, T3, R>(InvokeRestoring) : new Func<T1, T2, T3, R>(Invoke);
+    }
 }
 
 sealed class ContextBoundA3<T1, T2, T3> : ContextBound
 {
     Action<ExecContext, T1, T2, T3> target;
-    public void Invoke(T1 a1, T2 a2, T3 a3) => target(ExecContext.Of(Home), a1, a2, a3);
-    public override Delegate Make(Delegate target) { this.target = (Action<ExecContext, T1, T2, T3>)target; return new Action<T1, T2, T3>(Invoke); }
+    public void Invoke(T1 a1, T2 a2, T3 a3) => target(Only ?? ExecContext.Of(Home), a1, a2, a3);
+    public void InvokeRestoring(T1 a1, T2 a2, T3 a3)
+    {
+        var ctx = Only ?? ExecContext.Of(Home);
+        int position = ctx.Position, depth = ctx.Depth;
+        try
+        {
+            target(ctx, a1, a2, a3);
+        }
+        finally
+        {
+            ctx.Depth = depth;
+        }
+        ctx.Position = position;
+    }
+    public override Delegate Make(Delegate target , bool restore)
+    {
+        this.target = (Action<ExecContext, T1, T2, T3>)target;
+        return restore ? new Action<T1, T2, T3>(InvokeRestoring) : new Action<T1, T2, T3>(Invoke);
+    }
 }
 
 sealed class ContextBoundF4<T1, T2, T3, T4, R> : ContextBound
 {
     Func<ExecContext, T1, T2, T3, T4, R> target;
-    public R Invoke(T1 a1, T2 a2, T3 a3, T4 a4) => target(ExecContext.Of(Home), a1, a2, a3, a4);
-    public override Delegate Make(Delegate target) { this.target = (Func<ExecContext, T1, T2, T3, T4, R>)target; return new Func<T1, T2, T3, T4, R>(Invoke); }
+    public R Invoke(T1 a1, T2 a2, T3 a3, T4 a4) => target(Only ?? ExecContext.Of(Home), a1, a2, a3, a4);
+    public R InvokeRestoring(T1 a1, T2 a2, T3 a3, T4 a4)
+    {
+        var ctx = Only ?? ExecContext.Of(Home);
+        int position = ctx.Position, depth = ctx.Depth;
+        R r;
+        try
+        {
+            r = target(ctx, a1, a2, a3, a4);
+        }
+        finally
+        {
+            ctx.Depth = depth;
+        }
+        ctx.Position = position;
+        return r;
+    }
+    public override Delegate Make(Delegate target , bool restore)
+    {
+        this.target = (Func<ExecContext, T1, T2, T3, T4, R>)target;
+        return restore ? new Func<T1, T2, T3, T4, R>(InvokeRestoring) : new Func<T1, T2, T3, T4, R>(Invoke);
+    }
 }
 
 sealed class ContextBoundA4<T1, T2, T3, T4> : ContextBound
 {
     Action<ExecContext, T1, T2, T3, T4> target;
-    public void Invoke(T1 a1, T2 a2, T3 a3, T4 a4) => target(ExecContext.Of(Home), a1, a2, a3, a4);
-    public override Delegate Make(Delegate target) { this.target = (Action<ExecContext, T1, T2, T3, T4>)target; return new Action<T1, T2, T3, T4>(Invoke); }
+    public void Invoke(T1 a1, T2 a2, T3 a3, T4 a4) => target(Only ?? ExecContext.Of(Home), a1, a2, a3, a4);
+    public void InvokeRestoring(T1 a1, T2 a2, T3 a3, T4 a4)
+    {
+        var ctx = Only ?? ExecContext.Of(Home);
+        int position = ctx.Position, depth = ctx.Depth;
+        try
+        {
+            target(ctx, a1, a2, a3, a4);
+        }
+        finally
+        {
+            ctx.Depth = depth;
+        }
+        ctx.Position = position;
+    }
+    public override Delegate Make(Delegate target , bool restore)
+    {
+        this.target = (Action<ExecContext, T1, T2, T3, T4>)target;
+        return restore ? new Action<T1, T2, T3, T4>(InvokeRestoring) : new Action<T1, T2, T3, T4>(Invoke);
+    }
 }
 
 sealed class ContextBoundF5<T1, T2, T3, T4, T5, R> : ContextBound
 {
     Func<ExecContext, T1, T2, T3, T4, T5, R> target;
-    public R Invoke(T1 a1, T2 a2, T3 a3, T4 a4, T5 a5) => target(ExecContext.Of(Home), a1, a2, a3, a4, a5);
-    public override Delegate Make(Delegate target) { this.target = (Func<ExecContext, T1, T2, T3, T4, T5, R>)target; return new Func<T1, T2, T3, T4, T5, R>(Invoke); }
+    public R Invoke(T1 a1, T2 a2, T3 a3, T4 a4, T5 a5) => target(Only ?? ExecContext.Of(Home), a1, a2, a3, a4, a5);
+    public R InvokeRestoring(T1 a1, T2 a2, T3 a3, T4 a4, T5 a5)
+    {
+        var ctx = Only ?? ExecContext.Of(Home);
+        int position = ctx.Position, depth = ctx.Depth;
+        R r;
+        try
+        {
+            r = target(ctx, a1, a2, a3, a4, a5);
+        }
+        finally
+        {
+            ctx.Depth = depth;
+        }
+        ctx.Position = position;
+        return r;
+    }
+    public override Delegate Make(Delegate target , bool restore)
+    {
+        this.target = (Func<ExecContext, T1, T2, T3, T4, T5, R>)target;
+        return restore ? new Func<T1, T2, T3, T4, T5, R>(InvokeRestoring) : new Func<T1, T2, T3, T4, T5, R>(Invoke);
+    }
 }
 
 sealed class ContextBoundA5<T1, T2, T3, T4, T5> : ContextBound
 {
     Action<ExecContext, T1, T2, T3, T4, T5> target;
-    public void Invoke(T1 a1, T2 a2, T3 a3, T4 a4, T5 a5) => target(ExecContext.Of(Home), a1, a2, a3, a4, a5);
-    public override Delegate Make(Delegate target) { this.target = (Action<ExecContext, T1, T2, T3, T4, T5>)target; return new Action<T1, T2, T3, T4, T5>(Invoke); }
+    public void Invoke(T1 a1, T2 a2, T3 a3, T4 a4, T5 a5) => target(Only ?? ExecContext.Of(Home), a1, a2, a3, a4, a5);
+    public void InvokeRestoring(T1 a1, T2 a2, T3 a3, T4 a4, T5 a5)
+    {
+        var ctx = Only ?? ExecContext.Of(Home);
+        int position = ctx.Position, depth = ctx.Depth;
+        try
+        {
+            target(ctx, a1, a2, a3, a4, a5);
+        }
+        finally
+        {
+            ctx.Depth = depth;
+        }
+        ctx.Position = position;
+    }
+    public override Delegate Make(Delegate target , bool restore)
+    {
+        this.target = (Action<ExecContext, T1, T2, T3, T4, T5>)target;
+        return restore ? new Action<T1, T2, T3, T4, T5>(InvokeRestoring) : new Action<T1, T2, T3, T4, T5>(Invoke);
+    }
 }
 
 sealed class ContextBoundF6<T1, T2, T3, T4, T5, T6, R> : ContextBound
 {
     Func<ExecContext, T1, T2, T3, T4, T5, T6, R> target;
-    public R Invoke(T1 a1, T2 a2, T3 a3, T4 a4, T5 a5, T6 a6) => target(ExecContext.Of(Home), a1, a2, a3, a4, a5, a6);
-    public override Delegate Make(Delegate target) { this.target = (Func<ExecContext, T1, T2, T3, T4, T5, T6, R>)target; return new Func<T1, T2, T3, T4, T5, T6, R>(Invoke); }
+    public R Invoke(T1 a1, T2 a2, T3 a3, T4 a4, T5 a5, T6 a6) => target(Only ?? ExecContext.Of(Home), a1, a2, a3, a4, a5, a6);
+    public R InvokeRestoring(T1 a1, T2 a2, T3 a3, T4 a4, T5 a5, T6 a6)
+    {
+        var ctx = Only ?? ExecContext.Of(Home);
+        int position = ctx.Position, depth = ctx.Depth;
+        R r;
+        try
+        {
+            r = target(ctx, a1, a2, a3, a4, a5, a6);
+        }
+        finally
+        {
+            ctx.Depth = depth;
+        }
+        ctx.Position = position;
+        return r;
+    }
+    public override Delegate Make(Delegate target , bool restore)
+    {
+        this.target = (Func<ExecContext, T1, T2, T3, T4, T5, T6, R>)target;
+        return restore ? new Func<T1, T2, T3, T4, T5, T6, R>(InvokeRestoring) : new Func<T1, T2, T3, T4, T5, T6, R>(Invoke);
+    }
 }
 
 sealed class ContextBoundA6<T1, T2, T3, T4, T5, T6> : ContextBound
 {
     Action<ExecContext, T1, T2, T3, T4, T5, T6> target;
-    public void Invoke(T1 a1, T2 a2, T3 a3, T4 a4, T5 a5, T6 a6) => target(ExecContext.Of(Home), a1, a2, a3, a4, a5, a6);
-    public override Delegate Make(Delegate target) { this.target = (Action<ExecContext, T1, T2, T3, T4, T5, T6>)target; return new Action<T1, T2, T3, T4, T5, T6>(Invoke); }
+    public void Invoke(T1 a1, T2 a2, T3 a3, T4 a4, T5 a5, T6 a6) => target(Only ?? ExecContext.Of(Home), a1, a2, a3, a4, a5, a6);
+    public void InvokeRestoring(T1 a1, T2 a2, T3 a3, T4 a4, T5 a5, T6 a6)
+    {
+        var ctx = Only ?? ExecContext.Of(Home);
+        int position = ctx.Position, depth = ctx.Depth;
+        try
+        {
+            target(ctx, a1, a2, a3, a4, a5, a6);
+        }
+        finally
+        {
+            ctx.Depth = depth;
+        }
+        ctx.Position = position;
+    }
+    public override Delegate Make(Delegate target , bool restore)
+    {
+        this.target = (Action<ExecContext, T1, T2, T3, T4, T5, T6>)target;
+        return restore ? new Action<T1, T2, T3, T4, T5, T6>(InvokeRestoring) : new Action<T1, T2, T3, T4, T5, T6>(Invoke);
+    }
 }
 
 sealed class ContextBoundF7<T1, T2, T3, T4, T5, T6, T7, R> : ContextBound
 {
     Func<ExecContext, T1, T2, T3, T4, T5, T6, T7, R> target;
-    public R Invoke(T1 a1, T2 a2, T3 a3, T4 a4, T5 a5, T6 a6, T7 a7) => target(ExecContext.Of(Home), a1, a2, a3, a4, a5, a6, a7);
-    public override Delegate Make(Delegate target) { this.target = (Func<ExecContext, T1, T2, T3, T4, T5, T6, T7, R>)target; return new Func<T1, T2, T3, T4, T5, T6, T7, R>(Invoke); }
+    public R Invoke(T1 a1, T2 a2, T3 a3, T4 a4, T5 a5, T6 a6, T7 a7) => target(Only ?? ExecContext.Of(Home), a1, a2, a3, a4, a5, a6, a7);
+    public R InvokeRestoring(T1 a1, T2 a2, T3 a3, T4 a4, T5 a5, T6 a6, T7 a7)
+    {
+        var ctx = Only ?? ExecContext.Of(Home);
+        int position = ctx.Position, depth = ctx.Depth;
+        R r;
+        try
+        {
+            r = target(ctx, a1, a2, a3, a4, a5, a6, a7);
+        }
+        finally
+        {
+            ctx.Depth = depth;
+        }
+        ctx.Position = position;
+        return r;
+    }
+    public override Delegate Make(Delegate target , bool restore)
+    {
+        this.target = (Func<ExecContext, T1, T2, T3, T4, T5, T6, T7, R>)target;
+        return restore ? new Func<T1, T2, T3, T4, T5, T6, T7, R>(InvokeRestoring) : new Func<T1, T2, T3, T4, T5, T6, T7, R>(Invoke);
+    }
 }
 
 sealed class ContextBoundA7<T1, T2, T3, T4, T5, T6, T7> : ContextBound
 {
     Action<ExecContext, T1, T2, T3, T4, T5, T6, T7> target;
-    public void Invoke(T1 a1, T2 a2, T3 a3, T4 a4, T5 a5, T6 a6, T7 a7) => target(ExecContext.Of(Home), a1, a2, a3, a4, a5, a6, a7);
-    public override Delegate Make(Delegate target) { this.target = (Action<ExecContext, T1, T2, T3, T4, T5, T6, T7>)target; return new Action<T1, T2, T3, T4, T5, T6, T7>(Invoke); }
+    public void Invoke(T1 a1, T2 a2, T3 a3, T4 a4, T5 a5, T6 a6, T7 a7) => target(Only ?? ExecContext.Of(Home), a1, a2, a3, a4, a5, a6, a7);
+    public void InvokeRestoring(T1 a1, T2 a2, T3 a3, T4 a4, T5 a5, T6 a6, T7 a7)
+    {
+        var ctx = Only ?? ExecContext.Of(Home);
+        int position = ctx.Position, depth = ctx.Depth;
+        try
+        {
+            target(ctx, a1, a2, a3, a4, a5, a6, a7);
+        }
+        finally
+        {
+            ctx.Depth = depth;
+        }
+        ctx.Position = position;
+    }
+    public override Delegate Make(Delegate target , bool restore)
+    {
+        this.target = (Action<ExecContext, T1, T2, T3, T4, T5, T6, T7>)target;
+        return restore ? new Action<T1, T2, T3, T4, T5, T6, T7>(InvokeRestoring) : new Action<T1, T2, T3, T4, T5, T6, T7>(Invoke);
+    }
 }
 
 sealed class ContextBoundF8<T1, T2, T3, T4, T5, T6, T7, T8, R> : ContextBound
 {
     Func<ExecContext, T1, T2, T3, T4, T5, T6, T7, T8, R> target;
-    public R Invoke(T1 a1, T2 a2, T3 a3, T4 a4, T5 a5, T6 a6, T7 a7, T8 a8) => target(ExecContext.Of(Home), a1, a2, a3, a4, a5, a6, a7, a8);
-    public override Delegate Make(Delegate target) { this.target = (Func<ExecContext, T1, T2, T3, T4, T5, T6, T7, T8, R>)target; return new Func<T1, T2, T3, T4, T5, T6, T7, T8, R>(Invoke); }
+    public R Invoke(T1 a1, T2 a2, T3 a3, T4 a4, T5 a5, T6 a6, T7 a7, T8 a8) => target(Only ?? ExecContext.Of(Home), a1, a2, a3, a4, a5, a6, a7, a8);
+    public R InvokeRestoring(T1 a1, T2 a2, T3 a3, T4 a4, T5 a5, T6 a6, T7 a7, T8 a8)
+    {
+        var ctx = Only ?? ExecContext.Of(Home);
+        int position = ctx.Position, depth = ctx.Depth;
+        R r;
+        try
+        {
+            r = target(ctx, a1, a2, a3, a4, a5, a6, a7, a8);
+        }
+        finally
+        {
+            ctx.Depth = depth;
+        }
+        ctx.Position = position;
+        return r;
+    }
+    public override Delegate Make(Delegate target , bool restore)
+    {
+        this.target = (Func<ExecContext, T1, T2, T3, T4, T5, T6, T7, T8, R>)target;
+        return restore ? new Func<T1, T2, T3, T4, T5, T6, T7, T8, R>(InvokeRestoring) : new Func<T1, T2, T3, T4, T5, T6, T7, T8, R>(Invoke);
+    }
 }
 
 sealed class ContextBoundA8<T1, T2, T3, T4, T5, T6, T7, T8> : ContextBound
 {
     Action<ExecContext, T1, T2, T3, T4, T5, T6, T7, T8> target;
-    public void Invoke(T1 a1, T2 a2, T3 a3, T4 a4, T5 a5, T6 a6, T7 a7, T8 a8) => target(ExecContext.Of(Home), a1, a2, a3, a4, a5, a6, a7, a8);
-    public override Delegate Make(Delegate target) { this.target = (Action<ExecContext, T1, T2, T3, T4, T5, T6, T7, T8>)target; return new Action<T1, T2, T3, T4, T5, T6, T7, T8>(Invoke); }
+    public void Invoke(T1 a1, T2 a2, T3 a3, T4 a4, T5 a5, T6 a6, T7 a7, T8 a8) => target(Only ?? ExecContext.Of(Home), a1, a2, a3, a4, a5, a6, a7, a8);
+    public void InvokeRestoring(T1 a1, T2 a2, T3 a3, T4 a4, T5 a5, T6 a6, T7 a7, T8 a8)
+    {
+        var ctx = Only ?? ExecContext.Of(Home);
+        int position = ctx.Position, depth = ctx.Depth;
+        try
+        {
+            target(ctx, a1, a2, a3, a4, a5, a6, a7, a8);
+        }
+        finally
+        {
+            ctx.Depth = depth;
+        }
+        ctx.Position = position;
+    }
+    public override Delegate Make(Delegate target , bool restore)
+    {
+        this.target = (Action<ExecContext, T1, T2, T3, T4, T5, T6, T7, T8>)target;
+        return restore ? new Action<T1, T2, T3, T4, T5, T6, T7, T8>(InvokeRestoring) : new Action<T1, T2, T3, T4, T5, T6, T7, T8>(Invoke);
+    }
 }
 
 sealed class ContextBoundF9<T1, T2, T3, T4, T5, T6, T7, T8, T9, R> : ContextBound
 {
     Func<ExecContext, T1, T2, T3, T4, T5, T6, T7, T8, T9, R> target;
-    public R Invoke(T1 a1, T2 a2, T3 a3, T4 a4, T5 a5, T6 a6, T7 a7, T8 a8, T9 a9) => target(ExecContext.Of(Home), a1, a2, a3, a4, a5, a6, a7, a8, a9);
-    public override Delegate Make(Delegate target) { this.target = (Func<ExecContext, T1, T2, T3, T4, T5, T6, T7, T8, T9, R>)target; return new Func<T1, T2, T3, T4, T5, T6, T7, T8, T9, R>(Invoke); }
+    public R Invoke(T1 a1, T2 a2, T3 a3, T4 a4, T5 a5, T6 a6, T7 a7, T8 a8, T9 a9) => target(Only ?? ExecContext.Of(Home), a1, a2, a3, a4, a5, a6, a7, a8, a9);
+    public R InvokeRestoring(T1 a1, T2 a2, T3 a3, T4 a4, T5 a5, T6 a6, T7 a7, T8 a8, T9 a9)
+    {
+        var ctx = Only ?? ExecContext.Of(Home);
+        int position = ctx.Position, depth = ctx.Depth;
+        R r;
+        try
+        {
+            r = target(ctx, a1, a2, a3, a4, a5, a6, a7, a8, a9);
+        }
+        finally
+        {
+            ctx.Depth = depth;
+        }
+        ctx.Position = position;
+        return r;
+    }
+    public override Delegate Make(Delegate target , bool restore)
+    {
+        this.target = (Func<ExecContext, T1, T2, T3, T4, T5, T6, T7, T8, T9, R>)target;
+        return restore ? new Func<T1, T2, T3, T4, T5, T6, T7, T8, T9, R>(InvokeRestoring) : new Func<T1, T2, T3, T4, T5, T6, T7, T8, T9, R>(Invoke);
+    }
 }
 
 sealed class ContextBoundA9<T1, T2, T3, T4, T5, T6, T7, T8, T9> : ContextBound
 {
     Action<ExecContext, T1, T2, T3, T4, T5, T6, T7, T8, T9> target;
-    public void Invoke(T1 a1, T2 a2, T3 a3, T4 a4, T5 a5, T6 a6, T7 a7, T8 a8, T9 a9) => target(ExecContext.Of(Home), a1, a2, a3, a4, a5, a6, a7, a8, a9);
-    public override Delegate Make(Delegate target) { this.target = (Action<ExecContext, T1, T2, T3, T4, T5, T6, T7, T8, T9>)target; return new Action<T1, T2, T3, T4, T5, T6, T7, T8, T9>(Invoke); }
+    public void Invoke(T1 a1, T2 a2, T3 a3, T4 a4, T5 a5, T6 a6, T7 a7, T8 a8, T9 a9) => target(Only ?? ExecContext.Of(Home), a1, a2, a3, a4, a5, a6, a7, a8, a9);
+    public void InvokeRestoring(T1 a1, T2 a2, T3 a3, T4 a4, T5 a5, T6 a6, T7 a7, T8 a8, T9 a9)
+    {
+        var ctx = Only ?? ExecContext.Of(Home);
+        int position = ctx.Position, depth = ctx.Depth;
+        try
+        {
+            target(ctx, a1, a2, a3, a4, a5, a6, a7, a8, a9);
+        }
+        finally
+        {
+            ctx.Depth = depth;
+        }
+        ctx.Position = position;
+    }
+    public override Delegate Make(Delegate target , bool restore)
+    {
+        this.target = (Action<ExecContext, T1, T2, T3, T4, T5, T6, T7, T8, T9>)target;
+        return restore ? new Action<T1, T2, T3, T4, T5, T6, T7, T8, T9>(InvokeRestoring) : new Action<T1, T2, T3, T4, T5, T6, T7, T8, T9>(Invoke);
+    }
 }
 
 sealed class ContextBoundF10<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, R> : ContextBound
 {
     Func<ExecContext, T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, R> target;
-    public R Invoke(T1 a1, T2 a2, T3 a3, T4 a4, T5 a5, T6 a6, T7 a7, T8 a8, T9 a9, T10 a10) => target(ExecContext.Of(Home), a1, a2, a3, a4, a5, a6, a7, a8, a9, a10);
-    public override Delegate Make(Delegate target) { this.target = (Func<ExecContext, T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, R>)target; return new Func<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, R>(Invoke); }
+    public R Invoke(T1 a1, T2 a2, T3 a3, T4 a4, T5 a5, T6 a6, T7 a7, T8 a8, T9 a9, T10 a10) => target(Only ?? ExecContext.Of(Home), a1, a2, a3, a4, a5, a6, a7, a8, a9, a10);
+    public R InvokeRestoring(T1 a1, T2 a2, T3 a3, T4 a4, T5 a5, T6 a6, T7 a7, T8 a8, T9 a9, T10 a10)
+    {
+        var ctx = Only ?? ExecContext.Of(Home);
+        int position = ctx.Position, depth = ctx.Depth;
+        R r;
+        try
+        {
+            r = target(ctx, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10);
+        }
+        finally
+        {
+            ctx.Depth = depth;
+        }
+        ctx.Position = position;
+        return r;
+    }
+    public override Delegate Make(Delegate target , bool restore)
+    {
+        this.target = (Func<ExecContext, T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, R>)target;
+        return restore ? new Func<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, R>(InvokeRestoring) : new Func<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, R>(Invoke);
+    }
 }
 
 sealed class ContextBoundA10<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10> : ContextBound
 {
     Action<ExecContext, T1, T2, T3, T4, T5, T6, T7, T8, T9, T10> target;
-    public void Invoke(T1 a1, T2 a2, T3 a3, T4 a4, T5 a5, T6 a6, T7 a7, T8 a8, T9 a9, T10 a10) => target(ExecContext.Of(Home), a1, a2, a3, a4, a5, a6, a7, a8, a9, a10);
-    public override Delegate Make(Delegate target) { this.target = (Action<ExecContext, T1, T2, T3, T4, T5, T6, T7, T8, T9, T10>)target; return new Action<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10>(Invoke); }
+    public void Invoke(T1 a1, T2 a2, T3 a3, T4 a4, T5 a5, T6 a6, T7 a7, T8 a8, T9 a9, T10 a10) => target(Only ?? ExecContext.Of(Home), a1, a2, a3, a4, a5, a6, a7, a8, a9, a10);
+    public void InvokeRestoring(T1 a1, T2 a2, T3 a3, T4 a4, T5 a5, T6 a6, T7 a7, T8 a8, T9 a9, T10 a10)
+    {
+        var ctx = Only ?? ExecContext.Of(Home);
+        int position = ctx.Position, depth = ctx.Depth;
+        try
+        {
+            target(ctx, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10);
+        }
+        finally
+        {
+            ctx.Depth = depth;
+        }
+        ctx.Position = position;
+    }
+    public override Delegate Make(Delegate target , bool restore)
+    {
+        this.target = (Action<ExecContext, T1, T2, T3, T4, T5, T6, T7, T8, T9, T10>)target;
+        return restore ? new Action<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10>(InvokeRestoring) : new Action<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10>(Invoke);
+    }
 }
 
 sealed class ContextBoundF11<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, R> : ContextBound
 {
     Func<ExecContext, T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, R> target;
-    public R Invoke(T1 a1, T2 a2, T3 a3, T4 a4, T5 a5, T6 a6, T7 a7, T8 a8, T9 a9, T10 a10, T11 a11) => target(ExecContext.Of(Home), a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11);
-    public override Delegate Make(Delegate target) { this.target = (Func<ExecContext, T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, R>)target; return new Func<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, R>(Invoke); }
+    public R Invoke(T1 a1, T2 a2, T3 a3, T4 a4, T5 a5, T6 a6, T7 a7, T8 a8, T9 a9, T10 a10, T11 a11) => target(Only ?? ExecContext.Of(Home), a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11);
+    public R InvokeRestoring(T1 a1, T2 a2, T3 a3, T4 a4, T5 a5, T6 a6, T7 a7, T8 a8, T9 a9, T10 a10, T11 a11)
+    {
+        var ctx = Only ?? ExecContext.Of(Home);
+        int position = ctx.Position, depth = ctx.Depth;
+        R r;
+        try
+        {
+            r = target(ctx, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11);
+        }
+        finally
+        {
+            ctx.Depth = depth;
+        }
+        ctx.Position = position;
+        return r;
+    }
+    public override Delegate Make(Delegate target , bool restore)
+    {
+        this.target = (Func<ExecContext, T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, R>)target;
+        return restore ? new Func<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, R>(InvokeRestoring) : new Func<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, R>(Invoke);
+    }
 }
 
 sealed class ContextBoundA11<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11> : ContextBound
 {
     Action<ExecContext, T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11> target;
-    public void Invoke(T1 a1, T2 a2, T3 a3, T4 a4, T5 a5, T6 a6, T7 a7, T8 a8, T9 a9, T10 a10, T11 a11) => target(ExecContext.Of(Home), a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11);
-    public override Delegate Make(Delegate target) { this.target = (Action<ExecContext, T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11>)target; return new Action<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11>(Invoke); }
+    public void Invoke(T1 a1, T2 a2, T3 a3, T4 a4, T5 a5, T6 a6, T7 a7, T8 a8, T9 a9, T10 a10, T11 a11) => target(Only ?? ExecContext.Of(Home), a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11);
+    public void InvokeRestoring(T1 a1, T2 a2, T3 a3, T4 a4, T5 a5, T6 a6, T7 a7, T8 a8, T9 a9, T10 a10, T11 a11)
+    {
+        var ctx = Only ?? ExecContext.Of(Home);
+        int position = ctx.Position, depth = ctx.Depth;
+        try
+        {
+            target(ctx, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11);
+        }
+        finally
+        {
+            ctx.Depth = depth;
+        }
+        ctx.Position = position;
+    }
+    public override Delegate Make(Delegate target , bool restore)
+    {
+        this.target = (Action<ExecContext, T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11>)target;
+        return restore ? new Action<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11>(InvokeRestoring) : new Action<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11>(Invoke);
+    }
 }
 
 sealed class ContextBoundF12<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, R> : ContextBound
 {
     Func<ExecContext, T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, R> target;
-    public R Invoke(T1 a1, T2 a2, T3 a3, T4 a4, T5 a5, T6 a6, T7 a7, T8 a8, T9 a9, T10 a10, T11 a11, T12 a12) => target(ExecContext.Of(Home), a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12);
-    public override Delegate Make(Delegate target) { this.target = (Func<ExecContext, T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, R>)target; return new Func<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, R>(Invoke); }
+    public R Invoke(T1 a1, T2 a2, T3 a3, T4 a4, T5 a5, T6 a6, T7 a7, T8 a8, T9 a9, T10 a10, T11 a11, T12 a12) => target(Only ?? ExecContext.Of(Home), a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12);
+    public R InvokeRestoring(T1 a1, T2 a2, T3 a3, T4 a4, T5 a5, T6 a6, T7 a7, T8 a8, T9 a9, T10 a10, T11 a11, T12 a12)
+    {
+        var ctx = Only ?? ExecContext.Of(Home);
+        int position = ctx.Position, depth = ctx.Depth;
+        R r;
+        try
+        {
+            r = target(ctx, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12);
+        }
+        finally
+        {
+            ctx.Depth = depth;
+        }
+        ctx.Position = position;
+        return r;
+    }
+    public override Delegate Make(Delegate target , bool restore)
+    {
+        this.target = (Func<ExecContext, T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, R>)target;
+        return restore ? new Func<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, R>(InvokeRestoring) : new Func<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, R>(Invoke);
+    }
 }
 
 sealed class ContextBoundA12<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12> : ContextBound
 {
     Action<ExecContext, T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12> target;
-    public void Invoke(T1 a1, T2 a2, T3 a3, T4 a4, T5 a5, T6 a6, T7 a7, T8 a8, T9 a9, T10 a10, T11 a11, T12 a12) => target(ExecContext.Of(Home), a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12);
-    public override Delegate Make(Delegate target) { this.target = (Action<ExecContext, T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12>)target; return new Action<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12>(Invoke); }
+    public void Invoke(T1 a1, T2 a2, T3 a3, T4 a4, T5 a5, T6 a6, T7 a7, T8 a8, T9 a9, T10 a10, T11 a11, T12 a12) => target(Only ?? ExecContext.Of(Home), a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12);
+    public void InvokeRestoring(T1 a1, T2 a2, T3 a3, T4 a4, T5 a5, T6 a6, T7 a7, T8 a8, T9 a9, T10 a10, T11 a11, T12 a12)
+    {
+        var ctx = Only ?? ExecContext.Of(Home);
+        int position = ctx.Position, depth = ctx.Depth;
+        try
+        {
+            target(ctx, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12);
+        }
+        finally
+        {
+            ctx.Depth = depth;
+        }
+        ctx.Position = position;
+    }
+    public override Delegate Make(Delegate target , bool restore)
+    {
+        this.target = (Action<ExecContext, T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12>)target;
+        return restore ? new Action<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12>(InvokeRestoring) : new Action<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12>(Invoke);
+    }
 }
 
 sealed class ContextBoundF13<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, R> : ContextBound
 {
     Func<ExecContext, T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, R> target;
-    public R Invoke(T1 a1, T2 a2, T3 a3, T4 a4, T5 a5, T6 a6, T7 a7, T8 a8, T9 a9, T10 a10, T11 a11, T12 a12, T13 a13) => target(ExecContext.Of(Home), a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13);
-    public override Delegate Make(Delegate target) { this.target = (Func<ExecContext, T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, R>)target; return new Func<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, R>(Invoke); }
+    public R Invoke(T1 a1, T2 a2, T3 a3, T4 a4, T5 a5, T6 a6, T7 a7, T8 a8, T9 a9, T10 a10, T11 a11, T12 a12, T13 a13) => target(Only ?? ExecContext.Of(Home), a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13);
+    public R InvokeRestoring(T1 a1, T2 a2, T3 a3, T4 a4, T5 a5, T6 a6, T7 a7, T8 a8, T9 a9, T10 a10, T11 a11, T12 a12, T13 a13)
+    {
+        var ctx = Only ?? ExecContext.Of(Home);
+        int position = ctx.Position, depth = ctx.Depth;
+        R r;
+        try
+        {
+            r = target(ctx, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13);
+        }
+        finally
+        {
+            ctx.Depth = depth;
+        }
+        ctx.Position = position;
+        return r;
+    }
+    public override Delegate Make(Delegate target , bool restore)
+    {
+        this.target = (Func<ExecContext, T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, R>)target;
+        return restore ? new Func<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, R>(InvokeRestoring) : new Func<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, R>(Invoke);
+    }
 }
 
 sealed class ContextBoundA13<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13> : ContextBound
 {
     Action<ExecContext, T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13> target;
-    public void Invoke(T1 a1, T2 a2, T3 a3, T4 a4, T5 a5, T6 a6, T7 a7, T8 a8, T9 a9, T10 a10, T11 a11, T12 a12, T13 a13) => target(ExecContext.Of(Home), a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13);
-    public override Delegate Make(Delegate target) { this.target = (Action<ExecContext, T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13>)target; return new Action<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13>(Invoke); }
+    public void Invoke(T1 a1, T2 a2, T3 a3, T4 a4, T5 a5, T6 a6, T7 a7, T8 a8, T9 a9, T10 a10, T11 a11, T12 a12, T13 a13) => target(Only ?? ExecContext.Of(Home), a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13);
+    public void InvokeRestoring(T1 a1, T2 a2, T3 a3, T4 a4, T5 a5, T6 a6, T7 a7, T8 a8, T9 a9, T10 a10, T11 a11, T12 a12, T13 a13)
+    {
+        var ctx = Only ?? ExecContext.Of(Home);
+        int position = ctx.Position, depth = ctx.Depth;
+        try
+        {
+            target(ctx, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13);
+        }
+        finally
+        {
+            ctx.Depth = depth;
+        }
+        ctx.Position = position;
+    }
+    public override Delegate Make(Delegate target , bool restore)
+    {
+        this.target = (Action<ExecContext, T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13>)target;
+        return restore ? new Action<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13>(InvokeRestoring) : new Action<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13>(Invoke);
+    }
 }
 
 sealed class ContextBoundF14<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, R> : ContextBound
 {
     Func<ExecContext, T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, R> target;
-    public R Invoke(T1 a1, T2 a2, T3 a3, T4 a4, T5 a5, T6 a6, T7 a7, T8 a8, T9 a9, T10 a10, T11 a11, T12 a12, T13 a13, T14 a14) => target(ExecContext.Of(Home), a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14);
-    public override Delegate Make(Delegate target) { this.target = (Func<ExecContext, T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, R>)target; return new Func<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, R>(Invoke); }
+    public R Invoke(T1 a1, T2 a2, T3 a3, T4 a4, T5 a5, T6 a6, T7 a7, T8 a8, T9 a9, T10 a10, T11 a11, T12 a12, T13 a13, T14 a14) => target(Only ?? ExecContext.Of(Home), a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14);
+    public R InvokeRestoring(T1 a1, T2 a2, T3 a3, T4 a4, T5 a5, T6 a6, T7 a7, T8 a8, T9 a9, T10 a10, T11 a11, T12 a12, T13 a13, T14 a14)
+    {
+        var ctx = Only ?? ExecContext.Of(Home);
+        int position = ctx.Position, depth = ctx.Depth;
+        R r;
+        try
+        {
+            r = target(ctx, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14);
+        }
+        finally
+        {
+            ctx.Depth = depth;
+        }
+        ctx.Position = position;
+        return r;
+    }
+    public override Delegate Make(Delegate target , bool restore)
+    {
+        this.target = (Func<ExecContext, T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, R>)target;
+        return restore ? new Func<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, R>(InvokeRestoring) : new Func<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, R>(Invoke);
+    }
 }
 
 sealed class ContextBoundA14<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14> : ContextBound
 {
     Action<ExecContext, T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14> target;
-    public void Invoke(T1 a1, T2 a2, T3 a3, T4 a4, T5 a5, T6 a6, T7 a7, T8 a8, T9 a9, T10 a10, T11 a11, T12 a12, T13 a13, T14 a14) => target(ExecContext.Of(Home), a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14);
-    public override Delegate Make(Delegate target) { this.target = (Action<ExecContext, T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14>)target; return new Action<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14>(Invoke); }
+    public void Invoke(T1 a1, T2 a2, T3 a3, T4 a4, T5 a5, T6 a6, T7 a7, T8 a8, T9 a9, T10 a10, T11 a11, T12 a12, T13 a13, T14 a14) => target(Only ?? ExecContext.Of(Home), a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14);
+    public void InvokeRestoring(T1 a1, T2 a2, T3 a3, T4 a4, T5 a5, T6 a6, T7 a7, T8 a8, T9 a9, T10 a10, T11 a11, T12 a12, T13 a13, T14 a14)
+    {
+        var ctx = Only ?? ExecContext.Of(Home);
+        int position = ctx.Position, depth = ctx.Depth;
+        try
+        {
+            target(ctx, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14);
+        }
+        finally
+        {
+            ctx.Depth = depth;
+        }
+        ctx.Position = position;
+    }
+    public override Delegate Make(Delegate target , bool restore)
+    {
+        this.target = (Action<ExecContext, T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14>)target;
+        return restore ? new Action<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14>(InvokeRestoring) : new Action<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14>(Invoke);
+    }
 }
 
 sealed class ContextBoundF15<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15, R> : ContextBound
 {
     Func<ExecContext, T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15, R> target;
-    public R Invoke(T1 a1, T2 a2, T3 a3, T4 a4, T5 a5, T6 a6, T7 a7, T8 a8, T9 a9, T10 a10, T11 a11, T12 a12, T13 a13, T14 a14, T15 a15) => target(ExecContext.Of(Home), a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15);
-    public override Delegate Make(Delegate target) { this.target = (Func<ExecContext, T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15, R>)target; return new Func<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15, R>(Invoke); }
+    public R Invoke(T1 a1, T2 a2, T3 a3, T4 a4, T5 a5, T6 a6, T7 a7, T8 a8, T9 a9, T10 a10, T11 a11, T12 a12, T13 a13, T14 a14, T15 a15) => target(Only ?? ExecContext.Of(Home), a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15);
+    public R InvokeRestoring(T1 a1, T2 a2, T3 a3, T4 a4, T5 a5, T6 a6, T7 a7, T8 a8, T9 a9, T10 a10, T11 a11, T12 a12, T13 a13, T14 a14, T15 a15)
+    {
+        var ctx = Only ?? ExecContext.Of(Home);
+        int position = ctx.Position, depth = ctx.Depth;
+        R r;
+        try
+        {
+            r = target(ctx, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15);
+        }
+        finally
+        {
+            ctx.Depth = depth;
+        }
+        ctx.Position = position;
+        return r;
+    }
+    public override Delegate Make(Delegate target , bool restore)
+    {
+        this.target = (Func<ExecContext, T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15, R>)target;
+        return restore ? new Func<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15, R>(InvokeRestoring) : new Func<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15, R>(Invoke);
+    }
 }
 
 sealed class ContextBoundA15<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15> : ContextBound
 {
     Action<ExecContext, T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15> target;
-    public void Invoke(T1 a1, T2 a2, T3 a3, T4 a4, T5 a5, T6 a6, T7 a7, T8 a8, T9 a9, T10 a10, T11 a11, T12 a12, T13 a13, T14 a14, T15 a15) => target(ExecContext.Of(Home), a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15);
-    public override Delegate Make(Delegate target) { this.target = (Action<ExecContext, T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15>)target; return new Action<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15>(Invoke); }
+    public void Invoke(T1 a1, T2 a2, T3 a3, T4 a4, T5 a5, T6 a6, T7 a7, T8 a8, T9 a9, T10 a10, T11 a11, T12 a12, T13 a13, T14 a14, T15 a15) => target(Only ?? ExecContext.Of(Home), a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15);
+    public void InvokeRestoring(T1 a1, T2 a2, T3 a3, T4 a4, T5 a5, T6 a6, T7 a7, T8 a8, T9 a9, T10 a10, T11 a11, T12 a12, T13 a13, T14 a14, T15 a15)
+    {
+        var ctx = Only ?? ExecContext.Of(Home);
+        int position = ctx.Position, depth = ctx.Depth;
+        try
+        {
+            target(ctx, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15);
+        }
+        finally
+        {
+            ctx.Depth = depth;
+        }
+        ctx.Position = position;
+    }
+    public override Delegate Make(Delegate target , bool restore)
+    {
+        this.target = (Action<ExecContext, T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15>)target;
+        return restore ? new Action<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15>(InvokeRestoring) : new Action<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15>(Invoke);
+    }
 }
 
 static partial class Arity

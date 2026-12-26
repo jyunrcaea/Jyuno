@@ -141,7 +141,10 @@ abstract class ContextBound
 {
     /// <summary>문맥을 찾는 값 (<see cref="ExecContext.Of"/>)</summary>
     public object Home;
-    public abstract Delegate Make(Delegate target);
+    /// <summary>스레드를 만들수 없는 프로그램이면 인스턴스의 문맥은 이것 하나뿐 (찾지 않음)</summary>
+    protected ExecContext Only;
+    /// <param name="restore">부르기 전의 호출 깊이와 실행 위치를 되돌림 (스크립트 함수)</param>
+    public abstract Delegate Make(Delegate target , bool restore);
 
     /// <summary>문맥 말고도 받을수 있는 매개변수의 수</summary>
     public static int MaxParams => Arity.ContextFunc.Length - 1;
@@ -153,18 +156,20 @@ abstract class ContextBound
         var inner = m.ReturnType == typeof(void)
             ? DelegateTypes.Action(withCtx.Length).MakeGenericType(withCtx)
             : DelegateTypes.Func(withCtx.Length).MakeGenericType(withCtx.Append(m.ReturnType).ToArray());
-        var d = Bind(m.CreateDelegate(inner) , ps , m.ReturnType , home);
+        var d = Bind(m.CreateDelegate(inner) , ps , m.ReturnType , home , false);
         return d.GetType() == delegateType ? d : Delegate.CreateDelegate(delegateType , d.Target , d.Method);
     }
 
     /// <summary>첫 매개변수로 문맥을 받는 델리게이트 → 문맥을 스스로 찾는 델리게이트</summary>
-    public static Delegate Bind(Delegate target , Type[] ps , Type result , object home)
+    public static Delegate Bind(Delegate target , Type[] ps , Type result , object home , bool restore)
     {
         var wrapper = result != typeof(void) ? Arity.ContextFunc[ps.Length].MakeGenericType(ps.Append(result).ToArray())
             : ps.Length == 0 ? Arity.ContextAction[0] : Arity.ContextAction[ps.Length].MakeGenericType(ps);
         var bound = (ContextBound)Activator.CreateInstance(wrapper)!;
         bound.Home = home;
-        return bound.Make(target);
+        if (home is ExecContext { Program: { HasThreads: false } } main)
+            bound.Only = main;
+        return bound.Make(target , restore);
     }
 }
 
