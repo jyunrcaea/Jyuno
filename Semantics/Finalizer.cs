@@ -894,8 +894,9 @@ sealed class Finalizer
                         error(c.Pos , $"'{c.Library!.FullName}'을(를) ({string.Join(", " , c.TypeArgs!.Select(t => t.Find().Show()))})(으)로 부를수 없습니다.");
                 }
                 c.Method = m;
-                var ps = m.GetParameters();
+                var ps = c.Overload!.AllParameters(m);
                 int skip = o.Hidden;
+                c.NullCheck = o.Instance && !m.DeclaringType!.IsValueType;
                 for (int i = 0 ; i < c.Args.Count ; i++)
                 {
                     var x = X(c.Args[i]);

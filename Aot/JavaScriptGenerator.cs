@@ -1697,6 +1697,15 @@ sealed class JavaScriptGenerator
                     (Effects.Of(c) & Effect.Calls) == 0 || !(takesFunction(o , m) || objectCalls) ? $"{name}({types}{string.Join(", " , list)})" : withDepth(list , c.Args , a => $"{name}({types}{a})");
                 if (o.Variadic)
                     return $"($c.depth = $d, {hostFunction(c.Library!)}([{string.Join(", " , list)}]))";
+                if (o.Instance)
+                {
+                    // 호스트 객체의 멤버: 호스트가 준 JavaScript 객체의 같은 이름
+                    string receiver = c.NullCheck ? $"({list[0]} ?? {fail("'null'" , typeof(object))})" : list[0];
+                    list.RemoveAt(0);
+                    if (m.IsSpecialName)
+                        return m.ReturnType == typeof(void) ? $"({receiver}.{m.Name.Substring(4)} = {list[0]})" : $"{receiver}.{m.Name.Substring(4)}";
+                    return withDepth(list , c.Args.Skip(1).ToList() , a => $"{receiver}.{m.Name}({a})");
+                }
                 if (o.Host || o.Target is not null || !standard(m))
                     return make(hostFunction(c.Library!));
                 if (m.DeclaringType == typeof(ThreadLibrary) || m.DeclaringType == typeof(ThreadingLibrary))

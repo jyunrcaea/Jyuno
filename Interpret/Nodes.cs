@@ -732,6 +732,14 @@ sealed class FunctionValueNode<D> : Node<D> where D : Delegate
 
 // ================= 멤버와 인덱스 =================
 
+/// <summary>호스트 객체의 메서드를 부르기 전에 받는 객체가 null인지 확인</summary>
+sealed class NotNull<T> : Node<T>
+{
+    readonly Node<T> value;
+    public NotNull(Node value) => this.value = (Node<T>)value;
+    public override T Eval(Frame f) => value.Eval(f) ?? throw new NullReferenceException();
+}
+
 sealed class Getter<S, R> : Node<R>
 {
     readonly Node<S> x;

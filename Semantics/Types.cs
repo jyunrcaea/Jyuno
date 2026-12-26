@@ -182,6 +182,8 @@ public sealed class ClrType : JType
     /// <summary>제네릭이면 정의 (Dictionary&lt;,&gt;), 아니면 그 타입</summary>
     public Type Definition { get; }
     public IReadOnlyList<JType> Args { get; }
+    /// <summary>타입 인자가 모두 정해짐</summary>
+    public bool Closed => Args.All(a => a.Find() is not TypeVar);
     /// <summary>정해진 .NET 타입</summary>
     public Type Type => Clr;
     public override Type Clr => Args.Count == 0 ? Definition : Definition.MakeGenericType(Args.Select(a => a.Find().Clr).ToArray());

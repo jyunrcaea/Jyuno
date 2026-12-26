@@ -100,6 +100,9 @@ sealed partial class Checker
                     return callUserMember(target , ut , m , call.Args , c , call.Pos);
                 if (!noTypeArgs(m.TypeArgs , m.Name , c , m.Pos))
                     return bindAll(call.Args , c , call.Pos , m.Name);
+                // 프로퍼티에 담긴 함수 값을 부름
+                if (hostMember(target.Type , m.Name)?.Get is LibraryFunctionSymbol get)
+                    return invokeDelegate(callLibrary(get , withReceiver(target , Array.Empty<Expr>()) , c , m.Pos , null) , call.Args , c , call.Pos);
                 if (extension(target , m.Name) is LibraryFunctionSymbol ext)
                     return callLibrary(ext , withReceiver(target , call.Args) , c , call.Pos , expected);
                 var callee = bindMember(target , m.Name , false , c , m.Pos);
@@ -169,9 +172,15 @@ sealed partial class Checker
         if (receiver is BError || t is TypeVar or NullableType or FuncType || Unifier.IsVoid(t))
             return null;
         var extensions = program.Runtime.Extensions;
-        if (extensions.Count == 0)
-            return null;
         LibraryFunctionSymbol? result = null;
+        // 호스트 객체의 메서드가 먼저
+        if (hostMember(t , name)?.Call is LibraryFunctionSymbol own)
+        {
+            result = new LibraryFunctionSymbol { Name = own.Name , FullName = own.FullName };
+            result.Overloads.AddRange(own.Overloads);
+        }
+        if (extensions.Count == 0)
+            return result;
         foreach (var key in extensionKeys(t))
         {
             if (!extensions.TryGetValue(key , out var namespaces))

@@ -910,6 +910,7 @@ sealed class JitCompiler : Backend
         }
     }
 
+    static readonly MethodInfo hostNotNull = typeof(Values).GetMethod(nameof(Values.NotNull))!;
     static readonly MethodInfo trackOf = typeof(Memory).GetMethod(nameof(Memory.Track))!;
     static readonly MethodInfo concatStrings = typeof(Values).GetMethod(nameof(Values.ConcatStrings))!;
     static readonly MethodInfo concatObjects = typeof(Values).GetMethod(nameof(Values.Concat))!;
@@ -1022,6 +1023,10 @@ sealed class JitCompiler : Backend
                 var m = c.Method!;
                 if (o.Target is not null)
                     return guarded(args , xs => E.Invoke(E.Constant(o.Target) , xs));
+                if (c.NullCheck)
+                    args[0] = E.Call(hostNotNull.MakeGenericMethod(args[0].Type) , args[0]);
+                if (o.Instance)
+                    return guarded(args , xs => E.Call(xs.First() , m , xs.Skip(1)));
                 if (o.Host)
                     return guarded(args , xs => E.Call(m , xs));
                 return E.Call(m , args);

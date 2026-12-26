@@ -103,6 +103,8 @@ sealed partial class Checker
                 }
                 if (target is not BError && !noTypeArgs(m.TypeArgs , m.Name , c , m.Pos))
                     return bad(e);
+                if (!m.NullConditional && hostMember(target.Type , m.Name)?.Get is LibraryFunctionSymbol get)
+                    return callLibrary(get , withReceiver(target , Array.Empty<Expr>()) , c , m.Pos , expected);
                 // 값의 멤버가 먼저, 없으면 멤버 호출 (x.F는 F x)
                 if (!m.NullConditional && memberType(target.Type.Find() , m.Name) is null && extension(target , m.Name) is LibraryFunctionSymbol ext)
                     return callLibrary(ext , withReceiver(target , Array.Empty<Expr>()) , c , m.Pos , expected);
@@ -430,6 +432,8 @@ sealed partial class Checker
             if (t is TypeVar { Nullable: true })
                 inner = nonNull(target.Type)?.Find() ?? inner;
             var member = memberType(inner , name);
+            if (hostMember(inner , name)?.Get is LibraryFunctionSymbol get)
+                return readUnlessNull(target , inner , get , c , pos);
             if (member is null)
             {
                 if (extension(new BLiteral { Type = inner , Pos = pos } , name) is not null)
@@ -453,14 +457,88 @@ sealed partial class Checker
         {
             var inside = Unifier.Underlying(t);
             bool nullable = t is NullableType;
-            error(c , pos , nullable && memberType(inside , name) is not null
+            var host = hostMember(inside , name);
+            error(c , pos , host is { Get: null , Set: not null }
+                    ? $"'{host.FullName}'은(는) 쓰기만 할수 있습니다."
+                : nullable && (memberType(inside , name) is not null || host?.Get is not null)
                     ? $"null일수 있는 값('{t.Show()}')의 멤버는 '?.{name}'로 쓰거나 null을 먼저 확인하세요."
                 : nullable && extension(new BLiteral { Type = inside , Pos = pos } , name) is not null
                     ? $"null일수 있는 값('{t.Show()}')에는 '.{name}'을(를) 쓸수 없습니다. null을 먼저 확인하세요."
-                : $"'{t.Show()}'에는 '{name}'이(가) 없습니다." + listHint(t , name) , nullable && memberType(inside , name) is not null ? JyunoErrorCode.NullableValue : JyunoErrorCode.UndefinedName);
+                : $"'{t.Show()}'에는 '{name}'이(가) 없습니다." + listHint(t , name) + hiddenHint(inside , name) ,
+                nullable && (memberType(inside , name) is not null || host is not null) ? JyunoErrorCode.NullableValue : JyunoErrorCode.UndefinedName);
             return bad(new NameExpr { Name = name , Pos = pos });
         }
         return new BMember { Target = target , Name = name , Type = mt , Pos = pos };
+    }
+
+    // ---------- 호스트 객체의 멤버 (JyunoMemberAttribute) ----------
+
+    /// <summary>호스트가 표시한 프로퍼티나 메서드 (없으면 null)</summary>
+    Library.HostMember? hostMember(JType type , string name) =>
+        type.Find() is ClrType { Closed: true } t ? program.Runtime.Registry.Members.Find(t.Clr , name) : null;
+
+    // C#에는 있는데 표시하지 않은 멤버: 호스트를 만드는 사람이 이유를 알게 함
+    static string hiddenHint(JType type , string name) =>
+        type.Find() is ClrType t && t.Definition.Assembly != typeof(Runtime).Assembly && t.Definition.Assembly != typeof(object).Assembly
+        && t.Definition.GetMember(name , System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance).Length > 0
+            ? " (C#의 멤버는 [JyunoMember]를 붙인 프로퍼티와 메서드만 보입니다)" : "";
+
+    // x?.Hp: 대상을 한번만 계산하고 null이면 null
+    BExpr readUnlessNull(BExpr target , JType inner , LibraryFunctionSymbol get , Ctx c , SourcePos pos)
+    {
+        Expr pre(BExpr e) => new PreboundExpr { Bound = e , Pos = pos };
+        var v = new VariableSymbol { Name = "tmp" , Type = target.Type , Scope = VarScope.Local , Owner = c.Body , Pos = pos , Unit = c.Unit };
+        c.Body.Locals.Add(v);
+        BVar read() => new() { Symbol = v , Type = v.Type , Pos = pos };
+        BExpr value = callLibrary(get , withReceiver(new BConvert { Operand = read() , Type = inner , Explicit = true , Narrowed = true , Pos = pos } , Array.Empty<Expr>()) , c , pos , null);
+        if (value.Type.Find() is not NullableType)
+            value = new BConvert { Operand = value , Type = new NullableType(value.Type) , Pos = pos };
+        Expr none() => new LiteralExpr { Kind = LiteralKind.Null , Text = "null" , Pos = pos };
+        var body = bindExpr(new ConditionalExpr {
+            Condition = new BinaryExpr { Op = BinaryOp.Ne , Left = pre(read()) , Right = none() , Pos = pos } , WhenTrue = pre(value) , WhenFalse = none() , Pos = pos ,
+        } , c);
+        return new BLet { Symbol = v , Value = target , Body = body , Type = body.Type , Pos = pos };
+    }
+
+    /// <summary>x.Hp = v: 호스트 객체의 프로퍼티에 대입 (쓰는 함수를 부름). 복합 대입은 대상을 한번만 계산</summary>
+    BStmt? assignHostMember(AssignStmt a , MemberExpr m , BExpr target , Library.HostMember member , Ctx c)
+    {
+        Expr pre(BExpr e) => new PreboundExpr { Bound = e , Pos = e.Pos };
+        string? problem = member.Call is not null ? $"메서드 '{member.FullName}'에는 대입할수 없습니다."
+            : member.Set is null ? $"'{member.FullName}'은(는) 읽기 전용입니다."
+            : target.Type.Find() is ClrType { Definition.IsValueType: true } ? $"'{member.FullName}'에는 대입할수 없습니다. (.NET 구조체는 값을 복사해서 받으므로 원래 값이 바뀌지 않음)"
+            : a.Op is not null && member.Get is null ? $"'{member.FullName}'은(는) 쓰기만 할수 있어서 복합 대입을 쓸수 없습니다." : null;
+        if (problem is not null)
+        {
+            error(c , a.Pos , problem , JyunoErrorCode.ReadOnly);
+            bindExpr(a.Value , c);
+            return null;
+        }
+        var type = paramType(member.Set!.Overloads[0].Parameters[1] , null);
+        BStmt? write(BExpr receiver , BExpr value)
+        {
+            if (Unifier.IsVoid(value.Type))
+            {
+                error(c , a.Value.Pos , "반환값이 없는 함수의 결과는 대입할수 없습니다." , JyunoErrorCode.TypeMismatch);
+                return null;
+            }
+            value = coerce(value , type , c , a.Value.Pos , "대입할 값");
+            return new BExprStmt { Expr = callLibrary(member.Set! , new[] { pre(receiver) , pre(value) } , c , a.Pos , null) , Line = a.Pos.Line };
+        }
+        if (a.Op is not BinaryOp op)
+            return write(target , bindExpr(a.Value , c , expected: type));
+        var v = new VariableSymbol { Name = "tmp" , Type = target.Type , Scope = VarScope.Local , Owner = c.Body , Pos = target.Pos , Unit = c.Unit };
+        c.Body.Locals.Add(v);
+        BVar read() => new() { Symbol = v , Type = v.Type , Pos = target.Pos };
+        var block = new BBlock { Line = a.Pos.Line };
+        block.Statements.Add(new BAssign { Target = read() , Value = target , Line = a.Pos.Line });
+        var current = callLibrary(member.Get! , new[] { pre(read()) } , c , m.Pos , null);
+        var right = bindExpr(a.Value , c);
+        var value = op == BinaryOp.Coalesce ? bindCoalesce(current , right , c , a.Pos) : binaryOp(op , current , right , c , a.Pos);
+        if (write(read() , compoundResult(op , value , right , current.Type , c , a.Pos)) is not BStmt set)
+            return null;
+        block.Statements.Add(set);
+        return block;
     }
 
     /// <summary>라이브러리 타입의 인덱서 (<see cref="Library.JyunoIndexerAttribute"/>, 없으면 null)</summary>

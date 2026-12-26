@@ -88,6 +88,32 @@ static class JsRunner
         return path;
     });
 
+    /// <summary>호스트 함수를 넣어서 실행하고 출력을 돌려줌 (Node.js가 없으면 null)</summary>
+    /// <param name="js"><see cref="JavaScriptOptions.Node"/>를 끄고 만든 코드</param>
+    /// <param name="host">host에 넣을 JavaScript 객체</param>
+    public static string? RunWithHost(string js , string host)
+    {
+        if (Node is null)
+            return null;
+        var folder = Path.Combine(Path.GetTempPath() , "jyuno-js-host-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(folder);
+        try
+        {
+            File.WriteAllText(Path.Combine(folder , "p.js") , js);
+            File.WriteAllText(Path.Combine(folder , "main.js") , "const P = require('./p.js');\nlet out = '';\nconst r = P.run({ write: (t) => { out += t; }, readLine: () => null, host: "
+                + host + " });\nprocess.stdout.write(r.status === 'ok' ? out : r.status + ': ' + r.message + '\\n' + out);\n");
+            var psi = new ProcessStartInfo(Node , "main.js") { WorkingDirectory = folder , RedirectStandardOutput = true , UseShellExecute = false , StandardOutputEncoding = Encoding.UTF8 };
+            using var p = Process.Start(psi)!;
+            string output = p.StandardOutput.ReadToEnd();
+            p.WaitForExit();
+            return output;
+        }
+        finally
+        {
+            Directory.Delete(folder , true);
+        }
+    }
+
     public static Result Run(string js , string input = "")
     {
         string driverFile = driverPath.Value;

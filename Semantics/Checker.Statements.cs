@@ -707,6 +707,13 @@ sealed partial class Checker
             }
             else if (obj is BError)
                 return null;
+            else if (obj is not null && hostMember(Unifier.Underlying(obj.Type.Find()) , m.Name) is Library.HostMember host)
+            {
+                if (obj.Type.Find() is not NullableType)
+                    return assignHostMember(a , m , obj , host , c);
+                error(c , m.Pos , $"null일수 있는 값('{obj.Type.Find().Show()}')의 멤버에는 대입할수 없습니다. null을 먼저 확인하세요." , JyunoErrorCode.NullableValue);
+                return null;
+            }
             else if (sym is PropertySymbol p)
             {
                 if (p.Setter is null)
@@ -725,7 +732,9 @@ sealed partial class Checker
             }
             else
             {
-                error(c , m.Pos , sym is null
+                error(c , m.Pos , obj?.Type.Find() is ClrType ct && hiddenHint(ct , m.Name) is { Length: > 0 } hidden
+                    ? $"'{ct.Show()}'에는 '{m.Name}'이(가) 없습니다." + hidden
+                    : sym is null
                     ? $"'.{m.Name}'에는 대입할수 없습니다. (2.0에서 점은 멤버 접근이라 'a.b = 3'은 변수 'a.b'를 만들지 않습니다)"
                     : $"'{m.Name}'에는 대입할수 없습니다." , JyunoErrorCode.ReadOnly);
                 return null;

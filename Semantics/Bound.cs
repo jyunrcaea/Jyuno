@@ -110,7 +110,7 @@ public sealed class BCall : BExpr
     public TypeSymbol? Interface;
     /// <summary>첫 인자가 받는 객체 (메서드와 생성자): 구조체여도 복사하거나 잘라내지 않음</summary>
     public bool Receiver;
-    /// <summary>Script 호출의 받는 객체가 null인지 인자보다 먼저 확인 (클래스 값, this 빼고)</summary>
+    /// <summary>받는 객체가 null인지 인자보다 먼저 확인 (Script: this가 아닌 클래스 값, Library: 호스트 객체의 메서드)</summary>
     public bool NullCheck;
 }
 

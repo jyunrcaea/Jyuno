@@ -71,11 +71,11 @@ static class LibraryLoader
 
     /// <summary>
     /// 반환값이 스크립트에 T?로 보이는지: where T : class인 T? (TryHead 같은 참조 타입 쪽 오버로드), 기본 라이브러리의 string? (Console.ReadLine).
-    /// 호스트가 등록한 함수의 string?는 string으로 보임
+    /// 호스트가 등록한 함수의 string?는 string으로 보임 (델리게이트에는 주석이 없을 때가 많음). 표시한 멤버(<see cref="JyunoMemberAttribute"/>)의 ?는 그대로 T?
     /// </summary>
     public static bool ReturnsNullable(MethodInfo m) => nullableReturns.GetOrAdd(m , _ =>
         nullableGeneric(m.ReturnType , m.ReturnParameter.CustomAttributes , m , 0)
-        || m.Module == typeof(LibraryLoader).Module && plainReference(m.ReturnType) && m.ReturnType != typeof(void) && annotatedNull(m.ReturnParameter));
+        || (m.Module == typeof(LibraryLoader).Module || !m.IsStatic) && plainReference(m.ReturnType) && m.ReturnType != typeof(void) && annotatedNull(m.ReturnParameter));
 
     /// <summary>Func&lt;..., U?&gt; 매개변수 (U는 where U : class): 함수가 U?를 돌려줌</summary>
     public static bool FuncReturnsNullable(ParameterInfo p)

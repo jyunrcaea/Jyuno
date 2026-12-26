@@ -27,7 +27,7 @@ sealed class CSharpGenerator
     /// <summary>최상위 코드만 쓰는 전역 변수 (그 메서드의 지역 변수로 둠)</summary>
     HashSet<VariableSymbol> topLocals = new();
     // 호스트가 넣은 것 (델리게이트 필드와 감싸는 메서드)
-    readonly Dictionary<LibraryOverload , string> hostCalls = new();
+    readonly Dictionary<(LibraryOverload, MethodInfo) , string> hostCalls = new();
     readonly Dictionary<(LibraryOverload, Type) , string> hostValues = new();
     readonly Dictionary<PropertySymbol , string> getters = new();
     readonly Dictionary<PropertySymbol , string> setters = new();
@@ -1231,8 +1231,14 @@ sealed class CSharpGenerator
                 var m = c.Method!;
                 if (o.Variadic)
                     return $"{hostCall(o , m , c.Library!)}(new object[] {{ {string.Join(", " , c.Args.Select(a => $"(object)({expr(a , body)})"))} }})";
-                var ps = o.NeedsContext ? m.GetParameters().Skip(1).ToArray() : m.GetParameters();
+                var ps = o.AllParameters(m).Skip(o.NeedsContext ? 1 : 0).ToArray();
                 string list = args(c.Args , body , ps);
+                if (c.NullCheck)
+                {
+                    list = $"global::Jyuno.Execution.Values.NotNull<{type(ps[0].ParameterType)}>({expr(c.Args[0] , body)})";
+                    if (c.Args.Count > 1)
+                        list += ", " + args(c.Args.Skip(1) , body , ps.Skip(1).ToArray());
+                }
                 if (o.NeedsContext)
                     list = list.Length == 0 ? body.Ctx : body.Ctx + ", " + list;
                 if (o.Target is not null || o.Host)
@@ -1267,11 +1273,11 @@ sealed class CSharpGenerator
     /// </summary>
     string hostCall(LibraryOverload o , MethodInfo m , LibraryFunctionSymbol f)
     {
-        if (hostCalls.TryGetValue(o , out var name))
+        if (hostCalls.TryGetValue((o, m) , out var name))
             return name;
         name = fresh("__h");
-        hostCalls[o] = name;
-        var ps = m.GetParameters();
+        hostCalls[(o, m)] = name;
+        var ps = o.AllParameters(m);
         var userParams = o.NeedsContext ? ps.Skip(1).ToArray() : ps;
         string ret = type(m.ReturnType);
         string call;
@@ -1283,6 +1289,15 @@ sealed class CSharpGenerator
             call = $"{field}(a0)";
             ps = new[] { ps[0] };
             ret = "object";
+        }
+        else if (o.Instance)
+        {
+            // 호스트 객체의 표시한 멤버 (받는 객체는 a0, 이미 멤버를 선언한 타입)
+            string member = m.IsSpecialName ? m.Name.Substring(4) : m.Name;
+            if (m.IsGenericMethod)
+                member += "<" + string.Join(", " , m.GetGenericArguments().Select(type)) + ">";
+            call = !m.IsSpecialName ? $"a0.@{member}({string.Join(", " , ps.Skip(1).Select((_ , i) => "a" + (i + 1)))})"
+                : m.ReturnType == typeof(void) ? $"a0.@{member} = a1" : $"a0.@{member}";
         }
         else if (o.Target is not null || !accessible(m))
         {

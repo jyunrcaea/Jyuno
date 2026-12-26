@@ -612,7 +612,9 @@ sealed class Interpreter : Backend
                 if (o.Variadic)
                     return new InvokeVariadic(o.Target! , args.ToArray());
                 var m = c.Method!;
-                var ps = m.GetParameters().Select(p => p.ParameterType).ToList();
+                var ps = o.AllParameters(m).Select(p => p.ParameterType).ToList();
+                if (c.NullCheck)
+                    args[0] = make(typeof(NotNull<>) , new[] { ps[0] } , args[0]);
                 if (o.NeedsContext)
                     args.Insert(0 , new CurrentContext());
                 var fn = o.Target ?? staticDelegate(m , ps);
@@ -652,11 +654,19 @@ sealed class Interpreter : Backend
         {
             if (!methods.TryGetValue(m , out var d))
             {
-                d = m.CreateDelegate(delegateType(ps , m.ReturnType));
+                var type = delegateType(ps , m.ReturnType);
+                d = m.IsStatic || !m.DeclaringType!.IsValueType ? m.CreateDelegate(type) : valueMember(m , ps , type);
                 methods[m] = d;
             }
             return d;
         }
+    }
+
+    // 호스트 구조체의 멤버: .NET은 구조체를 참조로 받는 델리게이트만 만들수 있어서, 값을 받아 부르는 코드를 만듦
+    static Delegate valueMember(MethodInfo m , List<Type> ps , Type type)
+    {
+        var args = ps.Select(p => System.Linq.Expressions.Expression.Parameter(p)).ToArray();
+        return System.Linq.Expressions.Expression.Lambda(type , System.Linq.Expressions.Expression.Call(args[0] , m , args.Skip(1)) , args).Compile();
     }
 
     /// <summary>라이브러리와 호스트 함수를 함수 값으로 (실행 문맥을 받는 함수는 <paramref name="home"/> 인스턴스의 문맥을 씀)</summary>

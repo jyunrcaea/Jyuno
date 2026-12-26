@@ -316,7 +316,11 @@ public sealed class LibraryOverload
     /// <summary>(실행 문맥 다음) 매개변수가 첫 타입 인자의 모양(TypeShape): 마무리 단계가 넣음</summary>
     public bool Shape;
     /// <summary>스크립트가 넣는 매개변수 (실행 문맥과 타입 모양은 뺌)</summary>
-    public ParameterInfo[] Parameters => Method.GetParameters().Skip(Hidden).ToArray();
+    public ParameterInfo[] Parameters => AllParameters(Method).Skip(Hidden).ToArray();
+    /// <summary>호스트 클래스의 인스턴스 메서드 (<see cref="Library.JyunoMemberAttribute"/>): 받는 객체가 첫 매개변수</summary>
+    public bool Instance => Target is null && !Method.IsStatic;
+    /// <summary>받는 객체와 숨은 매개변수까지 (<paramref name="m"/>: <see cref="Method"/>이거나 그 타입 인자를 정한 것)</summary>
+    public ParameterInfo[] AllParameters(MethodInfo m) => Instance ? m.GetParameters().Prepend(new Library.ReceiverParameter(m)).ToArray() : m.GetParameters();
     public int Hidden => (NeedsContext ? 1 : 0) + (Shape ? 1 : 0);
     /// <summary>꼭 넣어야 하는 인자의 개수 (끝에 이어진, C#의 기본값이 있는 매개변수는 뺄수 있음)</summary>
     public int Required

@@ -18,6 +18,9 @@ public static class Values
         System.Runtime.CompilerServices.Unsafe.As<T>(value);
 #endif
 
+    /// <summary>호스트 객체의 메서드를 부르기 전에 받는 객체가 null인지 확인</summary>
+    public static T NotNull<T>(T? value) where T : class => value ?? throw new NullReferenceException();
+
     /// <summary><see cref="Show"/>와 같음 (타입을 아는 값: 숫자를 상자에 담지 않음)</summary>
     public static string ShowOf<T>(T value)
     {
