@@ -29,9 +29,12 @@ sealed class ScriptProgram
         Conversion = runtime.Conversion;
         TrackMemory = runtime.MemoryLimit > 0;
         Root = runtime.Root.Clone(null);
-        Context = new ExecContext(runtime) { Program = this , Mode = mode };
+        Context = NewContext();
         HasThreads = Root.Members.TryGetValue("Jyuno" , out var jyuno) && jyuno is NamespaceSymbol ns && (ns.Members.ContainsKey("Thread") || ns.Members.ContainsKey("Threading"));
     }
+
+    /// <summary>새 인스턴스의 메인 문맥</summary>
+    public ExecContext NewContext() => new(Runtime) { Program = this , Mode = Mode };
 
     public readonly Runtime Runtime;
     public readonly ExecutionMode Mode;
@@ -44,8 +47,9 @@ sealed class ScriptProgram
     /// <summary>대화형 (조각마다 컴파일해서 앞 조각의 변수를 뒤 조각이 봄)</summary>
     public bool Interactive;
     public readonly NamespaceSymbol Root;
+    /// <summary>처음 인스턴스의 메인 문맥 (<see cref="Script.CreateInstance"/>는 새 문맥을 만듦)</summary>
     public readonly ExecContext Context;
-    /// <summary>스크립트가 스레드를 만들수 있음 (스레드 라이브러리를 넣음). 아니면 이 프로그램의 실행 문맥은 언제나 <see cref="Context"/> 하나</summary>
+    /// <summary>스크립트가 스레드를 만들수 있음 (스레드 라이브러리를 넣음). 아니면 인스턴스의 실행 문맥은 언제나 메인 문맥 하나</summary>
     public readonly bool HasThreads;
     // 검사기는 처음 컴파일할 때 만듦 (AOT로 만든 코드를 실행할 때는 만들지 않음)
     Checker? checkerInstance;
@@ -76,8 +80,6 @@ sealed class ScriptProgram
 
     /// <summary>실행 엔진 (Interpret 또는 JIT)</summary>
     public Backend Backend = null!;
-    /// <summary>실행 중이면 1 (한번에 한 실행만)</summary>
-    public int Running;
     /// <summary>constexpr 미리 계산에 쓰는 Interpret 엔진 (실행 엔진과 따로)</summary>
     public Interpret.Interpreter? FoldInterpreter;
     /// <summary>한번 컴파일하는 동안 미리 계산에 더 쓸수 있는 단계 (계산이 많은 코드의 컴파일이 끝나지 않는 것을 막음)</summary>
@@ -100,12 +102,17 @@ sealed class ScriptProgram
         }
     }
 
-    /// <summary>lock { } (대상 없음)이 쓰는 프로그램 하나의 잠금</summary>
-    public readonly object GlobalLock = new();
     /// <summary>검사와 마무리 (처음 부를 때, 실행 중 import, 호스트가 달라고 한 함수)는 한 스레드씩</summary>
     public readonly object CompileLock = new();
-    /// <summary>import한 파일의 실행은 한 스레드씩 (다른 스레드가 반쯤 실행한 파일을 보지 않게)</summary>
-    public readonly object ImportLock = new();
+
+    int slots;
+
+    /// <summary>전역 변수의 자리 (<see cref="ExecContext.Global"/>). 처음 쓸 때 정하고 다시 쓰지 않음 (REPL에서 되돌린 조각의 변수와 섞이지 않게)</summary>
+    public int SlotOf(VariableSymbol v)
+    {
+        lock (v)
+            return v.Slot >= 0 ? v.Slot : v.Slot = Interlocked.Increment(ref slots) - 1;
+    }
 
     // ---------- 컴파일 ----------
 
@@ -460,7 +467,7 @@ sealed class ScriptProgram
             if (found is null)
             {
                 EnsureFinalized(inst);
-                found = (D)Backend.GetDelegate(inst);
+                found = (D)Backend.GetDelegate(inst , this);
             }
             return found;
         };
@@ -591,9 +598,14 @@ sealed class ScriptProgram
 abstract class Backend
 {
     /// <summary>파일의 최상위 코드를 실행 (top-level의 return 값)</summary>
-    public abstract object? RunUnit(UnitInfo unit);
-    /// <summary>스크립트 함수를 델리게이트로 (호스트가 부를수 있음)</summary>
-    public abstract Delegate GetDelegate(FunctionInstance instance);
-    /// <summary>가상 함수 표에 넣는 델리게이트 (JIT는 첫 매개변수로 실행 문맥을 받음)</summary>
-    public virtual Delegate GetMethod(FunctionInstance instance) => GetDelegate(instance);
+    public abstract object? RunUnit(ExecContext ctx , UnitInfo unit);
+
+    /// <summary>인스턴스의 함수 값 (한 인스턴스에서는 언제나 같은 델리게이트). 호스트가 부를수 있음</summary>
+    public Delegate GetValue(FunctionInstance function , ExecContext ctx) => ctx.FunctionValue(function , home => GetDelegate(function , home));
+
+    /// <summary>스크립트 함수를 델리게이트로</summary>
+    /// <param name="home">부를 때 쓸 인스턴스 (<see cref="ExecContext.Of"/>에 넘기는 값)</param>
+    public abstract Delegate GetDelegate(FunctionInstance function , object home);
+    /// <summary>가상 함수 표에 넣는 델리게이트 (첫 매개변수로 실행 문맥을 받음). Interpret는 표를 쓰지 않음</summary>
+    public abstract Delegate GetMethod(FunctionInstance function);
 }

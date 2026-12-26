@@ -16,7 +16,6 @@ sealed class Interpreter : Backend
     readonly ExecContext ctx;
     readonly Dictionary<FunctionInstance , FunctionCode> codes = new();
     readonly Dictionary<UnitInfo , FunctionCode> unitCodes = new();
-    readonly Dictionary<FunctionInstance , Delegate> delegates = new();
     readonly Dictionary<MethodInfo , Delegate> methods = new();
 
     public Interpreter(ScriptProgram program , ExecContext ctx)
@@ -27,9 +26,7 @@ sealed class Interpreter : Backend
 
     // ================= 실행 =================
 
-    public override object? RunUnit(UnitInfo unit) => runUnit(ExecContext.Of(program) , unit);
-
-    object? runUnit(ExecContext ctx , UnitInfo unit)
+    public override object? RunUnit(ExecContext ctx , UnitInfo unit)
     {
         var code = UnitCode(unit);
         var frame = new Frame<object?>(code.SlotCount , ctx);
@@ -42,13 +39,13 @@ sealed class Interpreter : Backend
     /// <summary>import: 한번만 실행 (여러 스레드가 함께 import하면 한쪽이 다 실행할 때까지 기다림)</summary>
     public void RunImport(ExecContext ctx , UnitInfo unit)
     {
-        var gate = ctx.EnterLock(program.ImportLock);
+        var gate = ctx.EnterLock(ctx.Main.ImportLock);
         try
         {
             if (!ctx.Executed.Add(unit))
                 return;
             int line = ctx.Position;
-            runUnit(ctx , unit);
+            RunUnit(ctx , unit);
             ctx.Position = line;
         }
         finally
@@ -57,19 +54,15 @@ sealed class Interpreter : Backend
         }
     }
 
-    public override Delegate GetDelegate(FunctionInstance inst)
+    public override Delegate GetDelegate(FunctionInstance inst , object home)
     {
-        lock (delegates)
-        {
-            if (delegates.TryGetValue(inst , out var d))
-                return d;
-            var thunk = makeThunk(inst.FuncType , Code(inst));
-            thunk.Copies = inst.CopyParams;
-            d = thunk.Make();
-            delegates[inst] = d;
-            return d;
-        }
+        var thunk = makeThunk(inst.FuncType , Code(inst));
+        thunk.Copies = inst.CopyParams;
+        thunk.Home = home;
+        return thunk.Make();
     }
+
+    public override Delegate GetMethod(FunctionInstance inst) => throw new NotSupportedException();
 
     Thunk makeThunk(FuncType type , FunctionCode code)
     {
@@ -82,7 +75,6 @@ sealed class Interpreter : Backend
             thunkType = Arity.ThunkFunc[ps.Count].MakeGenericType(ps.Append(ret.Clr).ToArray());
         var thunk = (Thunk)Activator.CreateInstance(thunkType)!;
         thunk.Code = code;
-        thunk.Home = ctx;
         return thunk;
     }
 
@@ -334,7 +326,7 @@ sealed class Interpreter : Backend
                 var t = v.Clr;
                 var value = expr(a.Value , body);
                 if (v.Symbol.Scope == VarScope.Global)
-                    return makeS(typeof(AssignGlobal<>) , new[] { t } , globalCell(v.Symbol) , value);
+                    return makeS(typeof(AssignGlobal<>) , new[] { t } , program.SlotOf(v.Symbol) , value);
                 return makeS(typeof(AssignLocal<>) , new[] { t } , body.Slots[v.Symbol] , value);
             }
             case BProperty p:
@@ -384,12 +376,6 @@ sealed class Interpreter : Backend
         }
     }
 
-    static Cell globalCell(VariableSymbol v)
-    {
-        lock (v)
-            return v.Cell ??= Cell.Create(v.Type.Find().Clr);
-    }
-
     // ---------- 식 ----------
     Node expr(BExpr e , Body body)
     {
@@ -414,7 +400,7 @@ sealed class Interpreter : Backend
                 if (v.Symbol.Const && program.FoldInterpreter == this)
                     throw new JyunoException($"const '{v.Symbol.Name}'의 값을 아직 모릅니다. 쓰는 곳보다 위에 선언하세요.");
                 if (v.Symbol.Scope == VarScope.Global)
-                    return make(typeof(Global<>) , new[] { t } , globalCell(v.Symbol));
+                    return make(typeof(Global<>) , new[] { t } , program.SlotOf(v.Symbol));
                 return make(typeof(Local<>) , new[] { t } , body.Slots[v.Symbol]);
             case BProperty p:
                 if (p.Symbol.IsConstant)
@@ -446,9 +432,13 @@ sealed class Interpreter : Backend
             case BCall call:
                 return this.call(call , body);
             case BFuncValue fv:
-                if (fv.Function is not null)
-                    return make(typeof(ScriptFunctionValue<>) , new[] { t } , this , fv.Function);
-                return make(typeof(Const<>) , new[] { t } , libraryValue(fv , t));
+            {
+                Func<ExecContext , Delegate>? create = fv.Function is { } function ? home => GetDelegate(function , home)
+                    : fv.Overload!.NeedsContext ? home => LibraryValue(fv , home) : null;
+                return create is null
+                    ? make(typeof(Const<>) , new[] { t } , LibraryValue(fv , program))
+                    : make(typeof(FunctionValueNode<>) , new[] { t } , fv.Function , create);
+            }
             case BLambda l:
                 return lambda(l , body);
             case BMember m:
@@ -669,17 +659,19 @@ sealed class Interpreter : Backend
         }
     }
 
-    Delegate libraryValue(BFuncValue fv , Type delegateType)
+    /// <summary>라이브러리와 호스트 함수를 함수 값으로 (실행 문맥을 받는 함수는 <paramref name="home"/> 인스턴스의 문맥을 씀)</summary>
+    public static Delegate LibraryValue(BFuncValue fv , object home)
     {
         var o = fv.Overload!;
         var m = fv.Method!;
+        var delegateType = fv.Clr;
         if (o.Target is not null)
         {
             if (o.NeedsContext)
                 throw new NotSupportedException("실행 문맥을 받는 호스트 함수는 함수 값으로 쓸수 없습니다.");
             return o.Target.GetType() == delegateType ? o.Target : Delegate.CreateDelegate(delegateType , o.Target.Target , o.Target.Method);
         }
-        return o.NeedsContext ? ContextBound.Create(m , delegateType , program) : m.CreateDelegate(delegateType);
+        return o.NeedsContext ? ContextBound.Create(m , delegateType , home) : m.CreateDelegate(delegateType);
     }
 
     Node lambda(BLambda l , Body body)

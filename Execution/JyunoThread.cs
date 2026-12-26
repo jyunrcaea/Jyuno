@@ -44,7 +44,7 @@ public sealed class JyunoThread
 
     public void Run()
     {
-        var root = parent.Program.Context;   // 메인 문맥이 모든 스레드를 기억함
+        var root = parent.Main;   // 메인 문맥이 모든 스레드를 기억함
         lock (root.Threads)
         {
             lock (gate)

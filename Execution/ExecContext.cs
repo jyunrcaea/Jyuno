@@ -14,6 +14,7 @@ public sealed class ExecContext
 {
     internal ExecContext(Runtime runtime)
     {
+        Main = this;
         Runtime = runtime;
         Out = runtime.Out;
         In = runtime.In;
@@ -51,18 +52,90 @@ public sealed class ExecContext
     internal ScriptProgram Program = null!;
     internal ExecutionMode Mode;
 
+    // ---------- 인스턴스 (한번 컴파일한 것을 따로 실행하는 상태 하나) ----------
+    // 컴파일한 코드는 프로그램에 하나이고, 전역 변수와 잠금, 함수 값은 인스턴스마다 있음 (Script.CreateInstance)
+
+    /// <summary>이 문맥이 속한 인스턴스의 메인 문맥 (메인이면 자기 자신). 인스턴스의 상태를 가짐</summary>
+    internal ExecContext Main { get; private set; }
+    /// <summary>실행 중이면 1 (한 인스턴스는 한번에 한 실행만, 메인 문맥에만)</summary>
+    internal int Running;
+    /// <summary>import한 파일의 실행은 한 스레드씩 (다른 스레드가 반쯤 실행한 파일을 보지 않게, 메인 문맥에만)</summary>
+    internal readonly object ImportLock = new();
+    readonly object globalLock = new();
+    // 이 인스턴스의 함수 값과 호스트에 준 델리게이트 (메인 문맥에만)
+    readonly Dictionary<object , Delegate> values = new();
+
+    /// <summary>이 인스턴스의 함수 값 (처음이면 만들고, 그 뒤로는 언제나 같은 델리게이트)</summary>
+    internal Delegate FunctionValue(object key , Func<ExecContext , Delegate> make)
+    {
+        var all = Main.values;
+        lock (all)
+            if (all.TryGetValue(key , out var found))
+                return found;
+        // 잠금 밖에서 만듦 (컴파일하면서 다른 잠금을 잡음)
+        var made = make(Main);
+        lock (all)
+            return all.TryGetValue(key , out var first) ? first : all[key] = made;
+    }
+
+    // 전역 변수의 저장소 (VariableSymbol.Slot 순서, 처음 쓸 때 만듦). 스레드의 문맥은 메인의 배열을 함께 보고, 늘어나면 다시 받음
+    Cell?[] globals = Array.Empty<Cell?>();
+    readonly object slotLock = new();
+
+    /// <summary>전역 변수의 저장소</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal Cell<T> Global<T>(int slot)
+    {
+        var all = globals;
+        if ((uint)slot < (uint)all.Length && all[slot] is Cell<T> cell)
+            return cell;
+        return newGlobal<T>(slot);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    Cell<T> newGlobal<T>(int slot) => (Cell<T>)GlobalCell(slot , typeof(T));
+
+    internal Cell GlobalCell(int slot , Type type)
+    {
+        lock (Main.slotLock)
+        {
+            var all = Main.globals;
+            if (slot >= all.Length)
+                Array.Resize(ref all , Math.Max(slot + 1 , all.Length * 2));
+            var cell = all[slot] ??= Cell.Create(type);
+            Main.globals = globals = all;
+            return cell;
+        }
+    }
+
+    /// <summary>전역 변수를 모두 처음 값으로</summary>
+    internal void ResetGlobals()
+    {
+        lock (Main.slotLock)
+            foreach (var cell in Main.globals)
+                cell?.Reset();
+    }
+
     // 호출 깊이는 실행 문맥(스레드)마다
     int depth;
 
     // 이 OS 스레드에서 지금 스크립트를 실행하는 문맥 (스레드마다 다른 ExecContext)
     [ThreadStatic] static ExecContext? current;
 
-    /// <summary>지금 스레드에서 이 프로그램을 실행하는 문맥 (없으면 프로그램의 기본 문맥)</summary>
+    /// <summary>지금 스레드에서 이 인스턴스를 실행하는 문맥 (없으면 그 메인 문맥)</summary>
+    /// <param name="home">인스턴스의 메인 문맥. 프로그램이면 지금 실행하는 인스턴스 (없으면 처음 인스턴스)</param>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static ExecContext Of(object program)
+    public static ExecContext Of(object home)
     {
         var c = current;
-        return c is not null && ReferenceEquals(c.Program , program) ? c : ((ScriptProgram)program).Context;
+        return c is not null && ReferenceEquals(c.Main , home) ? c : elsewhere(home);
+    }
+
+    static ExecContext elsewhere(object home)
+    {
+        if (home is ExecContext main)
+            return main;
+        return current is { } c && ReferenceEquals(c.Program , home) ? c : ((ScriptProgram)home).Context;
     }
 
     internal static ExecContext? Current { get => current; set => current = value; }
@@ -86,14 +159,33 @@ public sealed class ExecContext
         yieldDepth = lockDepth = 0;
         long memory = Runtime.MemoryLimit;
         bool wasMetered = Meter is not null;
+        lastMemory = 0;
         Meter = memory > 0 ? new MemoryMeter(memory) : null;
         if (wasMetered != Meter is not null)
             Memory.Metering(Meter is not null);
         updateChecks();
     }
 
+    /// <summary>
+    /// 실행이 끝남: 호스트가 실행 밖에서 부르는 함수가 끝난 실행의 토큰과 한도를 쓰지 않게 함
+    /// (토큰과 한도를 주려면 <see cref="Script.Call(Action, CancellationToken)"/>)
+    /// </summary>
+    internal void End()
+    {
+        watch(default);
+        Token = default;
+        lastMemory = MemoryUsed;
+        if (Meter is not null)
+        {
+            Meter = null;
+            Memory.Metering(false);
+        }
+        updateChecks();
+    }
+    long lastMemory;
+
     /// <summary>마지막 실행이 지금까지 만든 값의 어림 크기 (바이트, 한도가 꺼져 있으면 0)</summary>
-    internal long MemoryUsed => Meter?.Used ?? 0;
+    internal long MemoryUsed => Meter?.Used ?? lastMemory;
 
     void updateChecks()
     {
@@ -122,7 +214,7 @@ public sealed class ExecContext
         registration = token.CanBeCanceled ? token.Register(static c => ((ExecContext)c!).orChecks(LocalBit) , this , false) : default;
     }
 
-    /// <summary>실행이 끝남: 취소를 더 받지 않음</summary>
+    /// <summary>스레드가 끝남: 취소를 더 받지 않음</summary>
     internal void Unwatch() => watch(default);
 
     // ttl: 처음 몇 번은 시계를 직접 보고, 그래도 안 끝나면 타이머를 걸고 표시를 지움. 타이머가 없는 브라우저(스레드 하나)에서는 계속 시계를 봄
@@ -292,7 +384,8 @@ public sealed class ExecContext
         return o;
     }
 
-    public object GlobalLock => Program.GlobalLock;
+    /// <summary>대상 없는 <c>lock { }</c>의 잠금 (인스턴스마다 하나)</summary>
+    public object GlobalLock => Main.globalLock;
 
     public void ExitLock(object o)
     {
@@ -309,7 +402,7 @@ public sealed class ExecContext
             In = TextReader.Synchronized(In);
             outSynchronized = true;
         }
-        var c = new ExecContext(Runtime) { Program = Program , Mode = Mode , Thread = thread };
+        var c = new ExecContext(Runtime) { Program = Program , Mode = Mode , Thread = thread , Main = Main , globals = Main.globals };
         c.Token = Token;
         c.Out = Out;
         c.In = In;

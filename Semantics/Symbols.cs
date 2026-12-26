@@ -81,8 +81,7 @@ public sealed class VariableSymbol : Symbol
     public SourcePos Pos;
     public UnitInfo? Unit;
     /// <summary>전역 변수의 저장소 (실행 준비 때 만듦)</summary>
-    public Execution.Cell? Cell;
-    /// <summary>실행 엔진이 쓰는 자리 번호</summary>
+    /// <summary>전역 변수의 자리 (<see cref="ScriptProgram.SlotOf"/>), 아직 안 정했으면 -1</summary>
     public int Slot = -1;
 }
 

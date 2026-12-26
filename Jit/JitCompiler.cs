@@ -20,14 +20,11 @@ sealed class JitCompiler : Backend
     readonly Dictionary<UnitInfo , Func<ExecContext , object?>> units = new();
     readonly Dictionary<MethodInfo , Delegate> methods = new();
 
-    public JitCompiler(ScriptProgram program , ExecContext ctx)
-    {
-        this.program = program;
-    }
+    public JitCompiler(ScriptProgram program) => this.program = program;
 
     // ================= 실행 =================
 
-    public override object? RunUnit(UnitInfo unit)
+    public override object? RunUnit(ExecContext ctx , UnitInfo unit)
     {
         Func<ExecContext , object?> run;
         lock (units)
@@ -38,22 +35,20 @@ sealed class JitCompiler : Backend
                 units[unit] = run;
             }
         }
-        var ctx = ExecContext.Of(program);
         ctx.Position = unit.Base;
         return run(ctx);
     }
 
     /// <summary>import: 한번만 실행 (여러 스레드가 함께 import하면 한쪽이 다 실행할 때까지 기다림)</summary>
-    public void RunImport(UnitInfo unit)
+    public void RunImport(ExecContext ctx , UnitInfo unit)
     {
-        var ctx = ExecContext.Of(program);
-        var gate = ctx.EnterLock(program.ImportLock);
+        var gate = ctx.EnterLock(ctx.Main.ImportLock);
         try
         {
             if (!ctx.Executed.Add(unit))
                 return;
             int position = ctx.Position;
-            RunUnit(unit);
+            RunUnit(ctx , unit);
             ctx.Position = position;
         }
         finally
@@ -62,10 +57,21 @@ sealed class JitCompiler : Backend
         }
     }
 
-    public void RunImportPath(string path , UnitInfo importer) => RunImport(program.ImportAtRunTime(path , importer));
+    public void RunImportPath(ExecContext ctx , string path , UnitInfo importer) => RunImport(ctx , program.ImportAtRunTime(path , importer));
 
     /// <summary>함수 값과 호스트에 주는 델리게이트 (실행 문맥을 스스로 찾음)</summary>
-    public override Delegate GetDelegate(FunctionInstance inst) => CompileValue(inst);
+    public override Delegate GetDelegate(FunctionInstance inst , object home)
+    {
+        var ps = inst.ParamTypes.Select(p => p.Clr).ToArray();
+        var type = inst.FuncType.Clr;
+        if (ps.Length <= ContextBound.MaxParams)
+        {
+            var d = ContextBound.Bind(compileValue(inst) , ps , inst.ReturnType.Clr , home);
+            return d.GetType() == type ? d : Delegate.CreateDelegate(type , d.Target , d.Method);
+        }
+        var args = ps.Select((p , i) => E.Parameter(p , "a" + i)).ToList();
+        return E.Lambda(type , E.Invoke(E.Constant(compileValue(inst)) , args.Prepend<E>(E.Call(ofMethod , E.Constant(home , typeof(object))))) , inst.Symbol.FullName , args).Compile();
+    }
 
     public override Delegate GetMethod(FunctionInstance inst) => Compile(inst);
 
@@ -105,22 +111,28 @@ sealed class JitCompiler : Backend
         }
     }
 
-    /// <summary>함수 값: 지금 스레드의 문맥을 찾아서 부름. 부르는 쪽(라이브러리, 호스트)이 오류를 잡아도 호출 깊이가 맞게 되돌림</summary>
-    public Delegate CompileValue(FunctionInstance inst)
+    /// <summary>함수 값의 코드 (인스턴스들이 함께 씀): 부르는 쪽(라이브러리, 호스트)이 오류를 잡아도 호출 깊이가 맞게 되돌림</summary>
+    Delegate compileValue(FunctionInstance inst)
     {
-        var type = inst.FuncType.Clr;
+        var type = directType(inst);
         var b = (IStrongBox)box(values , inst , type);
         lock (b)
         {
             if (b.Value is Delegate done)
                 return done;
             var direct = Compile(inst);
-            var ctx = E.Variable(typeof(ExecContext) , "ctx");
+            var summary = inst.Summary;
+            // 되돌릴 것도 복사할 것도 없으면 그대로
+            if (summary.Leaf && !summary.Throws && inst.CopyParams?.Contains(true) != true)
+            {
+                b.Value = direct;
+                return direct;
+            }
+            var ctx = E.Parameter(typeof(ExecContext) , "ctx");
             var ps = inst.ParamTypes.Select((p , i) => E.Parameter(p.Clr , "a" + i)).ToList();
             E call = E.Invoke(E.Constant(direct) , ps.Select((p , i) => inst.CopyParams?[i] == true ? E.Call(copyOf , p) : (E)p).Prepend(ctx));
-            var summary = inst.Summary;
-            var list = new List<E> { E.Assign(ctx , of()) };
-            var vars = new List<ParameterExpression> { ctx };
+            var list = new List<E>();
+            var vars = new List<ParameterExpression>();
             if (summary.Leaf && !summary.Throws)
                 list.Add(call);
             else
@@ -146,7 +158,7 @@ sealed class JitCompiler : Backend
                 list.Add(E.Assign(E.Field(ctx , positionField) , position));
                 list.Add(result ?? (E)E.Empty());
             }
-            var d = E.Lambda(type , E.Block(inst.ReturnType.Clr , vars , list) , inst.Symbol.FullName , ps).Compile();
+            var d = E.Lambda(type , E.Block(inst.ReturnType.Clr , vars , list) , inst.Symbol.FullName , ps.Prepend(ctx)).Compile();
             b.Value = d;
             return d;
         }
@@ -180,11 +192,10 @@ sealed class JitCompiler : Backend
         var after = new List<E>();
         foreach (var g in promoted)
         {
-            var cell = E.Field(E.Constant(cellOf(g)) , "Value");
             var p = body.Declare(g);
             body.Locals.Add(p);
-            before.Add(E.Assign(p , cell));
-            after.Add(E.Assign(cell , p));
+            before.Add(E.Assign(p , global(g , body)));
+            after.Add(E.Assign(global(g , body) , p));
         }
         body.Depth = E.Variable(typeof(int) , "depth");
         E code = E.Block(typeof(void) , block(unit.Block , body) , E.Label(body.ReturnLabel));
@@ -247,6 +258,19 @@ sealed class JitCompiler : Backend
             return p;
         }
 
+        /// <summary>인스턴스마다 다른 값: 반복 안에서 쓰면 들어올 때 한번만 읽음</summary>
+        public E PerInstance(object key , E value)
+        {
+            if (Loops.Count == 0 && !hoisted.ContainsKey(key))
+                return value;
+            if (!hoisted.TryGetValue(key , out var p))
+            {
+                hoisted[key] = p = E.Variable(value.Type , "h" + hoisted.Count);
+                Hoisted.Add((p, value));
+            }
+            return p;
+        }
+
         public ParameterExpression Declare(VariableSymbol v)
         {
             var p = E.Variable(v.Type.Find().Clr , v.Name);
@@ -279,8 +303,11 @@ sealed class JitCompiler : Backend
     static readonly MethodInfo tickMethod = method(nameof(ExecContext.TickAt) , typeof(int));
     static readonly MethodInfo ofMethod = method(nameof(ExecContext.Of) , typeof(object));
 
-    // 스레드를 만들수 없는 프로그램은 실행 문맥이 하나뿐이라서 찾지 않음
-    E of() => program.HasThreads ? E.Call(ofMethod , E.Constant(program , typeof(object))) : E.Constant(program.Context);
+    static readonly PropertyInfo mainProperty = typeof(ExecContext).GetProperty(nameof(ExecContext.Main) , BindingFlags.Instance | BindingFlags.NonPublic)!;
+    static readonly MethodInfo globalMethod = typeof(ExecContext).GetMethod(nameof(ExecContext.Global) , BindingFlags.Instance | BindingFlags.NonPublic)!;
+
+    // 인스턴스에서 지금 스레드의 문맥. 스레드를 만들수 없는 프로그램은 인스턴스의 문맥이 하나뿐이라서 찾지 않음
+    E of(E home) => program.HasThreads ? E.Call(ofMethod , home) : home;
     static E setPosition(int position , Body b) => E.Assign(E.Field(b.Ctx , positionField) , E.Constant(position));
     static E restoreDepth(Body b) => E.Assign(E.Property(b.Ctx , depthProperty) , b.Depth!);
 
@@ -326,7 +353,7 @@ sealed class JitCompiler : Backend
     }
 
     /// <summary>람다의 본문: 지금 스레드의 문맥을 찾고, 호출 깊이와 실행 위치를 되돌림</summary>
-    E lambdaBody(Body body , BLambda l)
+    E lambdaBody(Body body , BLambda l , E home)
     {
         locals(body , l.Body);
         body.Locals.Add(body.Ctx);
@@ -335,7 +362,7 @@ sealed class JitCompiler : Backend
             body.Depth = E.Variable(typeof(int) , "depth");
         var position = E.Variable(typeof(int) , "position");
         var code = block(l.Block , body);
-        var list = new List<E> { E.Assign(body.Ctx , of()) };
+        var list = new List<E> { E.Assign(body.Ctx , of(home)) };
         if (summary.Throws)
         {
             body.Locals.Add(position);
@@ -521,8 +548,8 @@ sealed class JitCompiler : Backend
             case BImport imp:
                 body.Position = -1;
                 if (imp.Unit is not null)
-                    return E.Call(E.Constant(this) , typeof(JitCompiler).GetMethod(nameof(RunImport))! , E.Constant(imp.Unit));
-                return E.Call(E.Constant(this) , typeof(JitCompiler).GetMethod(nameof(RunImportPath))! , expr(imp.Path! , body) , E.Constant(imp.Importer));
+                    return E.Call(E.Constant(this) , typeof(JitCompiler).GetMethod(nameof(RunImport))! , body.Ctx , E.Constant(imp.Unit));
+                return E.Call(E.Constant(this) , typeof(JitCompiler).GetMethod(nameof(RunImportPath))! , body.Ctx , expr(imp.Path! , body) , E.Constant(imp.Importer));
             default:
                 throw new InvalidOperationException("알수 없는 문장: " + s.GetType().Name);
         }
@@ -788,10 +815,11 @@ sealed class JitCompiler : Backend
             E.Invoke(E.Call(castDelegate.MakeGenericMethod(type) , method) , args)) , after , body);
     }
 
-    Cell cellOf(VariableSymbol v)
+    /// <summary>전역 변수 (지금 인스턴스의 것)</summary>
+    E global(VariableSymbol v , Body body)
     {
-        lock (v)
-            return v.Cell ??= Cell.Create(v.Type.Find().Clr);
+        var cell = E.Call(body.Ctx , globalMethod.MakeGenericMethod(v.Type.Find().Clr) , E.Constant(program.SlotOf(v)));
+        return E.Field(body.PerInstance(v , cell) , "Value");
     }
 
     E variable(VariableSymbol v , Body body)
@@ -801,7 +829,7 @@ sealed class JitCompiler : Backend
         // 최상위 코드만 쓰는 전역 변수는 지역 변수
         if (body.Vars.TryGetValue(v , out var local))
             return local;
-        return E.Field(body.Constant(cellOf(v)) , "Value");
+        return global(v , body);
     }
 
     // ================= 식 =================
@@ -870,9 +898,7 @@ sealed class JitCompiler : Backend
             case BCall call:
                 return this.call(call , body , after);
             case BFuncValue fv:
-                if (fv.Function is not null)
-                    return functionValue(fv.Function , body);
-                return E.Constant(libraryValue(fv , fv.Clr) , fv.Clr);
+                return functionValue(fv , body);
             case BLambda l:
                 return lambda(l , body);
             case BMember m:
@@ -1052,7 +1078,6 @@ sealed class JitCompiler : Backend
     }
 
     static readonly MethodInfo compileMethod = typeof(JitCompiler).GetMethod(nameof(Compile))!;
-    static readonly MethodInfo compileValue = typeof(JitCompiler).GetMethod(nameof(CompileValue))!;
 
     /// <summary>스크립트 함수를 바로 부르는 델리게이트 (처음이면 컴파일)</summary>
     E direct(FunctionInstance inst , Body body)
@@ -1062,31 +1087,29 @@ sealed class JitCompiler : Backend
         return E.Coalesce(E.Field(body.Constant(box(boxes , inst , type)) , "Value") , E.Convert(E.Call(E.Constant(this) , compileMethod , E.Constant(inst)) , type));
     }
 
-    /// <summary>스크립트 함수를 값으로 (처음이면 컴파일)</summary>
-    E functionValue(FunctionInstance inst , Body body)
+    /// <summary>함수를 값으로 (스크립트 함수는 처음이면 컴파일)</summary>
+    E functionValue(BFuncValue fv , Body body)
     {
-        var type = inst.FuncType.Clr;
-        return E.Coalesce(E.Field(body.Constant(box(values , inst , type)) , "Value") , E.Convert(E.Call(E.Constant(this) , compileValue , E.Constant(inst)) , type));
-    }
-
-    Delegate libraryValue(BFuncValue fv , Type delegateType)
-    {
-        var o = fv.Overload!;
-        var m = fv.Method!;
-        if (o.Target is not null)
-        {
-            if (o.NeedsContext)
-                throw new NotSupportedException("실행 문맥을 받는 호스트 함수는 함수 값으로 쓸수 없습니다.");
-            return o.Target.GetType() == delegateType ? o.Target : Delegate.CreateDelegate(delegateType , o.Target.Target , o.Target.Method);
-        }
-        return o.NeedsContext ? ContextBound.Create(m , delegateType , program) : m.CreateDelegate(delegateType);
+        Func<ExecContext , Delegate> make;
+        if (fv.Function is { } inst)
+            make = home => GetDelegate(inst , home);
+        else if (fv.Overload!.NeedsContext)
+            make = home => Interpreter.LibraryValue(fv , home);
+        else
+            return E.Constant(Interpreter.LibraryValue(fv , program) , fv.Clr);
+        var type = typeof(FunctionValue<>).MakeGenericType(fv.Clr);
+        return E.Call(body.Constant(Activator.CreateInstance(type , fv.Function , make)!) , type.GetMethod("Get")! , body.Ctx);
     }
 
     E lambda(BLambda l , Body outer)
     {
         var body = new Body(this , outer.Unit , l.Return.Find().Clr) { Parent = outer };
         var ps = l.Params.Select(p => body.Declare(p)).ToList();
-        return E.Lambda(l.Clr , lambdaBody(body , l) , "람다" , ps);
+        // 만든 인스턴스를 함께 붙잡음 (코드는 인스턴스들이 함께 씀)
+        var home = E.Variable(typeof(ExecContext) , "home");
+        return E.Block(l.Clr , new[] { home } ,
+            E.Assign(home , E.Property(outer.Ctx , mainProperty)) ,
+            E.Lambda(l.Clr , lambdaBody(body , l , home) , "람다" , ps));
     }
 
     E member(BMember m , Body body)

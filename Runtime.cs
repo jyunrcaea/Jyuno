@@ -300,17 +300,35 @@ public sealed class Runtime
 }
 
 /// <summary>컴파일한 스크립트. <see cref="Run"/>할 때마다 전역 변수를 처음 상태로 두고 처음부터 실행합니다.</summary>
-/// <remarks>한번에 한 실행만 됨 (전역 변수와 실행 상태를 함께 씀). 동시에 실행하려면 스레드마다 따로 컴파일하세요.</remarks>
+/// <remarks>
+/// 한 Script는 한번에 한 실행만 됨 (전역 변수와 실행 상태가 하나). 같은 스크립트를 여러 개 띄우거나 동시에 실행하려면
+/// <see cref="CreateInstance"/>로 상태를 따로 만드세요. 다시 컴파일하지 않습니다.
+/// </remarks>
 public sealed class Script
 {
-    internal Script(ScriptProgram program , UnitInfo unit)
+    internal Script(ScriptProgram program , UnitInfo unit) : this(program , unit , program.Context) { }
+
+    Script(ScriptProgram program , UnitInfo unit , ExecContext state)
     {
         this.program = program;
         this.unit = unit;
+        this.state = state;
     }
 
     readonly ScriptProgram program;
     readonly UnitInfo unit;
+    // 이 인스턴스의 전역 변수, 함수 값, 실행 상태
+    readonly ExecContext state;
+
+    /// <summary>
+    /// 컴파일한 코드는 함께 쓰고 실행 상태(전역 변수, 함수 값, import한 파일의 실행, 토큰과 한도)는 따로 가지는 새 인스턴스.
+    /// 전역 변수는 처음 값으로 시작하고, 서로 다른 인스턴스는 다른 스레드에서 동시에 실행할수 있습니다
+    /// </summary>
+    /// <remarks>
+    /// 호스트 함수와 출력은 같은 <see cref="Runtime"/>의 것을 함께 씀.
+    /// 스크립트가 직접 정의한 <c>ToString</c>이나 <c>==</c>를 호스트가 실행 밖에서 부르면 처음 인스턴스의 전역 변수를 봄 (<see cref="Call(Action, CancellationToken)"/> 안에서는 그 인스턴스의 것)
+    /// </remarks>
+    public Script CreateInstance() => new(program , unit , program.NewContext());
 
     public ExecutionMode Mode => program.Mode;
 
@@ -318,67 +336,95 @@ public sealed class Script
     public IReadOnlyList<Diagnostic> Warnings => program.WarningsFrom(0);
 
     /// <summary>마지막 실행이 만든 문자열, 배열, 컬렉션, 객체의 어림 크기 합계 (바이트, <see cref="Runtime.MemoryLimit"/>이 꺼져 있으면 0)</summary>
-    public long MemoryUsed => program.Context.MemoryUsed;
+    public long MemoryUsed => state.MemoryUsed;
 
     internal static Backend CreateBackend(ScriptProgram program) => program.Mode == ExecutionMode.Jit
-        ? new Jit.JitCompiler(program , program.Context)
+        ? new Jit.JitCompiler(program)
         : new Interpret.Interpreter(program , program.Context);
 
     /// <summary>실행하고 최상위의 return 값을 돌려줌</summary>
     /// <exception cref="InvalidOperationException">이 Script가 아직 실행 중 (다른 스레드나, 이 스크립트가 부른 호스트 함수에서)</exception>
     public object? Run(CancellationToken token = default)
     {
-        Enter(program);
-        try
-        {
-            var ctx = program.Context;
-            ctx.Begin(token);
-            foreach (var g in program.Globals)
-                g.Cell?.Reset();
-            return Finish(ctx , () => Execute(program , ctx , () => {
-                ctx.Executed.Add(unit);
-                return program.Backend.RunUnit(unit);
-            }));
-        }
-        finally
-        {
-            Volatile.Write(ref program.Running , 0);
-        }
-    }
-
-    /// <summary>실행을 시작함. 이미 실행 중이면 전역 변수와 실행 상태가 섞여서 틀린 값이 나오므로 오류</summary>
-    internal static void Enter(ScriptProgram program)
-    {
-        if (Interlocked.CompareExchange(ref program.Running , 1 , 0) != 0)
-            throw new InvalidOperationException("이미 실행 중입니다. 동시에 실행하려면 스레드마다 따로 컴파일하세요.");
+        return Start(state , token , fresh: true , () => {
+            state.Executed.Add(unit);
+            return program.Backend.RunUnit(state , unit);
+        });
     }
 
     /// <summary>
-    /// 메인이 끝나면 남은 스레드는 중지 (yield 밖을 실행중이면 yield에 오거나 끝날 때까지 기다림).
-    /// 메인이 오류 없이 끝났는데 Join하지 않은 스레드가 오류로 끝났으면 그 오류를 던짐 (메인의 오류가 먼저)
+    /// 실행이 끝난 뒤에 스크립트 함수를 부름: <c>script.Call(() => onTick(dt) , token)</c>.
+    /// <see cref="Run"/>처럼 부를 때마다 취소 토큰과 한도(<see cref="Runtime.MemoryLimit"/>, <see cref="Runtime.CallDepthLimit"/>)를 새로 받고,
+    /// 오류의 모양과 줄 번호도 <see cref="Run"/>과 같습니다. 전역 변수는 그대로 이어 씁니다
     /// </summary>
-    internal static object? Finish(ExecContext ctx , Func<object?> main)
+    /// <param name="body"><see cref="GetFunction"/>이나 호스트 함수로 받은 스크립트 함수를 부르는 코드</param>
+    /// <param name="token">취소하면 <paramref name="body"/>가 부른 스크립트가 멈추고 <see cref="OperationCanceledException"/></param>
+    /// <remarks>
+    /// 스크립트 함수를 그냥 부르면 끝난 실행의 토큰을 쓰지 않으므로 무한 반복을 멈출 방법이 없고 만든 값도 세지 않습니다.
+    /// 실행 중에 호스트 함수 안에서 부르는 콜백은 그 실행의 토큰과 한도를 쓰므로 Call 없이 바로 부르세요.
+    /// </remarks>
+    /// <exception cref="InvalidOperationException">이 Script가 아직 실행 중</exception>
+    public void Call(Action body , CancellationToken token = default)
     {
-        object? result;
-        try
-        {
-            result = main();
-        }
-        catch (Exception e)
-        {
-            ctx.FinishThreads(abort: e is JyunoLimitException);
-            throw;
-        }
-        finally
-        {
-            ctx.Unwatch();
-        }
-        if (ctx.FinishThreads() is Exception failure)
-            Errors.Throw(failure);
+        if (body is null)
+            throw new ArgumentNullException(nameof(body));
+        Start(state , token , fresh: false , () => {
+            body();
+            return null;
+        });
+    }
+
+    /// <summary><see cref="Call(Action, CancellationToken)"/>과 같고 <paramref name="body"/>의 값을 돌려줌</summary>
+    public T Call<T>(Func<T> body , CancellationToken token = default)
+    {
+        if (body is null)
+            throw new ArgumentNullException(nameof(body));
+        T result = default!;
+        Start(state , token , fresh: false , () => {
+            result = body();
+            return null;
+        });
         return result;
     }
 
-    internal static object? Execute(ScriptProgram program , ExecContext ctx , Func<object?> run)
+    /// <summary>
+    /// 인스턴스 하나의 실행 한 번. 이미 실행 중이면 전역 변수와 실행 상태가 섞여서 틀린 값이 나오므로 오류.
+    /// 메인이 끝나면 남은 스레드는 중지 (yield 밖을 실행중이면 yield에 오거나 끝날 때까지 기다림).
+    /// 메인이 오류 없이 끝났는데 Join하지 않은 스레드가 오류로 끝났으면 그 오류를 던짐 (메인의 오류가 먼저)
+    /// </summary>
+    /// <param name="ctx">인스턴스의 메인 문맥</param>
+    /// <param name="fresh">처음부터 (전역 변수를 처음 값으로 두고 import를 다시 실행)</param>
+    internal static object? Start(ExecContext ctx , CancellationToken token , bool fresh , Func<object?> main)
+    {
+        if (Interlocked.CompareExchange(ref ctx.Running , 1 , 0) != 0)
+            throw new InvalidOperationException("이미 실행 중입니다. 같은 스크립트를 동시에 실행하려면 CreateInstance로 인스턴스를 따로 만드세요.");
+        try
+        {
+            ctx.Begin(token , fresh);
+            if (fresh)
+                ctx.ResetGlobals();
+            object? result;
+            try
+            {
+                result = execute(ctx , main);
+            }
+            catch (Exception e)
+            {
+                ctx.FinishThreads(abort: e is JyunoLimitException);
+                throw;
+            }
+            if (ctx.FinishThreads() is Exception failure)
+                Errors.Throw(failure);
+            return result;
+        }
+        finally
+        {
+            ctx.End();
+            Volatile.Write(ref ctx.Running , 0);
+        }
+    }
+
+    static object? execute(ExecContext ctx , Func<object?> run)
     {
         int depth = ctx.Depth;
         var outer = ExecContext.Current;
@@ -403,24 +449,25 @@ public sealed class Script
     }
 
     /// <summary>전역 변수의 값 (실행한 뒤에 읽음)</summary>
-    public object? GetGlobal(string name) => global(name).Cell?.Get() ?? Values.DefaultBoxed(global(name).Type.Find().Clr);
+    public object? GetGlobal(string name) => global(name).Get();
 
     /// <summary>전역 변수에 값을 넣음 (타입이 맞아야 함)</summary>
-    public void SetGlobal(string name , object? value)
-    {
-        var v = global(name);
-        lock (v)
-            v.Cell ??= Cell.Create(v.Type.Find().Clr);
-        v.Cell.Set(value);
-    }
+    public void SetGlobal(string name , object? value) => global(name).Set(value);
 
-    VariableSymbol global(string name) =>
-        program.FindName(unit , name) is VariableSymbol { Scope: VarScope.Global , Const: false } v
-            ? v
+    Cell global(string name) =>
+        findName(name) is VariableSymbol { Scope: VarScope.Global , Const: false } v
+            ? state.GlobalCell(program.SlotOf(v) , v.Type.Find().Clr)
             : throw new ArgumentException($"전역 변수 '{name}'이(가) 없습니다.");
 
+    // 다른 인스턴스가 실행 중에 import를 컴파일하고 있을수 있음
+    Symbol? findName(string name)
+    {
+        lock (program.CompileLock)
+            return program.FindName(unit , name);
+    }
+
     /// <summary>
-    /// 스크립트 함수를 델리게이트로 (호스트가 콜백으로 부름). 타입을 적지 않은 함수는 <typeparamref name="TDelegate"/>의 타입으로 만듭니다.
+    /// 스크립트 함수를 델리게이트로 (호스트가 콜백으로 부름, 토큰과 한도를 주려면 <see cref="Call(Action, CancellationToken)"/> 안에서). 타입을 적지 않은 함수는 <typeparamref name="TDelegate"/>의 타입으로 만듭니다.
     /// </summary>
     /// <exception cref="ArgumentException">함수가 없거나 그 델리게이트로 쓸수 없음 (예외 없이 확인하려면 <see cref="TryGetFunction"/>)</exception>
     public TDelegate GetFunction<TDelegate>(string name) where TDelegate : Delegate =>
@@ -441,13 +488,15 @@ public sealed class Script
     {
         var ft = Unifier.FromClr(typeof(TDelegate) , null) as FuncType
             ?? throw new ArgumentException("Func<...> 또는 Action<...>이어야 합니다.");
-        var f = program.FindName(unit , name ?? throw new ArgumentNullException(nameof(name))) as FunctionSymbol;
+        var f = findName(name ?? throw new ArgumentNullException(nameof(name))) as FunctionSymbol;
         exists = f is not null;
         if (f is null)
             return null;
         // 이 타입의 인스턴스가 없으면 새로 만듦
-        var inst = f.Instances.FirstOrDefault(i => i.FuncType.Clr == typeof(TDelegate)) ?? program.InstantiateForHost(f , ft);
-        return inst is null ? null : (TDelegate)program.Backend.GetDelegate(inst);
+        FunctionInstance? inst;
+        lock (program.CompileLock)
+            inst = f.Instances.FirstOrDefault(i => i.FuncType.Clr == typeof(TDelegate)) ?? program.InstantiateForHost(f , ft);
+        return inst is null ? null : (TDelegate)program.Backend.GetValue(inst , state);
     }
 
     /// <summary>
@@ -528,22 +577,16 @@ public sealed class ReplSession
     /// <exception cref="InvalidOperationException">앞 조각이 아직 실행 중</exception>
     public object? Execute(string code , CancellationToken token = default)
     {
-        Script.Enter(program);
-        try
-        {
-            warnings = program.Warnings.Count;
-            var unit = program.CompileUnit(code , null , interactive: true , previous: last);
-            last = unit;
-            var ctx = program.Context;
-            ctx.Begin(token , fresh: false);
-            return Script.Finish(ctx , () => Script.Execute(program , ctx , () => {
-                ctx.Executed.Add(unit);
-                return program.Backend.RunUnit(unit);
-            }));
-        }
-        finally
-        {
-            Volatile.Write(ref program.Running , 0);
-        }
+        var ctx = program.Context;
+        // 실행 중에 컴파일하면 앞 조각이 쓰는 이름이 바뀜 (실행을 시작할 때도 확인함)
+        if (Volatile.Read(ref ctx.Running) != 0)
+            throw new InvalidOperationException("앞 조각이 아직 실행 중입니다.");
+        warnings = program.Warnings.Count;
+        var unit = program.CompileUnit(code , null , interactive: true , previous: last);
+        last = unit;
+        return Script.Start(ctx , token , fresh: false , () => {
+            ctx.Executed.Add(unit);
+            return program.Backend.RunUnit(ctx , unit);
+        });
     }
 }
