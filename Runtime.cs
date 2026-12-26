@@ -300,7 +300,7 @@ public sealed class Runtime
 }
 
 /// <summary>컴파일한 스크립트. <see cref="Run"/>할 때마다 전역 변수를 처음 상태로 두고 처음부터 실행합니다.</summary>
-/// <remarks>한 Script를 여러 스레드에서 동시에 실행하지 마세요 (전역 변수와 실행 상태를 함께 씀).</remarks>
+/// <remarks>한번에 한 실행만 됨 (전역 변수와 실행 상태를 함께 씀). 동시에 실행하려면 스레드마다 따로 컴파일하세요.</remarks>
 public sealed class Script
 {
     internal Script(ScriptProgram program , UnitInfo unit)
@@ -325,16 +325,32 @@ public sealed class Script
         : new Interpret.Interpreter(program , program.Context);
 
     /// <summary>실행하고 최상위의 return 값을 돌려줌</summary>
+    /// <exception cref="InvalidOperationException">이 Script가 아직 실행 중 (다른 스레드나, 이 스크립트가 부른 호스트 함수에서)</exception>
     public object? Run(CancellationToken token = default)
     {
-        var ctx = program.Context;
-        ctx.Begin(token);
-        foreach (var g in program.Globals)
-            g.Cell?.Reset();
-        return Finish(ctx , () => Execute(program , ctx , () => {
-            ctx.Executed.Add(unit);
-            return program.Backend.RunUnit(unit);
-        }));
+        Enter(program);
+        try
+        {
+            var ctx = program.Context;
+            ctx.Begin(token);
+            foreach (var g in program.Globals)
+                g.Cell?.Reset();
+            return Finish(ctx , () => Execute(program , ctx , () => {
+                ctx.Executed.Add(unit);
+                return program.Backend.RunUnit(unit);
+            }));
+        }
+        finally
+        {
+            Volatile.Write(ref program.Running , 0);
+        }
+    }
+
+    /// <summary>실행을 시작함. 이미 실행 중이면 전역 변수와 실행 상태가 섞여서 틀린 값이 나오므로 오류</summary>
+    internal static void Enter(ScriptProgram program)
+    {
+        if (Interlocked.CompareExchange(ref program.Running , 1 , 0) != 0)
+            throw new InvalidOperationException("이미 실행 중입니다. 동시에 실행하려면 스레드마다 따로 컴파일하세요.");
     }
 
     /// <summary>
@@ -406,21 +422,82 @@ public sealed class Script
     /// <summary>
     /// 스크립트 함수를 델리게이트로 (호스트가 콜백으로 부름). 타입을 적지 않은 함수는 <typeparamref name="TDelegate"/>의 타입으로 만듭니다.
     /// </summary>
-    public TDelegate GetFunction<TDelegate>(string name) where TDelegate : Delegate
+    /// <exception cref="ArgumentException">함수가 없거나 그 델리게이트로 쓸수 없음 (예외 없이 확인하려면 <see cref="TryGetFunction"/>)</exception>
+    public TDelegate GetFunction<TDelegate>(string name) where TDelegate : Delegate =>
+        find<TDelegate>(name , out bool exists) ?? throw new ArgumentException(exists
+            ? $"함수 '{name}'을(를) {typeof(TDelegate).Name}(으)로 쓸수 없습니다." : $"함수 '{name}'이(가) 없습니다.");
+
+    /// <summary>
+    /// <see cref="GetFunction"/>과 같지만 함수가 없거나 매개변수와 반환 타입이 맞지 않으면 예외 대신 false.
+    /// 스크립트가 선택해서 만드는 콜백(<c>OnStart</c> 등)을 찾을 때 씁니다
+    /// </summary>
+    public bool TryGetFunction<TDelegate>(string name , [NotNullWhen(true)] out TDelegate? function) where TDelegate : Delegate
     {
-        if (program.FindName(unit , name) is not FunctionSymbol f)
-            throw new ArgumentException($"함수 '{name}'이(가) 없습니다.");
+        function = find<TDelegate>(name , out _);
+        return function is not null;
+    }
+
+    TDelegate? find<TDelegate>(string name , out bool exists) where TDelegate : Delegate
+    {
         var ft = Unifier.FromClr(typeof(TDelegate) , null) as FuncType
             ?? throw new ArgumentException("Func<...> 또는 Action<...>이어야 합니다.");
-        var inst = f.Instances.FirstOrDefault(i => i.FuncType.Clr == typeof(TDelegate));
-        if (inst is null)
-        {
-            // 이 타입의 인스턴스를 새로 만듦
-            var r = program.InstantiateForHost(f , ft);
-            inst = r ?? throw new ArgumentException($"함수 '{name}'을(를) {typeof(TDelegate).Name}(으)로 쓸수 없습니다.");
-        }
-        return (TDelegate)program.Backend.GetDelegate(inst);
+        var f = program.FindName(unit , name ?? throw new ArgumentNullException(nameof(name))) as FunctionSymbol;
+        exists = f is not null;
+        if (f is null)
+            return null;
+        // 이 타입의 인스턴스가 없으면 새로 만듦
+        var inst = f.Instances.FirstOrDefault(i => i.FuncType.Clr == typeof(TDelegate)) ?? program.InstantiateForHost(f , ft);
+        return inst is null ? null : (TDelegate)program.Backend.GetDelegate(inst);
     }
+
+    /// <summary>
+    /// 스크립트가 선언한 함수 (선언한 순서). 네임스페이스 안의 것과 import한 파일의 것도 있고, 클래스의 메서드와 연산자 오버로드는 없습니다.
+    /// 실행 중에 불러온 import의 함수는 불러온 뒤에 들어옵니다
+    /// </summary>
+    public IReadOnlyList<ScriptFunction> Functions => program.FunctionsOf(unit);
+}
+
+/// <summary>스크립트가 선언한 함수의 모양 (<see cref="Script.Functions"/>)</summary>
+public sealed class ScriptFunction
+{
+    internal ScriptFunction(FunctionSymbol f)
+    {
+        Name = f.FullName;
+        Parameters = f.Decl.Params.Select((p , i) => new ScriptParameter(p.Name , (f.DeclaredParams[i]?.Find().Show() ?? p.Type?.ToString()) ?? "auto" , p.Default is not null)).ToArray();
+        ReturnType = (f.DeclaredReturn?.Find().Show() ?? f.Decl.ReturnType?.ToString()) ?? "auto";
+        TypeParameters = f.Decl.TypeParams.Select(t => t.Name).ToArray();
+    }
+
+    /// <summary><see cref="Script.GetFunction"/>에 넣는 이름 (네임스페이스 안이면 <c>Geo.Area</c>)</summary>
+    public string Name { get; }
+    public IReadOnlyList<ScriptParameter> Parameters { get; }
+    /// <summary>반환 타입 (스크립트의 표기, 적지 않았으면 auto)</summary>
+    public string ReturnType { get; }
+    /// <summary>제네릭 함수의 타입 매개변수 이름 (제네릭이 아니면 비어 있음)</summary>
+    public IReadOnlyList<string> TypeParameters { get; }
+
+    /// <summary>스크립트의 선언 모양: <c>int Add { int a, int b }</c></summary>
+    public override string ToString() => $"{ReturnType} {Name}{(TypeParameters.Count > 0 ? $"<{string.Join(", " , TypeParameters)}>" : "")}"
+        + (Parameters.Count > 0 ? $" {{ {string.Join(", " , Parameters)} }}" : "");
+}
+
+/// <summary><see cref="ScriptFunction"/>의 매개변수</summary>
+public sealed class ScriptParameter
+{
+    internal ScriptParameter(string name , string type , bool optional)
+    {
+        Name = name;
+        Type = type;
+        IsOptional = optional;
+    }
+
+    public string Name { get; }
+    /// <summary>타입 (스크립트의 표기, 적지 않았으면 auto)</summary>
+    public string Type { get; }
+    /// <summary>기본값이 있어서 스크립트에서 부를 때 뺄수 있음 (호스트의 델리게이트는 모든 인자를 넘김)</summary>
+    public bool IsOptional { get; }
+
+    public override string ToString() => $"{Type} {Name}";
 }
 
 /// <summary>
@@ -448,16 +525,25 @@ public sealed class ReplSession
     public long MemoryUsed => program.Context.MemoryUsed;
 
     /// <summary>조각을 실행. 마지막 문장이 값이면 그 값을 돌려줌 (컴파일 오류면 이 조각은 없던 것이 됨)</summary>
+    /// <exception cref="InvalidOperationException">앞 조각이 아직 실행 중</exception>
     public object? Execute(string code , CancellationToken token = default)
     {
-        warnings = program.Warnings.Count;
-        var unit = program.CompileUnit(code , null , interactive: true , previous: last);
-        last = unit;
-        var ctx = program.Context;
-        ctx.Begin(token , fresh: false);
-        return Script.Finish(ctx , () => Script.Execute(program , ctx , () => {
-            ctx.Executed.Add(unit);
-            return program.Backend.RunUnit(unit);
-        }));
+        Script.Enter(program);
+        try
+        {
+            warnings = program.Warnings.Count;
+            var unit = program.CompileUnit(code , null , interactive: true , previous: last);
+            last = unit;
+            var ctx = program.Context;
+            ctx.Begin(token , fresh: false);
+            return Script.Finish(ctx , () => Script.Execute(program , ctx , () => {
+                ctx.Executed.Add(unit);
+                return program.Backend.RunUnit(unit);
+            }));
+        }
+        finally
+        {
+            Volatile.Write(ref program.Running , 0);
+        }
     }
 }

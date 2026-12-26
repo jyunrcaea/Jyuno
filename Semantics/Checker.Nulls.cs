@@ -89,6 +89,8 @@ sealed partial class Checker
     {
         var t = new List<Place>();
         var f = new List<Place>();
+        if (readAsCall(cond))
+            return (t, f);
         switch (cond)
         {
             case BinaryExpr { Op: BinaryOp.Ne or BinaryOp.Eq } b:
@@ -140,6 +142,8 @@ sealed partial class Checker
     // 조건 안에서 null과 비교하는 자리 모두
     void mentioned(Expr condition , Ctx c , List<Place> places)
     {
+        if (readAsCall(condition))
+            return;
         switch (condition)
         {
             case BinaryExpr { Op: BinaryOp.AndAlso or BinaryOp.OrElse } b:

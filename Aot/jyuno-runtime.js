@@ -16,10 +16,12 @@ const $ = (() => {
     // ---------- 오류 ----------
     // kind: error(잡을수 있음), thrown(throw 값, 잡을수 있음), limit, ttl, host, cancel (잡을수 없음)
     class JyunoFailure extends Error {
-        constructor(message, kind, value) {
+        constructor(message, kind, value, deep) {
             super(message);
             this.kind = kind || 'error';
             this.value = value;
+            /** 호출 깊이나 스택의 한도 (스크립트의 finally도 건너뜀) */
+            this.deep = deep === true;
             this.pos = c.pos;
         }
     }
@@ -55,7 +57,7 @@ const $ = (() => {
         if (e instanceof JyunoFailure)
             return e;
         if (e instanceof RangeError && /call stack/i.test(e.message))
-            return new JyunoFailure('스택이 부족합니다. (함수 호출이나 식이 너무 깊음)', 'limit');
+            return new JyunoFailure('스택이 부족합니다. (함수 호출이나 식이 너무 깊음)', 'limit', undefined, true);
         // JS가 만들수 있는 문자열보다 김 (상한을 그보다 크게 정했을 때)
         if (e instanceof RangeError && /string length/i.test(e.message))
             return new JyunoFailure(`문자열이 너무 깁니다. (최대 ${c.maxString}자)`, 'limit');
@@ -85,7 +87,7 @@ const $ = (() => {
 
     // ---------- 함수 호출과 확인 지점 ----------
     // 호출 깊이는 함수의 마지막 인자로 넘김. 라이브러리가 부르는 함수 값은 c.depth에서 받음 (부르기 전에 씀)
-    const tooDeepCall = () => new JyunoFailure(`함수 호출이 너무 깊습니다. (최대 ${c.limit})`, 'limit');
+    const tooDeepCall = () => new JyunoFailure(`함수 호출이 너무 깊습니다. (최대 ${c.limit})`, 'limit', undefined, true);
     /** 함수 값에 들어갈 때 깊이가 한도를 넘었거나 ttl이 있음 */
     function enter(depth) {
         if (depth > c.limit)

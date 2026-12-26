@@ -31,6 +31,8 @@ Console.WriteLine total
 ```
 
 Calls are `F a b` (no parentheses or commas), a function value is `:F`, and a lambda is `{ x => x * 2 }`.
+Everything after a function name is an argument, so `F -5` passes -5 and `F x -1` passes two arguments (`F x - 1` subtracts).
+Interpolated strings are `$"{name}: {x:F2}"`, and a constant after a parameter name is its default value: `int Area { int w 1, int h 2 => w * h }`.
 A function is declared as `long Mul { int x, long y => ... }` and is hoisted; `auto f = { ... }` assigns a lambda and is not.
 Scripts can overload operators for their own types: `Vec2 operator+ { Vec2 a, Vec2 b => ... }`.
 Arrays are written `int[]`: `int[10]` or `int[] n` creates one, `[1, 2, 3]` is a collection expression (an array unless the target type is a list or set),
@@ -75,11 +77,15 @@ object? result = script.Run(cancellationToken);
 - Errors: `JyunoCompileException`, `JyunoException` (catchable by the script), `JyunoThrownException`,
   `JyunoLimitException` (call depth, memory; not catchable). Exceptions thrown by host functions are not catchable by the script
   and come out unchanged. Cancellation is checked in loops and calls, including inside `finally`.
+  Script `finally` blocks are skipped only when the call depth or stack limit is exceeded.
+- Compilation is bounded too (nesting depth, inferred type size, compile-time evaluation), so untrusted code ends in a
+  `JyunoCompileException`. One `Script` runs one `Run` at a time; an overlapping `Run` throws `InvalidOperationException`.
 - Memory limit: `runtime.MemoryLimit = bytes` (default 0 = off) estimates the size of strings, arrays, collections and objects
   that one `Run` creates (64-bit .NET layout, cumulative) and stops with `JyunoLimitException` past the limit; `Script.MemoryUsed`
   reports the total. Set it before compiling. Interpret, JIT, AOT and Native JS count the same way.
 - Imports: `runtime.Import = ImportPolicy.Disabled` (default), `AllowAll`, `Directories(...)`, `Custom(...)` or `Loader(...)`.
-- `Script.GetFunction<TDelegate>`, `GetGlobal`, `SetGlobal`, and `Runtime.CreateRepl()` for line-by-line execution.
+- `Script.GetFunction<TDelegate>`, `TryGetFunction<TDelegate>` (false when the script has no such function), `Functions` (names, parameters
+  and return types), `GetGlobal`, `SetGlobal`, and `Runtime.CreateRepl()` for line-by-line execution.
 - Threads: `runtime.AddLibrary(JyunoLibrary.Thread)` and `runtime.MaxThreads` (default 16). When the main code ends, the remaining
   threads are asked to stop and `Run` waits for them; an error from a thread nobody joined is thrown from `Run`.
 - Host types can get member calls with `[JyunoExtends(typeof(Player))]` on a static class added with `AddType`.

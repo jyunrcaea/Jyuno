@@ -23,6 +23,16 @@ sealed class Finalizer
 
     void error(SourcePos pos , string message) => program.Errors.Add(new Diagnostic(unit?.File , pos , message));
 
+    /// <summary>트리를 재귀로 따라가는 곳에서: 스택이 모자라면 오류로 끝냄. 아래의 상수를 길게 따라가는 중이었으면 그 까닭을 알림</summary>
+    void ensureStack()
+    {
+        if (RuntimeHelpers.TryEnsureSufficientExecutionStack())
+            return;
+        if (computing.Count > Checker.LongChain)
+            error(current!.Pos , Checker.tooDeep(current.Name));
+        throw ExecContext.TooDeep();
+    }
+
     // ================= 진입점 =================
 
     public static void Run(ScriptProgram program , UnitInfo? interactive)
@@ -215,6 +225,7 @@ sealed class Finalizer
 
     void stmt(BStmt s)
     {
+        ensureStack();
         switch (s)
         {
             case BBlock b:
@@ -301,6 +312,7 @@ sealed class Finalizer
 
     BExpr xcore(BExpr e)
     {
+        ensureStack();
         // 아래에 선언한 상수: 타입을 정하기 전에 값을 검사
         if (e is BVar { Symbol: { Const: true , ConstReady: false , ConstInit: null } late })
             program.BindConst?.Invoke(late);
@@ -1074,6 +1086,8 @@ sealed class Finalizer
             return;
         }
         computing.Add(c);
+        var outer = current;
+        current = c;
         var saved = unit;
         unit = c.Unit;
         // Run의 1단계보다 먼저 쓰이는 const (검사 중에 미리 계산하는 constexpr 함수가 읽음): 여기서 타입과 변환을 채움.
@@ -1083,6 +1097,7 @@ sealed class Finalizer
         int errors = program.Errors.Count;
         var x = constant(c.ConstInit);
         computing.Remove(c);
+        current = outer;
         if (x is BLiteral lit)
             c.ConstValue = lit.Value;
         else if (x is BConstList list && c.Constexpr)
@@ -1255,6 +1270,8 @@ sealed class Finalizer
         v.ConstValue = value.Value;
     }
     readonly HashSet<VariableSymbol> computing = new();
+    /// <summary>지금 값을 구하는 상수</summary>
+    VariableSymbol? current;
 
     void foldBlock(BBlock b)
     {
@@ -1265,6 +1282,7 @@ sealed class Finalizer
     /// <summary>문장의 식을 미리 계산. 조건이 상수인 if는 고른 쪽만 남김</summary>
     BStmt foldStmt(BStmt s)
     {
+        ensureStack();
         switch (s)
         {
             case BBlock b:
@@ -1380,6 +1398,7 @@ sealed class Finalizer
 
     BExpr fcore(BExpr e)
     {
+        ensureStack();
         switch (e)
         {
             case BVar v when v.Symbol.Const:

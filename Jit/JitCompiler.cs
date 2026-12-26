@@ -416,6 +416,7 @@ sealed class JitCompiler : Backend
 
     E stmt(BStmt s , Body body)
     {
+        ExecContext.EnsureStack();
         switch (s)
         {
             case BBlock b:
@@ -602,11 +603,16 @@ sealed class JitCompiler : Backend
         body.Position = -1;
         E? fin = t.Finally is null ? null : E.Block(typeof(void) , restoreDepth(body) , block(t.Finally , body));
         body.Position = -1;
-        if (handler is not null && fin is not null)
-            return E.TryCatchFinally(tryBody , fin , handler);
-        if (handler is not null)
-            return E.TryCatch(tryBody , handler);
-        return E.TryFinally(tryBody , fin!);
+        E inner = handler is null ? tryBody : E.TryCatch(tryBody , handler);
+        if (fin is null)
+            return inner;
+        // 호출 깊이나 스택의 한도 오류로 나가면 finally를 건너뜀
+        var skip = E.Variable(typeof(bool) , "skip");
+        var error = E.Variable(typeof(Exception) , "e");
+        return E.Block(typeof(void) , new[] { skip } ,
+            E.Assign(skip , E.Constant(false)) ,
+            E.TryCatchFinally(E.Block(typeof(void) , inner) , E.IfThen(E.Not(skip) , fin) ,
+                E.Catch(error , E.Block(typeof(void) , E.Rethrow()) , E.Call(typeof(ExecContext).GetMethod(nameof(ExecContext.SkipFinally))! , error , skip))));
     }
 
     E assign(BAssign a , Body body)
@@ -811,6 +817,7 @@ sealed class JitCompiler : Backend
 
     E expr(BExpr e , Body body)
     {
+        ExecContext.EnsureStack();
         if (body.Subst.Count > 0 && body.Subst.TryGetValue(e , out var sub))
             return sub;
         bool after = body.After;
@@ -989,8 +996,11 @@ sealed class JitCompiler : Backend
                 return E.Call(unwrap.MakeGenericMethod(t) , x);
             case ConvKind.ToInt32Checked:
             {
-                var index = typeof(Values).GetMethod(nameof(Values.Index) , new[] { s });
-                return index is not null ? E.Call(index , x) : E.Convert(x , typeof(int));
+                // int보다 큰 정수만 범위를 확인 (byte 같은 작은 정수와 그런 호스트 enum은 그대로 int)
+                var n = s.IsEnum ? Enum.GetUnderlyingType(s) : s;
+                return n == typeof(long) || n == typeof(ulong) || n == typeof(uint)
+                    ? E.Call(typeof(Values).GetMethod(nameof(Values.Index) , new[] { n })! , s == n ? x : E.Convert(x , n))
+                    : E.Convert(x , typeof(int));
             }
             default:
                 // bigint → 실수는 .NET 버전과 관계없이 가장 가까운 값

@@ -21,10 +21,28 @@ sealed partial class Checker
             return;
         // a = b + 1, b = c + 1, ... 처럼 아래의 상수를 끝없이 따라가다 스택이 넘치지 않게
         if (RuntimeHelpers.TryEnsureSufficientExecutionStack())
-            bind();
+        {
+            var outer = chained;
+            chained = v;
+            constChain++;
+            try
+            {
+                bind();
+            }
+            finally
+            {
+                constChain--;
+                chained = outer;
+            }
+        }
         else
             error(v.Unit! , v.Pos , tooDeep(v.Name));
     }
+
+    // 아래의 상수를 따라가는 중이면 그 상수와 지금까지 거친 수 (스택이 모자랄 때 까닭을 알림)
+    VariableSymbol? chained;
+    int constChain;
+    internal const int LongChain = 20;
 
     internal static string tooDeep(string name) => $"상수 '{name}'의 값을 구하려면 다른 상수를 너무 많이 거쳐야 합니다. 먼저 쓰이는 상수를 위에 선언하세요.";
 
@@ -361,10 +379,10 @@ sealed partial class Checker
         return ok ? result : null;
     }
 
-    ConstArg? constArg(FunctionSymbol f , BExpr x , Param p , Ctx c , SourcePos pos)
+    ConstArg? constArg(FunctionSymbol f , BExpr x , Param p , Ctx c , SourcePos pos , string? what = null)
     {
         var symbol = new VariableSymbol { Name = p.Name , Scope = VarScope.Param , Const = true , Constexpr = true , Pos = p.Pos , Unit = f.Unit , Type = x.Type };
-        string what = $"{f.Title}의 constexpr 매개변수 '{p.Name}'에 넘기는 값";
+        what ??= $"{f.Title}의 constexpr 매개변수 '{p.Name}'에 넘기는 값";
         if (x is BError)
             return null;
         // 컬렉션 상수나 타입이 아직 정해지지 않은 상수의 이름을 그대로 넘김: 같은 상수를 씀 (복사하지 않음)

@@ -1,0 +1,317 @@
+using System.Diagnostics;
+using System.Numerics;
+
+namespace Jyuno.Tests;
+
+/// <summary>프로세스를 죽이거나 끝나지 않을수 있는 코드가 오류로 멈추는지 (깊은 중첩, 커지는 타입, finally 안의 재귀, 오래 걸리는 계산)</summary>
+public class LimitTests
+{
+    static string repeat(string s , int n) => string.Concat(Enumerable.Repeat(s , n));
+
+    /// <summary>작은 스택의 스레드에서 (호스트가 어느 스레드에서 부를지 모름)</summary>
+    static void onStack(int kb , Action action)
+    {
+        Exception? failure = null;
+        var t = new Thread(() => {
+            try
+            {
+                action();
+            }
+            catch (Exception e)
+            {
+                failure = e;
+            }
+        } , kb << 10);
+        t.Start();
+        t.Join();
+        if (failure is not null)
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(failure);
+    }
+
+    /// <summary>모양과 겹친 횟수로 만든 코드</summary>
+    static string nested(string shape , int n) => shape switch {
+        "괄호" => "x = " + repeat("(" , n) + "1" + repeat(")" , n) ,
+        "더하기" => "a = 1\nx = " + string.Join(" + " , Enumerable.Repeat("a" , n)) ,
+        "문자열 더하기" => "a = \"q\"\nx = " + string.Join(" + " , Enumerable.Repeat("a" , n)) ,
+        "보간" => "a = 1\nx = $\"" + repeat("{a}" , n) + "\"" ,
+        "&&" => "a = 1\nx = " + string.Join(" && " , Enumerable.Repeat("a > 0" , n)) ,
+        "배열" => "x = " + repeat("[" , n) + "1" + repeat("]" , n) ,
+        "if" => "a = 1\n" + repeat("if a == 1 { " , n) + "a = 1" + repeat(" }" , n) ,
+        "else if" => "a = 1\nif a == 0 { }" + string.Concat(Enumerable.Range(1 , n).Select(i => $" else if a == {i + 1} {{ a = 2 }}")) ,
+        "try" => "a = 1\n" + repeat("try { " , n) + "a = 2" + repeat(" } finally { a = 3 }" , n) ,
+        "람다" => "x = " + repeat("({ int v => return " , n) + "1" + repeat(" })" , n) ,
+        "호출" => "int F { int v => return v }\nx = " + repeat("(F -" , n) + "1" + repeat(")" , n) ,
+        "?:" => "a = 1\nx = " + repeat("a == 2 ? 1 : " , n) + "a" ,
+        "??" => "int? a = null\nx = " + repeat("a ?? " , n) + "1" ,
+        "!" => "a = true\nx = " + repeat("!" , n) + "a" ,
+        "멤버" => "class C { C Me { return this } }\nc = C\nx = c" + repeat(".Me" , n) ,
+        "switch" => "a = 1\nx = " + repeat("switch a [ 2 => 0, " , n) + "a" + repeat("]" , n) ,
+        "타입" => "using Jyuno\n" + repeat("List<" , n) + "int" + repeat(">" , n) + " x" ,
+        "닫지 않은 괄호" => "x = " + repeat("(" , n) ,
+        "네임스페이스" => string.Concat(Enumerable.Range(0 , n).Select(i => $"namespace N{i} {{ ")) + "int F { return 1 }" + repeat(" }" , n) ,
+        _ => throw new ArgumentOutOfRangeException(nameof(shape))
+    };
+
+    public static TheoryData<string> Shapes => new() {
+        "괄호" , "더하기" , "문자열 더하기" , "보간" , "&&" , "배열" , "if" , "else if" , "try" , "람다" , "호출" , "?:" , "??" , "!" , "멤버" , "switch" , "타입" , "닫지 않은 괄호" , "네임스페이스"
+    };
+
+    [Theory , MemberData(nameof(Shapes))]
+    public void DeepNestingIsACompileError(string shape)
+    {
+        string code = nested(shape , 20000);
+        foreach (int kb in new[] { 256 , 8192 })
+            onStack(kb , () => {
+                var e = J.CompileError(code);
+                Assert.Contains(e.Errors , d => d.Message.Contains("코드가 너무 깊게 겹쳐 있습니다" , StringComparison.Ordinal)
+                    || d.Message.Contains("컴파일할 스택이 부족합니다" , StringComparison.Ordinal));
+            });
+    }
+
+    [Theory , MemberData(nameof(Shapes))]
+    public void OrdinaryNestingStillRuns(string shape)
+    {
+        if (shape is "닫지 않은 괄호")
+            return;
+        onStack(1024 , () => {
+            string code = nested(shape , 60);
+            foreach (var mode in J.Modes)
+                J.Run(code , mode);
+            var rt = J.NewRuntime();
+            Assert.NotEmpty(rt.GenerateCSharp(code));
+            Assert.NotEmpty(rt.GenerateJavaScript(code));
+        });
+    }
+
+    [Fact]
+    public void ErrorsBeforeTheDeepPartAreKept()
+    {
+        var e = J.CompileError("x = )\ny = " + repeat("(" , 5000) + "1" + repeat(")" , 5000));
+        Assert.Contains(e.Errors , d => d.Message.Contains("너무 깊게" , StringComparison.Ordinal));
+        Assert.Equal(1 , e.Errors[0].Line);
+    }
+
+    [Fact]
+    public void GrowingTypesAreACompileError()
+    {
+        // 줄마다 타입의 크기가 두배
+        J.CompileErrorContains("using Jyuno\na0 = 1\n" + string.Concat(Enumerable.Range(1 , 40).Select(i => $"a{i} = Tuple.Create a{i - 1} a{i - 1}\n")) , "결과의 타입이 너무 큽니다");
+        J.CompileErrorContains("class P<A, B> { A a, B b => X = a\n Y = b }\na0 = 1\n" + string.Concat(Enumerable.Range(1 , 40).Select(i => $"a{i} = P a{i - 1} a{i - 1}\n")) , "'P'");
+        // auto 함수가 부를 때마다 더 큰 타입으로 만들어짐
+        J.CompileErrorContains("auto F { x, int n => \n if n == 0 { return 0 }\n return F [x] (n - 1) }\ny = F 1 3" , "'F'");
+        // 함수마다 다음 함수를 두 타입으로: 만드는 함수가 2의 거듭제곱으로 늘어남
+        J.CompileErrorContains("using Jyuno\n" + string.Concat(Enumerable.Range(0 , 16).Select(i => $"auto F{i} {{ x => return Tuple.Create (F{i + 1} [x]) (F{i + 1} 1.0) == null }}\n")) + "auto F16 { x => return 1 }\ny = F0 1" , "너무 많습니다");
+    }
+
+    [Theory]
+    [InlineData("int F { int n => \n try { return F n + 1 } finally { F n + 1 }\n}\nF 0")]
+    [InlineData("void F { int n => \n try { F n + 1 } catch { F n + 1 } finally { F n + 1 }\n}\nF 0")]
+    [InlineData("Action<int>? g = null\ng = { int n => try { g! n + 1 } finally { g! n + 1 } }\ng! 0")]
+    [InlineData("class C { int n => try { x = C n + 1 } finally { x = C n + 1 } }\nx = C 0")]
+    public void RecursionInFinallyStopsAtTheDepthLimit(string code)
+    {
+        // finally를 돌면 호출 깊이마다 두배로 늘어나서 끝나지 않음
+        var e = J.Throws<JyunoLimitException>(code , rt => rt.CallDepthLimit = 200);
+        Assert.Equal("함수 호출이 너무 깊습니다. (최대 200)" , e.Message);
+    }
+
+    [Theory]
+    [InlineData("void F { int n => F n + 1 }\ntry { F 0 } catch { Console.WriteLine \"catch\" } finally { Console.WriteLine \"finally\" }" , "")]
+    [InlineData("try { x = String.Repeat \"a\" 100000000 } catch { Console.WriteLine \"catch\" } finally { Console.WriteLine \"finally\" }" , "finally\n")]
+    [InlineData("try { try { throw 1 } finally { Console.WriteLine \"a\" } } finally { Console.WriteLine \"b\" }" , "a\nb\n")]
+    [InlineData("try { throw 1 } catch { throw 2 } finally { Console.WriteLine \"f\" }" , "f\n")]
+    public void DepthErrorsSkipFinally(string body , string printed)
+    {
+        string code = "using Jyuno\n" + body;
+        foreach (var mode in J.Modes)
+        {
+            var sw = new StringWriter();
+            Assert.ThrowsAny<JyunoException>(() => J.NewRuntime(sw).Run(code , mode));
+            Assert.Equal(printed , J.Normalize(sw.ToString()));
+        }
+        var aot = new StringWriter();
+        Assert.ThrowsAny<JyunoException>(() => AotCompiler.Run(J.NewRuntime(aot) , code));
+        Assert.Equal(printed , J.Normalize(aot.ToString()));
+        if (J.RunJs(code) is { } js)
+        {
+            Assert.NotEqual("ok" , js.Status);
+            Assert.Equal(printed , js.Output);
+        }
+    }
+
+    [Fact]
+    public void FinallyStillRunsOtherwise()
+    {
+        J.Lines("""
+            using Jyuno
+            int F { int n =>
+                try { if n > 2 { return n } } finally { Console.WriteLine $"f{n}" }
+                return -1
+            }
+            Console.WriteLine (F 1)
+            Console.WriteLine (F 5)
+            for i in [1, 2, 3] {
+                try { if i == 2 { continue } } finally { Console.WriteLine i }
+            }
+            ttl 0.05 { try { while true { } } finally { Console.WriteLine "ttl" } }
+            try { try { throw "e" } finally { Console.WriteLine "안" } } catch e { Console.WriteLine e.Message }
+            """ , "f1" , "-1" , "f5" , "5" , "1" , "2" , "3" , "ttl" , "안" , "e");
+    }
+
+    // ---------- 오래 걸리는 계산 ----------
+
+    // 한번에 계산하면 몇분이 걸리는 ModPow
+    const string slowModPow = "BigInt.ModPow (BigInt.Pow n 90000) (BigInt.Pow 5n 90000) (BigInt.Pow 11n 70000)";
+
+    [Fact]
+    public void ModPowStopsWhenCancelled()
+    {
+        string code = "using Jyuno\nn = 7n\nreturn " + slowModPow;
+        var runs = new Func<CancellationToken , object?>[] {
+            t => J.NewRuntime().Run(code , ExecutionMode.Interpret , t) ,
+            t => J.NewRuntime().Run(code , ExecutionMode.Jit , t) ,
+            t => AotCompiler.Run(J.NewRuntime() , code , null , t)
+        };
+        foreach (var run in runs)
+        {
+            using var cancel = new CancellationTokenSource(300);
+            var watch = Stopwatch.StartNew();
+            Assert.ThrowsAny<OperationCanceledException>(() => run(cancel.Token));
+            // 취소한 뒤 곧 멈춤 (바쁜 기계를 생각해서 넉넉하게)
+            Assert.True(watch.Elapsed < TimeSpan.FromSeconds(20) , watch.Elapsed.ToString());
+        }
+    }
+
+    [Fact]
+    public void ModPowStopsAtTtl() =>
+        J.Lines("using Jyuno\nn = 7n\nttl 0.2 {\n x = " + slowModPow + "\n Console.WriteLine \"끝남\"\n}\nConsole.WriteLine \"다음\"" , "다음");
+
+    [Fact]
+    public void ModPowDoesNotStopTheCompiler()
+    {
+        // 상수뿐이어도 오래 걸리면 실행할 때로 미룸 (constexpr이면 컴파일 오류)
+        J.NewRuntime().Compile("using Jyuno\nx = " + slowModPow.Replace("Pow n" , "Pow 7n" , StringComparison.Ordinal));
+        J.CompileErrorContains("using Jyuno\nconstexpr bigint F { bigint n => return " + slowModPow + " }\nx = F 7n" , "constexpr 계산이 너무 오래 걸립니다");
+        J.Lines("using Jyuno\nconst bigint k = BigInt.ModPow 3n 1000n 1000007n\nConsole.WriteLine k" , "297623");
+    }
+
+    [Fact]
+    public void ManyConstantsShareOneBudget()
+    {
+        // 하나하나는 한도 안이지만 모두 더하면 몇분이 걸리는 계산
+        string code = "constexpr long F { long n => \n t = n\n while t < n + 2000000 { t += 1 }\n return t }\n" + string.Concat(Enumerable.Range(0 , 2000).Select(i => $"x{i} = F {i}\n"));
+        var watch = Stopwatch.StartNew();
+        J.CompileErrorContains(code , "constexpr 계산이 너무 오래 걸립니다");
+        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(60) , watch.Elapsed.ToString());
+    }
+
+    [Fact]
+    public void ModPowMatchesDotNet()
+    {
+        var random = new Random(11);
+        for (int i = 0 ; i < 60 ; i++)
+        {
+            // 마지막 몇개는 나눠서 계산하는 크기
+            int size = i < 50 ? 40 : i < 56 ? 500 : 4500;
+            BigInteger x = big(size * 2) , e = BigInteger.Abs(big(i < 50 ? size : i < 56 ? 700 : 4)) , m = big(size);
+            if (!m.IsZero)
+                Assert.Equal(BigInteger.ModPow(x , e , m) , Library.BigIntLibrary.ModPow(x , e , m));
+        }
+
+        BigInteger big(int bytes)
+        {
+            var b = new byte[bytes];
+            random.NextBytes(b);
+            return new BigInteger(b);
+        }
+    }
+
+    [Fact]
+    public void MemoryLimitAppliesWhileCompiling()
+    {
+        const string code = "using Jyuno\nconstexpr string F { string s => \n repeat 21 { s = s + s }\n return s }\nx = F \"abcdefgh\"";
+        J.CompileErrorContains(rt => rt.MemoryLimit = 1 << 20 , code , "메모리 한도를 넘었습니다");
+    }
+
+    // ---------- 호스트 ----------
+
+    [Theory , MemberData(nameof(Modes))]
+    public void OneRunAtATime(ExecutionMode mode)
+    {
+        Script script = null!;
+        var rt = J.NewRuntime();
+        Exception? nested = null;
+        rt.AddFunction("Again" , () => nested = Record.Exception(() => script.Run()));
+        script = rt.Compile("using Jyuno\nt = 0\nfor i in Array.Range 10 { t += 1\n if i == 5 { Again } }\nreturn t" , null , mode);
+        Assert.Equal(10L , script.Run());
+        Assert.IsType<InvalidOperationException>(nested);
+        // 끝난 뒤에는 (오류로 끝나도) 다시 실행할수 있음
+        Assert.Equal(10L , script.Run());
+        var failing = J.NewRuntime().Compile("throw 1" , null , mode);
+        Assert.Throws<JyunoThrownException>(() => failing.Run());
+        Assert.Throws<JyunoThrownException>(() => failing.Run());
+
+        ReplSession repl = null!;
+        var rt2 = J.NewRuntime();
+        rt2.AddFunction("Again" , () => nested = Record.Exception(() => repl.Execute("1")));
+        repl = rt2.CreateRepl(mode);
+        nested = null;
+        repl.Execute("Again");
+        Assert.IsType<InvalidOperationException>(nested);
+        Assert.Equal(3 , Convert.ToInt32(repl.Execute("1 + 2")));
+    }
+
+    public static TheoryData<ExecutionMode> Modes => J.ModeData;
+
+    public enum Small : byte { One = 1, Many = 200 }
+    public enum Large : ulong { Max = ulong.MaxValue }
+
+    [Fact]
+    public void HostEnumsAreIntegersInEveryMode()
+    {
+        static void setup(Runtime rt)
+        {
+            rt.AddFunction("Day" , () => DayOfWeek.Friday);
+            rt.AddFunction("Show" , (DayOfWeek d) => d.ToString());
+            rt.AddFunction("Maybe" , (bool b) => b ? (DayOfWeek?)DayOfWeek.Monday : null);
+            rt.AddFunction("ShowMaybe" , (DayOfWeek? d) => d?.ToString() ?? "없음");
+            rt.AddFunction("Byte" , () => Small.Many);
+            rt.AddFunction("ShowByte" , (Small d) => d.ToString());
+            rt.AddFunction("Big" , () => Large.Max);
+        }
+        J.LinesWith(setup , """
+            using Jyuno
+            d = Day
+            Console.WriteLine d
+            Console.WriteLine (Show d)
+            Console.WriteLine (Show 3)
+            Console.WriteLine (Day + 1)
+            Console.WriteLine (ShowMaybe (Maybe true))
+            Console.WriteLine (ShowMaybe (Maybe false))
+            Console.WriteLine (ShowByte Byte)
+            Console.WriteLine (Array.Range 300)[Byte]
+            Console.WriteLine [0, 10, 20, 30, 40, 50][Day]
+            Console.WriteLine Big
+            try { Console.WriteLine [1][Big] } catch { Console.WriteLine "범위" }
+            """ , "5" , "Friday" , "Wednesday" , "6" , "Monday" , "없음" , "Many" , "200" , "50" , "18446744073709551615" , "범위");
+    }
+
+    [Fact]
+    public void SmallIntegersIndex()
+    {
+        J.Lines("""
+            using Jyuno
+            xs = Array.Range 300
+            List<int> ys = [1, 2, 3]
+            byte a = 2
+            ushort b = 2
+            short c = 2
+            sbyte d = 2
+            short minus = -1
+            ys[a] = 9
+            ys[d] += 1
+            Console.WriteLine $"{xs[a]} {xs[b]} {xs[c]} {xs[d]} {ys[c]} {"abc"[a]}"
+            try { Console.WriteLine xs[minus] } catch { Console.WriteLine "범위" }
+            """ , "2 2 2 2 10 c" , "범위");
+    }
+}

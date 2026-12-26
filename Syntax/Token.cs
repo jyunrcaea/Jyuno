@@ -25,6 +25,15 @@ public enum TokenKind
     AmpAmp, PipePipe, QuestionQuestion, LessLess, GreaterGreater,
     Assign, PlusAssign, MinusAssign, StarAssign, SlashAssign, PercentAssign,
     AmpAssign, PipeAssign, CaretAssign, LessLessAssign, GreaterGreaterAssign, QuestionQuestionAssign,
+    // 보간 문자열 $"가{x,5:F2}나{y}다": Start(가) x Format(,5:F2) Text(나) y End(다). 중괄호가 없으면 그냥 String
+    /// <summary><c>$"가{</c></summary>
+    InterpolationStart,
+    /// <summary><c>}나{</c></summary>
+    InterpolationText,
+    /// <summary><c>}다"</c></summary>
+    InterpolationEnd,
+    /// <summary>값 뒤의 자리 맞춤과 서식 <c>,5:F2</c></summary>
+    InterpolationFormat,
 }
 
 /// <summary>소스 위치 (줄과 칸은 1부터)</summary>
@@ -60,6 +69,8 @@ public sealed class Token
         TokenKind.NewLine => "줄 끝",
         TokenKind.String => $"\"{Text}\"",
         TokenKind.Char => $"'{Text}'",
+        TokenKind.InterpolationStart => "보간 문자열",
+        TokenKind.InterpolationText or TokenKind.InterpolationEnd => "보간 문자열의 '}'",
         _ => Text
     };
 }

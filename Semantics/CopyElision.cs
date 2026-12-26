@@ -1,3 +1,4 @@
+using Jyuno.Execution;
 using Jyuno.Syntax;
 
 namespace Jyuno.Semantics;
@@ -81,6 +82,7 @@ sealed class CopyElision
 
     void scan(BStmt s , Info i , List<VariableSymbol> parameters)
     {
+        ExecContext.EnsureStack();
         void mutate(BExpr target)
         {
             var (kind , v) = root(target);
@@ -194,6 +196,7 @@ sealed class CopyElision
 
     void borrow(BStmt s)
     {
+        ExecContext.EnsureStack();
         void expression(BExpr e)
         {
             BoundTree.Children(e , expression , l => {
@@ -351,6 +354,7 @@ sealed class CopyElision
     /// <summary>문장 앞에서 살아 있는 변수. after: 문장 다음에 살아 있는 변수. apply면 복사를 뺌</summary>
     ulong live(BStmt? s , ulong after , bool apply)
     {
+        ExecContext.EnsureStack();
         switch (s)
         {
             case null:

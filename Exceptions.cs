@@ -37,6 +37,8 @@ public sealed class JyunoCompileException : JyunoException
 public class JyunoLimitException : JyunoException
 {
     public JyunoLimitException(string message) : base(message) { }
+    /// <summary>호출 깊이나 스택의 한도 (스크립트의 finally도 건너뜀)</summary>
+    internal bool Deep;
 }
 
 /// <summary>스크립트가 <c>throw</c>로 던진 값을 아무도 잡지 않음</summary>
