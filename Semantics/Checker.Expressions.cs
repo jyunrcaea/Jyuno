@@ -21,10 +21,11 @@ sealed partial class Checker
 
     BExpr bindExprCore(Expr e , Ctx c , JType? expected)
     {
-        if (e.AsCall is MinusCall minus)
-            return bindMinusCall(e , minus , c , expected);
+        // 먼저 확인: 왼쪽도 'F -5' 모양이면(((c.Me -1).Me -1)) 겹칠 때마다 두번씩 검사하지 않도록
         if (probed.Count > 0 && probed.Remove(e , out var known))
             return known;
+        if (e.AsCall is MinusCall minus)
+            return bindMinusCall(e , minus , c , expected);
         return bindOperators(e , c , expected);
     }
 

@@ -776,7 +776,9 @@ public sealed class Parser
             return new SwitchCase { Constant = constant , Body = switchArm(isDefault: false) , Pos = pos };
         if (at(TokenKind.LBrace))
             return new SwitchCase { Constant = constant , Body = block() , Pos = pos };
-        // 상수가 없으면 기본 케이스 ('"more"', 'x = 1'): 문장으로 다시 읽음
+        // 상수가 없으면 기본 케이스. 값뿐이면 읽은 것을 그대로 쓰고(겹친 switch를 두번씩 읽지 않도록), 'x = 1'이면 문장으로 다시 읽음
+        if ((at(TokenKind.NewLine) || at(TokenKind.Comma) || at(TokenKind.RBracket)) && !(tokens[save.index] is { Kind: TokenKind.Keyword } t && IsTypeKeyword(t.Text)))
+            return new SwitchCase { Body = new ExprStmt { Expr = constant , Pos = pos } , Pos = pos };
         reset(save);
         return new SwitchCase { Body = switchArm(isDefault: true) , Pos = pos };
     }

@@ -180,6 +180,16 @@ public class ArgumentTests
         Assert.Equal(1L , J.Run(code , ExecutionMode.Interpret).result);
         string chain = "using Jyuno\nList<int> xs = [1]\nint F { int x => return x }\nreturn " + string.Concat(Enumerable.Repeat("(F -" , depth)) + "xs.Count" + new string(')' , depth);
         Assert.Equal(1 , J.Run(chain , ExecutionMode.Interpret).result);
+        string members = "class C { C Me { int k => return this } }\nc = C\nreturn " + string.Concat(Enumerable.Repeat("(" , depth)) + "c" + string.Concat(Enumerable.Repeat(".Me -1)" , depth)) + " == c";
+        Assert.Equal(true , J.Run(members , ExecutionMode.Interpret).result);
+    }
+
+    [Fact]
+    public void NestedSwitchDefaultIsParsedInLinearTime()
+    {
+        const int depth = 60;
+        string code = "a = 1\nreturn " + string.Concat(Enumerable.Repeat("switch a [ 2 => 0, " , depth)) + "a + 1" + new string(']' , depth);
+        Assert.Equal(2L , J.Run(code , ExecutionMode.Interpret).result);
     }
 }
 
