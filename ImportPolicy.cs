@@ -34,7 +34,8 @@ public abstract class ImportPolicy
     {
         if (directories is null || directories.Length == 0)
             throw new ArgumentException("디렉토리를 하나 이상 넣어 주세요.");
-        return new DirectoriesPolicy(directories.Select(d => ensureSeparator(realPath(Path.GetFullPath(d)))).ToArray());
+        // 실제 경로를 알수 없는 디렉토리는 적은 그대로 둠: 그 안의 파일도 실제 경로를 알수 없어서 모두 거부됨
+        return new DirectoriesPolicy(directories.Select(d => Path.GetFullPath(d)).Select(d => ensureSeparator(realPath(d) ?? d)).ToArray());
     }
 
     /// <summary>경로마다 허용할지 정하는 함수</summary>
@@ -48,11 +49,12 @@ public abstract class ImportPolicy
     /// <summary>파일 내용 (거부되면 <see cref="JyunoException"/>)</summary>
     internal abstract string Load(ImportRequest request);
 
-    private protected static string read(ImportRequest request)
+    /// <param name="path">읽을 경로 (null이면 <see cref="ImportRequest.FullPath"/>)</param>
+    private protected static string read(ImportRequest request , string? path = null)
     {
         try
         {
-            return File.ReadAllText(request.FullPath);
+            return File.ReadAllText(path ?? request.FullPath);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
@@ -79,11 +81,13 @@ public abstract class ImportPolicy
         public DirectoriesPolicy(string[] roots) => this.roots = roots;
         internal override string Load(ImportRequest request)
         {
-            var real = realPath(request.FullPath);
+            // 끝까지 따라가지 못한 경로는 어디를 가리키는지 모르므로 거부
+            var real = realPath(request.FullPath) ?? throw denied(request , "실제 경로를 알수 없음");
             var cmp = OperatingSystem() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
             if (!roots.Any(r => real.StartsWith(r , cmp)))
                 throw denied(request , "허용한 디렉토리 밖의 경로");
-            return read(request);
+            // 확인한 경로를 읽음 (다시 링크를 따라가지 않게)
+            return read(request , real);
         }
     }
 
@@ -112,35 +116,66 @@ public abstract class ImportPolicy
         dir.EndsWith(Path.DirectorySeparatorChar.ToString()) || dir.EndsWith(Path.AltDirectorySeparatorChar.ToString())
             ? dir : dir + Path.DirectorySeparatorChar;
 
-    /// <summary>심볼릭 링크를 따라간 실제 경로 (.NET 6 이상, 그 아래에서는 정규화만)</summary>
-    internal static string realPath(string fullPath , int depth = 0)
+#if NETSTANDARD2_1
+    // .NET 6~10은 이 빌드를 쓰므로 실행 중에 찾음 (그 아래에는 없어서 null)
+    static readonly Func<FileSystemInfo , string?>? linkTarget =
+        typeof(FileSystemInfo).GetProperty("LinkTarget")?.GetGetMethod() is { } get
+            ? (Func<FileSystemInfo , string?>)Delegate.CreateDelegate(typeof(Func<FileSystemInfo , string?>) , get) : null;
+#else
+    static readonly Func<FileSystemInfo , string?>? linkTarget = info => info.LinkTarget;
+#endif
+
+    // 따라가는 링크 수의 상한 (Linux와 같음). 링크가 서로를 가리켜도 끝남
+    const int MaxLinks = 40;
+
+    /// <summary>경로를 나눈 이름들 (끝에서부터)</summary>
+    static IEnumerable<string> partsFromEnd(string path) =>
+        Enumerable.Reverse(path.Split(new[] { Path.DirectorySeparatorChar , Path.AltDirectorySeparatorChar } , StringSplitOptions.RemoveEmptyEntries));
+
+    /// <summary>
+    /// 심볼릭 링크를 모두 따라간 실제 경로 (.NET 6 이상, 그 아래에서는 정규화한 경로 그대로).
+    /// 링크가 너무 많거나 읽다가 오류가 나서 끝까지 따라가지 못하면 null
+    /// </summary>
+    /// <param name="fullPath">정규화한 전체 경로</param>
+    internal static string? realPath(string fullPath)
     {
-#if NET6_0_OR_GREATER
+        if (linkTarget is null)
+            return fullPath;
         try
         {
-            var root = Path.GetPathRoot(fullPath) ?? "";
-            var parts = fullPath.Substring(root.Length).Split(new[] { Path.DirectorySeparatorChar , Path.AltDirectorySeparatorChar } , StringSplitOptions.RemoveEmptyEntries);
-            string current = root;
-            for (int i = 0 ; i < parts.Length ; i++)
+            string current = Path.GetPathRoot(fullPath) ?? "";
+            var rest = new Stack<string>(partsFromEnd(fullPath.Substring(current.Length)));
+            int links = 0;
+            while (rest.Count > 0)
             {
-                var next = Path.Combine(current , parts[i]);
-                FileSystemInfo info = Directory.Exists(next) ? new DirectoryInfo(next) : new FileInfo(next);
-                if (info.Exists && info.LinkTarget is string target && depth < 40)
+                string name = rest.Pop();
+                if (name == ".")
+                    continue;
+                if (name == "..")
                 {
-                    var resolved = Path.GetFullPath(Path.Combine(current , target));
-                    var rest = parts.Skip(i + 1);
-                    return realPath(Path.Combine(new[] { resolved }.Concat(rest).ToArray()) , depth + 1);
+                    // 링크에 적힌 '..': 글자로 지우지 않고 앞의 링크를 따라간 곳의 부모로 (운영체제와 같음)
+                    current = Path.GetDirectoryName(current) ?? current;
+                    continue;
                 }
-                current = next;
+                var next = Path.Combine(current , name);
+                if (linkTarget(Directory.Exists(next) ? new DirectoryInfo(next) : new FileInfo(next)) is not string target)
+                {
+                    current = next;
+                    continue;
+                }
+                if (++links > MaxLinks)
+                    return null;
+                string root = Path.GetPathRoot(target) ?? "";
+                if (root.Length > 0)
+                    current = Path.GetFullPath(root , current);
+                foreach (var part in partsFromEnd(target.Substring(root.Length)))
+                    rest.Push(part);
             }
             return current;
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException)
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
         {
-            return fullPath;
+            return null;
         }
-#else
-        return fullPath;
-#endif
     }
 }
