@@ -64,6 +64,7 @@ sealed class Interpreter : Backend
             if (delegates.TryGetValue(inst , out var d))
                 return d;
             var thunk = makeThunk(inst.FuncType , Code(inst));
+            thunk.Copies = inst.CopyParams;
             d = thunk.Make();
             delegates[inst] = d;
             return d;

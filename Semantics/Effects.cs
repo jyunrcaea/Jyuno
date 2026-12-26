@@ -57,7 +57,7 @@ static class Effects
             case BUnary u:
                 return Of(u.Operand) | (checkedType(u.Clr) || Overflows(u) ? Effect.Throws : 0);
             case BBinary b:
-                return Of(b.Left) | Of(b.Right) | (OperatorThrows(b) ? Effect.Throws : 0);
+                return Of(b.Left) | Of(b.Right) | (OperatorThrows(b) ? Effect.Throws : 0) | (CallsObjects(b) ? Effect.Calls : 0);
             case BConditional c:
                 return Of(c.Condition) | Of(c.WhenTrue) | Of(c.WhenFalse);
             case BThrowValue t:
@@ -212,6 +212,18 @@ static class Effects
         if (!o.Host && quietMath.Contains(m.Name) && simple(m.ReturnType) && m.GetParameters().All(p => simple(p.ParameterType)))
             return Effect.None;
         return Effect.Throws | (o.Host || m.GetParameters().Any(p => p.ParameterType != typeof(ExecContext) && callsBack(p.ParameterType)) ? Effect.Calls : 0);
+    }
+
+    /// <summary>객체의 <c>==</c>(object, 튜플 안의 것)나 문자열로 바꾸기: 스크립트가 선언한 <c>==</c>와 <c>ToString</c>을 부를수 있음</summary>
+    public static bool CallsObjects(BBinary b) =>
+        (b.Concat || b.Op is BinaryOp.Eq or BinaryOp.Ne) && (holds(b.Left) || holds(b.Right));
+
+    // object로 바꾸기 전의 타입으로 봄
+    static bool holds(BExpr e)
+    {
+        while (e is BConvert { Kind: not ConvKind.ToInt32Checked } c && c.Clr == typeof(object))
+            e = c.Operand;
+        return callsBack(e.Clr);
     }
 
     // 함수 값을 받거나 스크립트의 객체를 받는 라이브러리 함수는 스크립트의 함수를 부를수 있음

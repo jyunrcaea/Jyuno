@@ -203,6 +203,10 @@ public sealed class TypeSymbol : Symbol
     public Dictionary<string , TypeSymbol>? Closed;
     /// <summary>인터페이스 구현 확인을 마침</summary>
     public bool Finished;
+    /// <summary>라이브러리(Contains, Sort, HashSet 등)가 쓰는 연산자: 이 타입끼리의 <c>==</c>와 <c>&lt;</c> (선언하지 않았으면 null)</summary>
+    public FunctionInstance? Equality, Less;
+    /// <summary>인자 없는 <c>int GetHashCode</c>와 <c>string ToString</c> (부모 것 포함, 없으면 null)</summary>
+    public FunctionInstance? Hash, Text;
     public bool IsTemplate => TypeParams is not null;
     public string FullName => Namespace.Parent is null ? Name : Namespace.FullName + "." + Name;
     public bool IsStruct => Kind == TypeDeclKind.Struct;
@@ -280,6 +284,8 @@ public sealed class FunctionInstance
         }
     }
     internal bool CopiesElided;
+    /// <summary>함수 값으로 불릴 때 받는 쪽에서 복사할 구조체 매개변수 (<see cref="CopyElision.ProtectValues"/>가 정함, 없으면 null)</summary>
+    internal bool[]? CopyParams;
     // 실행 엔진이 쓰는 값
     public object? InterpretCode;
     public object? JitBox;

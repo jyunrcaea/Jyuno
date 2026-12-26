@@ -48,6 +48,7 @@ sealed class Finalizer
             }
         }
         program.PlainReads.Clear();
+        var done = new List<UnitInfo>();
         // 1단계: 타입과 변환
         while (program.PendingInstances.Count > 0 || program.PendingUnits.Count > 0)
         {
@@ -83,7 +84,10 @@ sealed class Finalizer
                 f.unit = u;
                 f.foldBlock(u.Block);
             }
+            done.AddRange(units);
         }
+        if (program.Errors.Count == 0)
+            CopyElision.ProtectValues(program , done);
     }
 
     /// <summary>
@@ -304,10 +308,37 @@ sealed class Finalizer
         r = xcore(e);
         if (r.Clr is null)
             r.Clr = r.Type is null ? typeof(object) : clr(r.Type);
+        if (r.Type is ClrType { Definition: var def } keyed && (def == typeof(HashSet<>) || def == typeof(Dictionary<,>)))
+            hashKey(keyed , e.Pos);
         r.Done = true;
         done[e] = r;
         done[r] = r;
         return r;
+    }
+
+    // ==를 직접 정의한 타입을 해시 컬렉션의 키로 쓰려면 GetHashCode도 있어야 함 (없으면 ==로 같은 두 값을 찾지 못함)
+    void hashKey(ClrType keyed , SourcePos pos)
+    {
+        if (unhashable(keyed.Args[0]) is not TypeSymbol t || !hashReported.Add(t))
+            return;
+        string use = keyed.Definition == typeof(HashSet<>) ? "HashSet의 원소" : "Dictionary의 키";
+        error(pos , $"'{t.FullName}'에는 직접 정의한 ==가 있어서 {use}로 쓰려면 'int GetHashCode {{ => ... }}'도 정의해야 합니다. (==로 같은 두 값은 GetHashCode의 결과도 같아야 합니다)");
+    }
+    readonly HashSet<TypeSymbol> hashReported = new();
+
+    // 이 타입의 값을 비교할 때 쓰는 타입 가운데 ==만 있고 GetHashCode가 없는 것
+    static TypeSymbol? unhashable(JType type , int depth = 0)
+    {
+        switch (type.Find())
+        {
+            case NullableType n: return unhashable(n.Inner , depth);
+            case ClrType { Definition: var d } c when typeof(System.Runtime.CompilerServices.ITuple).IsAssignableFrom(d):
+                return c.Args.Select(a => unhashable(a , depth)).FirstOrDefault(t => t is not null);
+            case UserType { Symbol: var s } when s.Equality is not null: return s.Hash is null ? s : null;
+            case UserType { Symbol: { IsStruct: true } s } when depth < 16:
+                return s.Fields.Select(f => unhashable(f.Type , depth + 1)).FirstOrDefault(t => t is not null);
+            default: return null;
+        }
     }
 
     BExpr xcore(BExpr e)

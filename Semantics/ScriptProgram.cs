@@ -304,6 +304,10 @@ sealed class ScriptProgram
             }
             if (file is not null)
                 files[Path.GetFullPath(file)] = unit;
+            // 이미 쓰고 있는 타입의 연산자를 나중에 선언했을수 있음 (REPL)
+            foreach (var t in Types)
+                if (t.Runtime is not null)
+                    attach(t , t.Runtime);
             return unit;
         }
         catch (JyunoCompileException)
@@ -369,6 +373,11 @@ sealed class ScriptProgram
             foreach (var list in p.Operators.Values)
                 list.RemoveAll(f => !alive.Contains(f));
             p.Types.RemoveRange(types , p.Types.Count - types);
+            foreach (var t in p.Types)
+            {
+                t.Equality = alive.Contains(t.Equality?.Symbol!) ? t.Equality : null;
+                t.Less = alive.Contains(t.Less?.Symbol!) ? t.Less : null;
+            }
             p.Globals.RemoveRange(globals , p.Globals.Count - globals);
             p.Consts.RemoveRange(consts , p.Consts.Count - consts);
             p.PlainReads.RemoveRange(plainReads , p.PlainReads.Count - plainReads);
@@ -428,9 +437,33 @@ sealed class ScriptProgram
                 var layout = (objectTypes ??= new Jit.ObjectTypes()).Create(t , (Jit.ObjectLayout?)baseClass?.Layout);
                 rc.SetLayout(layout , (Execution.ScriptObject)layout.Constructor.Invoke(new object[] { rc }));
             }
+            attach(t , rc);
             t.Runtime = rc;
             return rc;
         }
+    }
+
+    /// <summary>라이브러리가 부를 연산자와 메서드를 실행 정보에 넣음 (처음 부를 때 컴파일)</summary>
+    void attach(TypeSymbol t , Execution.ScriptClass rc)
+    {
+        rc.Own(
+            t.Equality is null ? null : delayed<Func<Execution.ScriptObject , Execution.ScriptObject , bool>>(t.Equality) is var equal ? (a , b) => equal()(a , b) : null ,
+            t.Less is null ? null : delayed<Func<Execution.ScriptObject , Execution.ScriptObject , bool>>(t.Less) is var less ? (a , b) => less()(a , b) : null ,
+            t.Hash is null ? null : delayed<Func<Execution.ScriptObject , int>>(t.Hash) is var hash ? x => hash()(x) : null ,
+            t.Text is null ? null : delayed<Func<Execution.ScriptObject , string?>>(t.Text) is var text ? x => text()(x) : null);
+    }
+
+    Func<D> delayed<D>(FunctionInstance inst) where D : Delegate
+    {
+        D? found = null;
+        return () => {
+            if (found is null)
+            {
+                EnsureFinalized(inst);
+                found = (D)Backend.GetDelegate(inst);
+            }
+            return found;
+        };
     }
 
     /// <summary>클래스의 가상 함수 자리에 들어가는 메서드 인스턴스</summary>

@@ -146,7 +146,7 @@ public class SelfHostTests
 
     [Theory]
     [InlineData("double z = 0\nConsole.WriteLine (Math.Sign (z / z))" , "NaN의 부호는 정할수 없습니다.")]
-    [InlineData("class A { }\nA[] xs = [A, A]\nxs.Sort" , "크기를 비교할수 없는 값입니다.")]
+    [InlineData("class A { }\nA[] xs = [A, A]\nxs.Sort" , "크기를 비교할수 없는 값입니다. ('A'에 'bool operator<'를 정의하면 비교할수 있습니다)")]
     public void MessagesAreKorean(string code , string message) => Assert.Equal(message , J.Throws<JyunoException>("using Jyuno\n" + code).Message);
 
     [Fact]

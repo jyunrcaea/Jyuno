@@ -402,16 +402,17 @@ sealed class JavaScriptGenerator
         values[inst] = name = functions[inst] + "$v";
         var c = valueFunctions;
         string ps = string.Join("" , inst.Params.Select((_ , i) => "a" + i + ", "));
+        string passed = string.Join("" , inst.Params.Select((p , i) => (inst.CopyParams?[i] == true ? copied(Unifier.StructOf(p.Type)! , "a" + i) : "a" + i) + ", "));
         c.Line();
         open(c , $"function {name}({ps.TrimEnd(' ' , ',')})");
         c.Line("const depth = $c.depth;");
         c.Line($"if (depth >= $c.limit || $c.checks !== 0) {use("enter")}(depth + 1);");
         if (inst.Summary.Leaf && !inst.Summary.Throws)
-            c.Line($"return {functions[inst]}({ps}depth + 1);");
+            c.Line($"return {functions[inst]}({passed}depth + 1);");
         else
         {
             c.Line("const pos = $c.pos;");
-            c.Line($"const r = {functions[inst]}({ps}depth + 1);");
+            c.Line($"const r = {functions[inst]}({passed}depth + 1);");
             c.Line("$c.pos = pos; $c.depth = depth;");
             c.Line("return r;");
         }
@@ -890,6 +891,7 @@ sealed class JavaScriptGenerator
         if (t.IsInterface)
         {
             prelude.Add($"var {name}$t = {info("null" , "null")};");
+            own(t , name);
             return name;
         }
         string list(Func<FieldSymbol , string> of) => string.Join(", " , fields.Select(of));
@@ -922,7 +924,16 @@ sealed class JavaScriptGenerator
         foreach (var itf in itfs.Where(i => !methods.Contains(i + ": true")))
             methods.Add($"{itf}: true");
         prelude.Add($"var {name}$t = $.define({name}, {baseName}, {info(name + "$n" , t.IsStruct ? name + "$c" : "null")}, {{ {string.Join(", " , methods)} }});");
+        own(t , name);
         return name;
+    }
+
+    /// <summary>라이브러리가 부르는 연산자와 메서드 (== < GetHashCode ToString)</summary>
+    void own(TypeSymbol t , string name)
+    {
+        string f(FunctionInstance? inst) => inst is null ? "null" : valueFunction(inst);
+        if ((t.Equality ?? t.Less ?? t.Hash ?? t.Text) is not null)
+            prelude.Add($"{name}$t.own({f(t.Equality)}, {f(t.Less)}, {f(t.Hash)}, {f(t.Text)});");
     }
 
     readonly Dictionary<string , string> shapes = new();
@@ -1327,7 +1338,9 @@ sealed class JavaScriptGenerator
             case BinaryOp.OrElse: return $"({l} || {r})";
             case BinaryOp.Coalesce: return $"({l} ?? {r})";
             case BinaryOp.Add when b.Concat:
-                return b.OpType == typeof(string) ? $"{use("concatStrings")}({l}, {r})" : $"{use("concat")}({l}, {r})";
+                if (b.OpType == typeof(string))
+                    return $"{use("concatStrings")}({l}, {r})";
+                return objects(a => $"{use("concat")}({a})");
         }
         var opType = Nullable.GetUnderlyingType(b.OpType) ?? b.OpType;
         bool lifted = b.Lifted || Nullable.GetUnderlyingType(b.OpType) is not null;
@@ -1338,7 +1351,7 @@ sealed class JavaScriptGenerator
             case BinaryOp.Eq:
             case BinaryOp.Ne:
                 if (k == K.Object)
-                    return $"{(b.Op == BinaryOp.Eq ? "" : "!")}{use("objectEquals")}({l}, {r})";
+                    return $"{(b.Op == BinaryOp.Eq ? "" : "!")}{objects(a => $"{use("objectEquals")}({a})")}";
                 return $"({l} {(b.Op == BinaryOp.Eq ? "===" : "!==")} {r})";
             case BinaryOp.Lt:
             case BinaryOp.Gt:
@@ -1367,6 +1380,10 @@ sealed class JavaScriptGenerator
         }
         var f = Effects.Overflows(b) ? checkedArithmetic(b , k , body) : arithmetic(b.Op , k);
         return lifted ? lift2(b , l , r , f , body) : f(l , r);
+
+        // 객체의 ==나 ToString을 부를수 있으면 호출 깊이를 넘김
+        string objects(Func<string , string> call) =>
+            objectCalls && Effects.CallsObjects(b) ? withDepth(new List<string> { l , r } , new[] { b.Left , b.Right } , call) : call($"{l}, {r}");
     }
 
     /// <summary>long 계산: 두 값과 결과가 2^53보다 작다고 알면 number의 연산을 그대로 씀 (모르면 null: 런타임의 함수가 확인)</summary>
@@ -1677,7 +1694,7 @@ sealed class JavaScriptGenerator
                 var m = c.Method!;
                 var list = args(c.Args , body);
                 string make(string name , string types = "") =>
-                    (Effects.Of(c) & Effect.Calls) == 0 || !takesFunction(o , m) ? $"{name}({types}{string.Join(", " , list)})" : withDepth(list , c.Args , a => $"{name}({types}{a})");
+                    (Effects.Of(c) & Effect.Calls) == 0 || !(takesFunction(o , m) || objectCalls) ? $"{name}({types}{string.Join(", " , list)})" : withDepth(list , c.Args , a => $"{name}({types}{a})");
                 if (o.Variadic)
                     return $"($c.depth = $d, {hostFunction(c.Library!)}([{string.Join(", " , list)}]))";
                 if (o.Host || o.Target is not null || !standard(m))
@@ -1697,6 +1714,10 @@ sealed class JavaScriptGenerator
             }
         }
     }
+
+    // ==, <, GetHashCode, ToString을 선언한 타입이 있음: 객체를 받는 라이브러리 함수와 문자열로 바꾸기도 스크립트의 함수를 부를수 있음
+    bool objectCalls => own_ ??= program.Types.Exists(t => (t.Equality ?? t.Less ?? t.Hash ?? t.Text) is not null);
+    bool? own_;
 
     // 함수 값을 받는 라이브러리 함수 (부르는 동안 스크립트의 함수를 부를수 있음)
     static bool takesFunction(LibraryOverload o , MethodInfo m) => o.Host || m.GetParameters().Any(p => holdsFunction(p.ParameterType));

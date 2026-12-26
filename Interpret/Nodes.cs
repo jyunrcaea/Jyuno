@@ -89,6 +89,8 @@ abstract class Thunk : IScriptFunction
     public ExecContext Home;
     protected ExecContext Ctx => ExecContext.Of(Home.Program);
     public Cell[] Captured;
+    /// <summary>받아서 복사할 구조체 매개변수 (<see cref="FunctionInstance.CopyParams"/>)</summary>
+    public bool[] Copies;
     public string Name => Code.Name;
 
     protected void Prepare(Frame f)
@@ -105,6 +107,9 @@ abstract class Thunk : IScriptFunction
         ctx.Enter();
         try
         {
+            for (int i = 0 ; Copies is not null && i < Copies.Length ; i++)
+                if (Copies[i] && f.Slots[Code.FirstParam + i] is Cell<ScriptObject> cell)
+                    cell.Value = ScriptObject.CopyOf(cell.Value);
             Code.Body.Exec(f);
         }
         finally

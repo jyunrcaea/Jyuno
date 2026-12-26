@@ -117,7 +117,7 @@ sealed class JitCompiler : Backend
             var direct = Compile(inst);
             var ctx = E.Variable(typeof(ExecContext) , "ctx");
             var ps = inst.ParamTypes.Select((p , i) => E.Parameter(p.Clr , "a" + i)).ToList();
-            E call = E.Invoke(E.Constant(direct) , ps.Prepend(ctx));
+            E call = E.Invoke(E.Constant(direct) , ps.Select((p , i) => inst.CopyParams?[i] == true ? E.Call(copyOf , p) : (E)p).Prepend(ctx));
             var summary = inst.Summary;
             var list = new List<E> { E.Assign(ctx , of()) };
             var vars = new List<ParameterExpression> { ctx };

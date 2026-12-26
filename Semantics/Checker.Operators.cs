@@ -221,11 +221,22 @@ sealed partial class Checker
     /// </summary>
     BExpr? scriptOperator(string key , BExpr[] operands , Ctx c , SourcePos pos)
     {
+        var best = pickOperator(key , operands.Select(o => o.Type.Find()).ToArray() , out bool ambiguous);
+        if (best is null)
+            return null;
+        if (ambiguous)
+            error(c , pos , $"'{best.Name}' 중 ({string.Join(", " , operands.Select(o => o.Type.Find().Show()))})에 맞는 것이 여럿입니다.");
+        return callScript(best , operands.Select(o => (Expr)new PreboundExpr { Bound = o , Pos = o.Pos }).ToList() , c , pos , null);
+    }
+
+    /// <summary>피연산자의 타입에 가장 맞는 연산자 오버로드 (없으면 null)</summary>
+    FunctionSymbol? pickOperator(string key , JType[] operands , out bool ambiguous)
+    {
+        ambiguous = false;
         if (!program.Operators.TryGetValue(key , out var list))
             return null;
         FunctionSymbol? best = null;
         int bestScore = -1;
-        bool ambiguous = false;
         foreach (var f in list.ToList())
         {
             if (f.Decl.Params.Count != operands.Length || !validOperator(f , list))
@@ -233,7 +244,7 @@ sealed partial class Checker
             int score = 0;
             for (int i = 0 ; i < operands.Length && score >= 0 ; i++)
             {
-                var a = operands[i].Type.Find();
+                var a = operands[i];
                 var p = f.DeclaredParams[i]!;
                 score = Unifier.SameType(a , p) ? score + 2
                     : a is TypeVar tv ? (Unifier.KindAccepts(tv , p) ? score + 1 : -1)
@@ -250,11 +261,47 @@ sealed partial class Checker
             else if (score == bestScore)
                 ambiguous = true;
         }
-        if (best is null)
-            return null;
-        if (ambiguous)
-            error(c , pos , $"'{best.Name}' 중 ({string.Join(", " , operands.Select(o => o.Type.Find().Show()))})에 맞는 것이 여럿입니다.");
-        return callScript(best , operands.Select(o => (Expr)new PreboundExpr { Bound = o , Pos = o.Pos }).ToList() , c , pos , null);
+        return best;
+    }
+
+    /// <summary>
+    /// 라이브러리가 객체를 비교하고 글로 바꿀 때 쓰는 연산자와 메서드를 타입마다 찾아 둠.
+    /// 연산자는 타입보다 나중에 선언할수도 있으므로 (REPL, import) 파일을 검사할 때마다 다시 찾음
+    /// </summary>
+    void bindObjectMethods(UnitInfo unit)
+    {
+        for (int i = 0 ; i < program.Types.Count ; i++)
+        {
+            var t = program.Types[i];
+            // 이 파일을 import한 파일의 타입은 아직 정할수 없음 (그 파일을 다 검사한 뒤에)
+            if (t.IsTemplate || t.Unit != unit && !t.Unit.Checked)
+                continue;
+            ensureResolved(t);
+            t.Equality = between("==" , t);
+            t.Less = between("<" , t);
+            if (t.IsInterface)
+                continue;
+            t.Hash = own(t , "GetHashCode" , PrimType.Int);
+            t.Text = own(t , "ToString" , PrimType.String);
+        }
+
+        // 이 타입의 값 두개를 받고 bool을 돌려주는 연산자
+        FunctionInstance? between(string op , TypeSymbol t)
+        {
+            var f = pickOperator(op , new JType[] { t.Type , t.Type } , out bool ambiguous);
+            if (f is null || ambiguous || f.DeclaredReturn?.Find() is not PrimType { Kind: Prim.Bool })
+                return null;
+            return f.Instances.Count > 0 ? f.Instances[0] : getInstance(f , Array.Empty<JType>() , rootCtx(unit) , f.Decl.Pos);
+        }
+
+        // 인자가 없는 public 메서드 (부모 것이나 다시 정의한 것)
+        FunctionInstance? own(TypeSymbol t , string name , PrimType returns)
+        {
+            if (!t.Methods.TryGetValue(name , out var m) || m.Private || m.Generic || m.Slot < 0 || m.Property is not null || m.Decl.Params.Count > 0
+                || m.DeclaredReturn is null || !Unifier.SameType(m.DeclaredReturn , returns))
+                return null;
+            return m.Instances.Count > 0 ? m.Instances[0] : getInstance(m , Array.Empty<JType>() , rootCtx(unit) , m.Decl.Pos);
+        }
     }
 
     /// <summary>

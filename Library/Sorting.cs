@@ -188,6 +188,13 @@ static class Comparers
             if (a is IComparable x)
                 return x.CompareTo(b);
         }
+        // 스크립트가 선언한 <
+        if (a is ScriptObject l && b is ScriptObject r)
+        {
+            if (ScriptClass.LessOf(l , r) is { } less)
+                return less(l , r) ? -1 : less(r , l) ? 1 : 0;
+            throw new JyunoException($"크기를 비교할수 없는 값입니다. ('{l.Class.Name}'에 'bool operator<'를 정의하면 비교할수 있습니다)");
+        }
         throw new JyunoException("크기를 비교할수 없는 값입니다.");
     }
 }

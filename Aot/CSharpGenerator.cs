@@ -306,7 +306,7 @@ sealed class CSharpGenerator
         string ctx = fresh("ctx");
         bool leaf = inst.Summary.Leaf, throws = inst.Summary.Throws;
         var ps = inst.ParamTypes.Select((p , i) => (Type: type(p.Clr), Name: "a" + i)).ToList();
-        string call = $"{functions[inst]}({string.Join(", " , ps.Select(p => p.Name).Prepend(ctx))})";
+        string call = $"{functions[inst]}({string.Join(", " , ps.Select((p , i) => inst.CopyParams?[i] == true ? $"{objectType}.CopyOf({p.Name})" : p.Name).Prepend(ctx))})";
         bool hasValue = inst.ReturnType.Clr != typeof(void);
         helpers.Line();
         helpers.Line($"{type(inst.ReturnType.Clr)} {name}({string.Join(", " , ps.Select(p => p.Type + " " + p.Name))})");
@@ -716,6 +716,11 @@ sealed class CSharpGenerator
             + $"new string[] {{ {string.Join(", " , t.Fields.Select(f => literal(f.Name , typeof(string))))} }}, "
             + $"(global::System.Func<{objectType}>)({create}), "
             + $"new {classType}[] {{ {string.Join(", " , itfs)} }});");
+        // 라이브러리가 부르는 연산자와 메서드
+        string own(FunctionInstance? f , string of) => f is null ? "null" : $"new global::System.Func<{of}>({valueMethod(f)})";
+        if ((t.Equality ?? t.Less ?? t.Hash ?? t.Text) is not null)
+            init.Add($"{name}.Own({own(t.Equality , $"{objectType}, {objectType}, bool")}, {own(t.Less , $"{objectType}, {objectType}, bool")}, "
+                + $"{own(t.Hash , $"{objectType}, int")}, {own(t.Text , $"{objectType}, string")});");
         objectClass(t);
         return name;
     }

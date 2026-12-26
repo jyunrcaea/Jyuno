@@ -123,7 +123,13 @@ sealed partial class Checker
                 validOperator(f , list);
         foreach (var f in program.Functions.Where(f => f.Unit == unit && !f.Generic && f.Instances.Count == 0 && (f.Decl.Operator is null || operatorChecked.GetValueOrDefault(f))).ToList())
             getInstance(f , Array.Empty<JType>() , c , f.Decl.Pos);
-        finishTypes(unit);
+        // 연산자와 메서드를 검사하다 새로 닫힌 제네릭 타입도 (다 찾을 때까지)
+        for (int types = -1 ; types != program.Types.Count ;)
+        {
+            finishTypes(unit);
+            types = program.Types.Count;
+            bindObjectMethods(unit);
+        }
         resolveUsings(unit);
         foreach (var (name, pos) in unit.PendingUsings)
             error(unit , pos , $"네임스페이스 '{string.Join("." , name)}'이(가) 없습니다.");

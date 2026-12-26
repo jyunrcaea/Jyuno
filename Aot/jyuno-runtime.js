@@ -289,8 +289,8 @@ const $ = (() => {
 
     /** object끼리의 == (.NET의 Equals: 값 타입은 같은 타입의 같은 값, 문자열은 내용, 그 외는 참조) */
     function objectEquals(a, b) {
-        if (a === b) return true;
         if (a instanceof JObj) return a.equals(b);
+        if (a === b) return true;
         if (a instanceof JVal) return a.equals(b);
         if (a instanceof JBox) {
             if (b instanceof JBox) return a.t === b.t && a.t.eq(a.v, b.v);
@@ -326,6 +326,21 @@ const $ = (() => {
             this.interfaces = new Set(interfaces);
             this.make = make;
             this.copy = copy;
+            this.eq = this.less = this.hash = this.text = null;
+        }
+        /** 스크립트가 선언한 ==, <, GetHashCode, ToString (없으면 null) */
+        own(eq, less, hash, text) { this.eq = eq; this.less = less; this.hash = hash; this.text = text; }
+        is(t) {
+            if (t.kind === 2) return this.interfaces.has(t);
+            for (let c = this; c !== null; c = c.base) if (c === t) return true;
+            return false;
+        }
+        /** 두 타입이 모두 해당하는 가장 가까운 타입의 연산자 (.NET의 ScriptClass.EqualityOf, LessOf) */
+        common(o, op) {
+            if (this[op] === null || this === o) return this[op];
+            for (let c = this; c !== null; c = c.base) if (o.is(c)) return c[op];
+            for (const i of this.interfaces) if (i[op] !== null && o.is(i)) return i[op];
+            return null;
         }
     }
 
@@ -333,6 +348,10 @@ const $ = (() => {
     /** 스크립트의 객체. 타입마다 만든 생성자 함수가 필드를 채움 ($c: 타입 정보, prototype에 있음) */
     class JObj {
         equals(o) {
+            if (this.$c.eq !== null && o instanceof JObj) {
+                const eq = this.$c.common(o.$c, 'eq');
+                if (eq !== null) return eq(this, o);
+            }
             if (this.$c.kind !== 1) return this === o;
             if (!(o instanceof JObj) || o.$c !== this.$c) return false;
             for (const k of this.$c.keys)
@@ -346,6 +365,7 @@ const $ = (() => {
             if (seen.has(this)) return cls.name + ' { ... }';
             seen.add(this);
             try {
+                if (cls.text !== null) return shown(show(cls.text(this)));
                 let s = cls.name + ' {';
                 for (let i = 0; i < keys.length; i++) {
                     const v = this[keys[i]];
@@ -367,7 +387,7 @@ const $ = (() => {
     // 구조체의 필드 비교 (ScriptObject.FieldEquals): 실수는 ==, object 필드는 Equals
     function fieldEquals(a, b) {
         if (a === null || a === undefined) return b === null || b === undefined;
-        if (a instanceof JObj) return a.$c.kind === 1 ? a.equals(b) : a === b;
+        if (a instanceof JObj) return a.$c.kind === 1 || a.$c.eq !== null ? a.equals(b) : a === b;
         if (a instanceof JBox) return objectEquals(a, b);
         return a === b;
     }
@@ -714,6 +734,13 @@ const $ = (() => {
         if (b === null) return 1;
         throw err('크기를 비교할수 없는 값입니다.');
     };
+    /** 스크립트의 객체: 선언한 <로 (Comparers.Compare) */
+    const userCmp = (a, b) => {
+        if (a === b || a === null || b === null || !(a instanceof JObj && b instanceof JObj)) return notComparable(a, b);
+        const less = a.$c.common(b.$c, 'less');
+        if (less === null) throw err(`크기를 비교할수 없는 값입니다. ('${a.$c.name}'에 'bool operator<'를 정의하면 비교할수 있습니다)`);
+        return less(a, b) ? -1 : less(b, a) ? 1 : 0;
+    };
     const nanSign = () => err('NaN의 부호는 정할수 없습니다.');
     // 원소 하나의 크기 (메모리 한도, .NET의 Memory.ElementSize와 같음)
     const intBytes = { int: 4, uint: 4, short: 2, ushort: 2, sbyte: 1, byte: 1, long: 8, ulong: 8 };
@@ -722,7 +749,7 @@ const $ = (() => {
         if (typeof a === 'string' && typeof b === 'string') return a < b ? -1 : a > b ? 1 : 0;
         if (typeof a === 'boolean' && typeof b === 'boolean') return a === b ? 0 : a ? 1 : -1;
         if (a instanceof JVal && b instanceof JVal && a.compare && a.constructor === b.constructor) return a.compare(b);
-        return notComparable(a, b);
+        return userCmp(a, b);
     }
     function intType(name, def, wrap, opts) {
         return Object.assign({
@@ -760,7 +787,7 @@ const $ = (() => {
         char: { name: 'char', def: '\0', bytes: 2, eq: (a, b) => a === b, cmp: (a, b) => a < b ? -1 : a > b ? 1 : 0, show },
         string: { name: 'string', def: null, eq: (a, b) => a === b, cmp: (a, b) => a === null ? (b === null ? 0 : -1) : b === null ? 1 : a < b ? -1 : a > b ? 1 : 0, show },
         ref: { name: 'object', def: null, eq: (a, b) => a === b, cmp: notComparable, show },
-        user: { name: 'object', def: null, eq: (a, b) => a === b || (a instanceof JObj && a.equals(b)), cmp: notComparable, show },
+        user: { name: 'object', def: null, eq: (a, b) => a instanceof JObj ? a.equals(b) : a === b, cmp: userCmp, show },
         obj: { name: 'object', def: null, eq: objectEquals, cmp: objectCmp, show },
         // 라이브러리의 값 타입 (KeyValuePair, DateTime 등): 내용으로 비교
         val: {
@@ -1284,6 +1311,8 @@ const $ = (() => {
         return id;
     }
     let nanKeys = 0;
+    // encKey가 만든 글이 해시일 뿐인지 (안에 ==를 선언한 객체가 있음)
+    let loosely = false;
     /**
      * 값으로 비교하는 키의 문자열. inStruct: 구조체의 필드 (ScriptObject.FieldEquals처럼 NaN은 자신과도 다르므로
      * NaN이 든 구조체 키는 매번 다른 문자열: 같은 키로 합쳐지지 않고 다시 찾을수도 없음 (.NET과 같음))
@@ -1297,6 +1326,11 @@ const $ = (() => {
             case 'bigint': return 'b' + k;
         }
         if (k instanceof JBox) return 'x' + k.t.name + ':' + encKey(k.v, inStruct);
+        // ==를 선언한 타입: 같은 글이라고 같은 키는 아니므로 자리에서 ==로 확인
+        if (k instanceof JObj && k.$c.eq !== null) {
+            loosely = true;
+            return 'h' + (k.$c.hash === null ? 0 : k.$c.hash(k));
+        }
         if (k instanceof JObj && k.$c.kind === 1) {
             let s = 'S' + idOf(k.$c) + '(';
             for (const f of k.$c.keys) s += encKey(k[f], true) + ',';
@@ -1305,18 +1339,32 @@ const $ = (() => {
         if (k instanceof JVal && k.key) return 'v' + k.key();
         return 'o' + idOf(k);
     }
-    const byValue = (k) => k instanceof JBox || (k instanceof JObj && k.$c.kind === 1) || (k instanceof JVal && k.key);
+    const byValue = (k) => k instanceof JBox || (k instanceof JObj && (k.$c.kind === 1 || k.$c.eq !== null)) || (k instanceof JVal && k.key);
     /**
      * .NET Dictionary/HashSet의 자리: 넣은 순서로 돌고, 지운 자리는 다음에 넣는 것이 (가장 최근에 지운 자리부터) 다시 씀
      */
     class Slots {
         constructor() { this.clear(); }
-        clear() { this.k = []; this.v = []; this.live = []; this.free = []; this.count = 0; this.m = new Map(); this.e = null; }
+        clear() { this.k = []; this.v = []; this.live = []; this.free = []; this.count = 0; this.m = new Map(); this.e = null; this.h = null; }
         where(k) {
-            if (byValue(k)) { if (this.e === null) this.e = new Map(); return [this.e, encKey(k)]; }
-            return [this.m, k];
+            if (!byValue(k)) return [this.m, k];
+            const outer = loosely;
+            loosely = false;
+            const key = encKey(k), hash = loosely;
+            loosely = outer;
+            // h: 해시 → 자리들 (==로 확인)
+            if (hash) { if (this.h === null) this.h = new Map(); return [this.h, key]; }
+            if (this.e === null) this.e = new Map();
+            return [this.e, key];
         }
-        index(k) { const [m, key] = this.where(k); const i = m.get(key); return i === undefined ? -1 : i; }
+        index(k) { const [m, key] = this.where(k); return this.find(m, key, k); }
+        find(m, key, k) {
+            const i = m.get(key);
+            if (i === undefined) return -1;
+            if (m !== this.h) return i;
+            for (const j of i) if (objectEquals(this.k[j], k)) return j;
+            return -1;
+        }
         add(k, v) {
             limitCount(this.count + 1);
             let i;
@@ -1324,13 +1372,17 @@ const $ = (() => {
             else { i = this.k.length; this.k.push(undefined); this.v.push(undefined); this.live.push(false); }
             this.k[i] = k; this.v[i] = v; this.live[i] = true; this.count++;
             const [m, key] = this.where(k);
-            m.set(key, i);
+            if (m !== this.h) m.set(key, i);
+            else if (m.has(key)) m.get(key).push(i);
+            else m.set(key, [i]);
         }
         remove(k) {
             const [m, key] = this.where(k);
-            const i = m.get(key);
-            if (i === undefined) return false;
-            m.delete(key);
+            const i = this.find(m, key, k);
+            if (i < 0) return false;
+            const all = m === this.h ? m.get(key) : null;
+            if (all !== null && all.length > 1) all.splice(all.indexOf(i), 1);
+            else m.delete(key);
             this.k[i] = undefined; this.v[i] = undefined; this.live[i] = false;
             this.free.push(i);
             this.count--;

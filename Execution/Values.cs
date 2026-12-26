@@ -208,6 +208,12 @@ public static class Values
     /// <summary><c>Cat { Sound = meow, Lives = 9 }</c></summary>
     static void writeObject(ShowWriter w , ScriptObject o)
     {
+        // 스크립트가 정한 모양. ToString이 자기 자신을 다시 출력하면 'Cat { ... }' (writeOther의 seen)
+        if (o.Class.Text is { } text)
+        {
+            write(w , text(o));
+            return;
+        }
         var names = o.Class.FieldNames;
         w.Append(o.Class.Name);
         w.Append(" {");

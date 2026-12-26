@@ -74,6 +74,35 @@ public sealed class ScriptClass
     Library.TypeShape[]? fieldShapes;
     internal Library.TypeShape[] FieldShapes => fieldShapes ??= Shapes?.Invoke() ?? throw new InvalidOperationException($"'{Name}'의 필드 모양이 없습니다.");
 
+    /// <summary>스크립트가 선언한 이 타입끼리의 <c>==</c>와 <c>&lt;</c> (부모 것 포함, 없으면 null)</summary>
+    internal Func<ScriptObject , ScriptObject , bool>? Equality, Less;
+    /// <summary>스크립트가 선언한 <c>int GetHashCode</c>와 <c>string ToString</c> (부모 것 포함, 없으면 null)</summary>
+    internal Func<ScriptObject , int>? Hash;
+    internal Func<ScriptObject , string?>? Text;
+
+    /// <summary>라이브러리가 부를 연산자와 메서드를 정함 (실행 엔진과 AOT 코드가 부름, 없는 것은 null)</summary>
+    [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
+    public void Own(Func<ScriptObject , ScriptObject , bool>? equality , Func<ScriptObject , ScriptObject , bool>? less ,
+        Func<ScriptObject , int>? hash , Func<ScriptObject , string?>? text) => (Equality , Less , Hash , Text) = (equality , less , hash , text);
+
+    /// <summary>두 타입이 모두 해당하는 가장 가까운 타입 가운데 <paramref name="has"/>인 것 (부모 클래스부터, 그 다음 인터페이스)</summary>
+    static ScriptClass? common(ScriptClass a , ScriptClass b , Func<ScriptClass , bool> has)
+    {
+        for (var c = a ; c is not null ; c = c.Base)
+            if (b.Is(c))
+                return has(c) ? c : null;
+        foreach (var i in a.Interfaces)
+            if (has(i) && b.Is(i))
+                return i;
+        return null;
+    }
+
+    internal static Func<ScriptObject , ScriptObject , bool>? EqualityOf(ScriptObject a , ScriptObject b) =>
+        a.Class.Equality is null || a.Class == b.Class ? a.Class.Equality : common(a.Class , b.Class , c => c.Equality is not null)?.Equality;
+
+    internal static Func<ScriptObject , ScriptObject , bool>? LessOf(ScriptObject a , ScriptObject b) =>
+        a.Class.Less is null || a.Class == b.Class ? a.Class.Less : common(a.Class , b.Class , c => c.Less is not null)?.Less;
+
     /// <summary>이 타입이 <paramref name="target"/>이거나 그 자식(구현)인지</summary>
     public bool Is(ScriptClass target)
     {
@@ -280,9 +309,14 @@ public class ScriptObject
 
     // ---------- 비교와 문자열 ----------
 
-    /// <summary>구조체는 같은 타입이고 필드가 모두 같으면 같음 (실수의 NaN은 자신과도 다름), 클래스는 같은 객체일 때만</summary>
+    /// <summary>
+    /// 스크립트가 <c>==</c>를 선언했으면 그 결과 (두 객체가 모두 해당하는 가장 가까운 타입의 것).
+    /// 아니면 구조체는 같은 타입이고 필드가 모두 같으면 같음 (실수의 NaN은 자신과도 다름), 클래스는 같은 객체일 때만
+    /// </summary>
     public override bool Equals(object? obj)
     {
+        if (Class.Equality is not null && obj is ScriptObject o && ScriptClass.EqualityOf(this , o) is { } equal)
+            return equal(this , o);
         if (!Class.IsStruct)
             return ReferenceEquals(this , obj);
         if (obj is not ScriptObject other || other.Class != Class)
@@ -298,12 +332,18 @@ public class ScriptObject
         double x => b is double y && x == y,
         float x => b is float y && x == y,
         string x => b is string y && string.Equals(x , y , StringComparison.Ordinal),
-        ScriptObject { Class.IsStruct: true } x => x.Equals(b),
+        ScriptObject x when x.Class.IsStruct || x.Class.Equality is not null => x.Equals(b),
         _ => a.GetType().IsValueType ? a.Equals(b) : ReferenceEquals(a , b)
     };
 
+    /// <summary>
+    /// 스크립트가 <c>==</c>를 선언했으면 <c>GetHashCode</c>의 결과. <c>==</c>만 있고 <c>GetHashCode</c>가 없으면 모두 0:
+    /// 느리지만 틀리지 않음 (HashSet과 Dictionary의 키로 쓰는 것은 컴파일 오류)
+    /// </summary>
     public override int GetHashCode()
     {
+        if (Class.Equality is not null)
+            return Class.Hash is { } own ? own(this) : 0;
         if (!Class.IsStruct)
             return System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(this);
         int h = Class.GetHashCode();
@@ -312,7 +352,7 @@ public class ScriptObject
             var v = GetField(i);
             int fh = v switch {
                 null => 0,
-                ScriptObject { Class.IsStruct: true } s => s.GetHashCode(),
+                ScriptObject s when s.Class.IsStruct || s.Class.Equality is not null => s.GetHashCode(),
                 string s => StringComparer.Ordinal.GetHashCode(s),
                 _ => v.GetType().IsValueType ? v.GetHashCode() : System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(v)
             };
@@ -321,6 +361,6 @@ public class ScriptObject
         return h;
     }
 
-    /// <summary><c>Cat { Sound = meow, Lives = 9 }</c> (자기 자신을 다시 만나면 <c>Cat { ... }</c>)</summary>
+    /// <summary>스크립트의 <c>string ToString</c>의 결과. 없으면 <c>Cat { Sound = meow, Lives = 9 }</c> (자기 자신을 다시 만나면 <c>Cat { ... }</c>)</summary>
     public override string ToString() => Values.Show(this);
 }
