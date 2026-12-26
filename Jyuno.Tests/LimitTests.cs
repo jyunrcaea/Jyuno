@@ -233,6 +233,60 @@ public class LimitTests
         J.CompileErrorContains(rt => rt.MemoryLimit = 1 << 20 , code , "메모리 한도를 넘었습니다");
     }
 
+    // Outer를 계산하다가 아직 마무리되지 않은 Inner를 부르므로, Outer의 계산 중간에 Inner의 상수(Leaf 1)를 먼저 계산함
+    static string nestedFold(string outer , string leaf = "return x * 2") => $$"""
+        using Jyuno
+        const x = Outer 1
+        constexpr long Outer { long n =>
+        {{outer}}
+        }
+        constexpr long Leaf { long x =>
+        {{leaf}}
+        }
+        constexpr long Inner { long x =>
+            return x + (Leaf 1)
+        }
+        Console.WriteLine x
+        """;
+
+    [Fact]
+    public void ConstantsInsideAConstantKeepTheOuterSteps()
+    {
+        const string loop = "\nlong s = 0\nwhile s < 30000000 { s += 1 }\nreturn a + s";
+        J.CompileErrorContains(nestedFold("long a = 3" + loop) , "constexpr 계산이 너무 오래 걸립니다");
+        // 안쪽 계산이 끝나면서 바깥의 한도를 끄지 않음
+        J.CompileErrorContains(nestedFold("long a = Inner n" + loop) , "constexpr 계산이 너무 오래 걸립니다");
+        // 안쪽 계산은 단계를 따로 받음 (Inner를 먼저 선언했을 때와 같음)
+        J.Lines(nestedFold("long s = 0\nwhile s < 3000000 { s += 1 }\nlong a = Inner n\nwhile s < 6000000 { s += 1 }\nreturn a + s" , "long s = 0\nwhile s < 6000000 { s += 1 }\nreturn s") , "12000001");
+    }
+
+    [Fact]
+    public void ConstantsInsideAConstantKeepTheOuterMemory()
+    {
+        // 문자열을 두배로 늘린 합계 약 524KB, 이어붙인 것 약 262KB
+        const string text = "s = \"abcdefgh\"\nrepeat 14 { s = s + s }\n" , more = "\ns = s + \"!\"\nreturn a + s.Length";
+        // 안쪽 계산이 만드는 값 약 131KB
+        const string leaf = "s = \"abcdefgh\"\nrepeat 12 { s = s + s }\nreturn s.Length";
+        Action<Runtime> limit(long bytes) => rt => rt.MemoryLimit = bytes;
+        J.CompileErrorContains(limit(700_000) , nestedFold(text + "long a = 1" + more , leaf) , "메모리 한도를 넘었습니다");
+        // 안쪽 계산이 바깥이 쓴 메모리를 0으로 되돌리지 않음
+        J.CompileErrorContains(limit(700_000) , nestedFold(text + "long a = Inner n" + more , leaf) , "메모리 한도를 넘었습니다");
+        // 안쪽 계산이 쓴 메모리는 바깥에 남지 않음
+        J.LinesWith(limit(800_000) , nestedFold(text + "long a = Inner n" + more , leaf) , (1 + 32768 + 131072 + 1).ToString());
+        // 안쪽 계산도 바깥이 쓴 만큼에서 이어서 셈
+        J.CompileErrorContains(limit(600_000) , nestedFold(text + "long a = Inner n\nreturn a" , leaf) , "메모리 한도를 넘었습니다");
+    }
+
+    [Fact]
+    public void FinallyDoesNotRunAfterTheStepsRunOut()
+    {
+        string? message = null;
+        var compile = new Thread(() => message = J.CompileError("constexpr long F { long n =>\n long s = 0\n try { while true { s += 1 } } finally { while true { s += 1 } }\n return s\n}\nconst x = F 1").Message) { IsBackground = true };
+        compile.Start();
+        Assert.True(compile.Join(TimeSpan.FromSeconds(30)) , "컴파일이 끝나지 않음");
+        Assert.Contains("constexpr 계산이 너무 오래 걸립니다" , message);
+    }
+
     // ---------- 긴 정수 상수 ----------
 
     [Theory]

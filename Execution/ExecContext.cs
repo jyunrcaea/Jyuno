@@ -398,7 +398,8 @@ public sealed class ExecContext
             throw outOfFuel();
     }
 
-    static JyunoLimitException outOfFuel() => new("constexpr 계산이 너무 오래 걸립니다. (계산 단계나 시간의 상한을 넘음)");
+    // 남은 단계가 없으므로 finally도 건너뜀 (finally의 반복은 세지 못해서 끝나지 않을수 있음)
+    static JyunoLimitException outOfFuel() => new("constexpr 계산이 너무 오래 걸립니다. (계산 단계나 시간의 상한을 넘음)") { NoFinally = true };
 
     // ---------- 스레드, yield, lock ----------
 

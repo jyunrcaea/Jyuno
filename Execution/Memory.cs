@@ -269,6 +269,9 @@ internal sealed class MemoryMeter
 
     public long Used => Volatile.Read(ref used);
 
+    /// <summary>지금까지 센 것에서 이어서 따로 세는 계량기</summary>
+    public MemoryMeter Fork() => new(Limit) { used = Used };
+
     public void Add(long bytes)
     {
         if (Interlocked.Add(ref used , bytes) > Limit)
