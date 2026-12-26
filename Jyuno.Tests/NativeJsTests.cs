@@ -48,6 +48,52 @@ public class NativeJsTests
     }
 
     [Fact]
+    public void EveryLongHasOneShape()
+    {
+        // Native JS의 long은 2^53 미만이면 number, 그보다 크면 BigInt: 계산한 값과 글자로 읽은 값의 모양이 같아야 object의 ==가 맞음
+        J.Lines("""
+            using Jyuno
+            bool same = true
+            void Check { long r =>
+                object a = r
+                object b = (long)(BigInt.Parse $"{r}")
+                if a != b {
+                    same = false
+                    Console.WriteLine $"다름: {r}"
+                }
+            }
+            long max = 9007199254740991
+            vs = [0L, 1L, -1L, 3L, max - 1, max, max + 1, max + 2, -max + 1, -max, -max - 1, -max - 2, 4611686018427387904L, 9223372036854775807L]
+            unchecked {
+                for x in vs {
+                    Check (~x)
+                    Check (-x)
+                    for s in [0, 1, 31, 32, 53, 63] {
+                        Check (x << s)
+                        Check (x >> s)
+                    }
+                    for y in vs {
+                        Check (x + y)
+                        Check (x - y)
+                        Check (x * y)
+                        Check (x & y)
+                        Check (x | y)
+                        Check (x ^ y)
+                        if y != 0 {
+                            Check (x / y)
+                            Check (x % y)
+                        }
+                    }
+                }
+            }
+            Console.WriteLine same
+            Console.WriteLine (~max)
+            Console.WriteLine (~(-max))
+            Console.WriteLine (~(~max) == max)
+            """ , "true" , "-9007199254740992" , "9007199254740990" , "true");
+    }
+
+    [Fact]
     public void NaNStructKeysAreNeverEqual()
     {
         // 구조체의 실수 필드는 ==로 비교하므로 NaN이 든 구조체 키는 자신과도 다름 (.NET의 Dictionary, HashSet과 Native JS가 같음)

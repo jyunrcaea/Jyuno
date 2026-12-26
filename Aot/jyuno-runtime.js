@@ -457,7 +457,8 @@ const $ = (() => {
             return lfit(big(a) * big(b));
         },
         negc(a) { return typeof a === 'number' ? 0 - a : lfit(-a); },
-        not(a) { return typeof a === 'number' && a > -MAX ? -a - 1 : lnorm(BigInt.asIntN(64, ~big(a))); },
+        // ~MAX는 -MAX - 1이라서 BigInt
+        not(a) { return typeof a === 'number' && a < MAX ? -a - 1 : lnorm(BigInt.asIntN(64, ~big(a))); },
         and(a, b) { return typeof a === 'number' && typeof b === 'number' && (a | 0) === a && (b | 0) === b ? a & b : lnorm(BigInt.asIntN(64, big(a) & big(b))); },
         or(a, b) { return typeof a === 'number' && typeof b === 'number' && (a | 0) === a && (b | 0) === b ? a | b : lnorm(BigInt.asIntN(64, big(a) | big(b))); },
         xor(a, b) { return typeof a === 'number' && typeof b === 'number' && (a | 0) === a && (b | 0) === b ? a ^ b : lnorm(BigInt.asIntN(64, big(a) ^ big(b))); },
