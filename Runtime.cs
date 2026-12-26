@@ -123,6 +123,21 @@ public sealed class Runtime
             LibraryLoader.AddType(Root , t , host: false , Registry);
     }
 
+    /// <summary>
+    /// 믿지 못하는 스크립트(플러그인, 사용자가 쓴 코드)를 위한 런타임: 실행 한 번에 <see cref="MemoryLimit"/> 64MB, <see cref="TimeLimit"/> 5초.
+    /// 함수 호출 깊이, import, 파일은 <c>new Runtime()</c>처럼 막혀 있고 <see cref="In"/>은 비어 있습니다 (표준 입력을 기다리며 멈추지 않게).
+    /// 값은 만든 뒤에 바꿀수 있습니다
+    /// </summary>
+    /// <remarks>
+    /// 스크립트가 할수 있는 일은 넣은 라이브러리와 호스트 함수가 정합니다. 호스트 함수가 하는 일(파일, 네트워크, 오래 걸리는 계산)은 한도가 막지 못하고,
+    /// 메모리는 스크립트가 만든 값의 어림 크기입니다. 프로세스를 나눈 것과 같은 격리는 아닙니다
+    /// </remarks>
+    public static Runtime CreateSandboxed() => new() {
+        MemoryLimit = 64L << 20,
+        TimeLimit = TimeSpan.FromSeconds(5),
+        In = TextReader.Null,
+    };
+
     /// <summary>Console.Write가 쓰는 곳 (기본값 <see cref="System.Console.Out"/>)</summary>
     public TextWriter Out { get; set; } = System.Console.Out;
     /// <summary>Console.ReadLine이 읽는 곳 (기본값 <see cref="System.Console.In"/>)</summary>
@@ -150,6 +165,18 @@ public sealed class Runtime
     /// 컴파일할 때 켜져 있어야 값을 만드는 식마다 세는 코드가 들어갑니다 (AOT, Native JS 생성도 같음)
     /// </summary>
     public long MemoryLimit { get; set; }
+    /// <summary>
+    /// 실행 한 번(<see cref="Script.Run"/>, <see cref="Script.Call(Action, CancellationToken)"/>)에 쓸수 있는 시간 (null이면 제한 없음: 기본값).
+    /// 넘으면 취소한 것처럼 멈추고 <see cref="JyunoLimitException"/> (<see cref="JyunoErrorCode.Time"/>). 부르는 쪽의 취소 토큰과 함께 쓸수 있습니다.
+    /// 호스트 함수 안에서 보낸 시간도 세지만, 호스트 함수를 중간에 멈추지는 못합니다. 만든 JavaScript 코드에는 적용되지 않습니다
+    /// </summary>
+    public TimeSpan? TimeLimit
+    {
+        get => timeLimit;
+        set => timeLimit = value is null || value > TimeSpan.Zero && value.Value.TotalMilliseconds <= int.MaxValue - 1
+            ? value : throw new ArgumentOutOfRangeException(nameof(value) , "0보다 크고 24일보다 짧아야 합니다. 제한을 끄려면 null을 넣으세요.");
+    }
+    TimeSpan? timeLimit;
     /// <summary>import를 어디까지 허용할지 (기본값 <see cref="ImportPolicy.Disabled"/>)</summary>
     public ImportPolicy Import { get; set; } = ImportPolicy.Disabled;
     /// <summary>문자열로 넘긴 코드의 import가 상대 경로를 찾는 기준 디렉토리 (null이면 현재 디렉토리)</summary>
@@ -354,7 +381,7 @@ public sealed class Script
 
     /// <summary>
     /// 실행이 끝난 뒤에 스크립트 함수를 부름: <c>script.Call(() => onTick(dt) , token)</c>.
-    /// <see cref="Run"/>처럼 부를 때마다 취소 토큰과 한도(<see cref="Runtime.MemoryLimit"/>, <see cref="Runtime.CallDepthLimit"/>)를 새로 받고,
+    /// <see cref="Run"/>처럼 부를 때마다 취소 토큰과 한도(<see cref="Runtime.TimeLimit"/>, <see cref="Runtime.MemoryLimit"/>, <see cref="Runtime.CallDepthLimit"/>)를 새로 받고,
     /// 오류의 모양과 줄 번호도 <see cref="Run"/>과 같습니다. 전역 변수는 그대로 이어 씁니다
     /// </summary>
     /// <param name="body"><see cref="GetFunction"/>이나 호스트 함수로 받은 스크립트 함수를 부르는 코드</param>
@@ -416,6 +443,10 @@ public sealed class Script
             if (ctx.FinishThreads() is Exception failure)
                 Errors.Throw(failure);
             return result;
+        }
+        catch (OperationCanceledException e) when (ctx.TimedOut)
+        {
+            throw ctx.TimeError(e);
         }
         finally
         {

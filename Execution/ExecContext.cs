@@ -150,6 +150,15 @@ public sealed class ExecContext
     {
         // 호스트가 부른 스크립트 함수가 시작한 스레드가 남았으면 먼저 정리
         FinishThreads();
+        caller = token;
+        // constexpr 계산은 따로 시간을 잼 (FoldDeadline)
+        if (Fuel < 0 && Runtime.TimeLimit is TimeSpan time)
+        {
+            limit = CancellationTokenSource.CreateLinkedTokenSource(token);
+            limit.CancelAfter(time);
+            deadline = Stopwatch.GetTimestamp() + (long)(time.TotalSeconds * Stopwatch.Frequency);
+            token = limit.Token;
+        }
         Token = token;
         watch(token);
         Out = Runtime.Out;
@@ -179,7 +188,9 @@ public sealed class ExecContext
     internal void End()
     {
         watch(default);
-        Token = default;
+        Token = caller = default;
+        limit?.Dispose();
+        limit = null;
         lastMemory = MemoryUsed;
         if (Meter is not null)
         {
@@ -190,12 +201,34 @@ public sealed class ExecContext
     }
     long lastMemory;
 
+    // 실행 시간의 한도 (Runtime.TimeLimit): 시간이 되면 취소되는 토큰을 Token으로 씀. 부르는 쪽의 토큰은 caller
+    CancellationTokenSource? limit;
+    CancellationToken caller;
+    long deadline;
+
+    /// <summary>부르는 쪽이 아니라 시간의 한도가 취소함</summary>
+    internal bool TimedOut => limit is { IsCancellationRequested: true } && !caller.IsCancellationRequested;
+
+    internal JyunoLimitException TimeError(Exception canceled) =>
+        new(JyunoErrorCode.Time , $"실행 시간이 한도({Runtime.TimeLimit?.TotalSeconds:0.###}초)를 넘었습니다.") {
+            Line = canceled.Data[LineKey] is int line ? line : -1,
+            File = canceled.Data[FileKey] as string,
+        };
+
+    void throwIfCanceled()
+    {
+        // 타이머가 없는 브라우저(스레드 하나)에서는 시계를 직접 봄
+        if (!hasTimers && limit is not null && Stopwatch.GetTimestamp() >= deadline)
+            limit.Cancel();
+        Token.ThrowIfCancellationRequested();
+    }
+
     /// <summary>마지막 실행이 지금까지 만든 값의 어림 크기 (바이트, 한도가 꺼져 있으면 0)</summary>
     internal long MemoryUsed => Meter?.Used ?? lastMemory;
 
     void updateChecks()
     {
-        if (Token.IsCancellationRequested || ttls.Count > 0 && !alarmed || Fuel >= 0)
+        if (Token.IsCancellationRequested || ttls.Count > 0 && !alarmed || Fuel >= 0 || limit is not null && !hasTimers)
             orChecks(LocalBit);
         else
             clearLocal();
@@ -205,7 +238,7 @@ public sealed class ExecContext
     void clearLocal()
     {
         andChecks(~LocalBit);
-        if (Token.IsCancellationRequested || Volatile.Read(ref aborted))
+        if (Token.IsCancellationRequested || Volatile.Read(ref aborted) || limit is not null && !hasTimers)
             orChecks(LocalBit);
     }
 
@@ -315,7 +348,7 @@ public sealed class ExecContext
     [MethodImpl(MethodImplOptions.NoInlining)]
     void slowTick()
     {
-        Token.ThrowIfCancellationRequested();
+        throwIfCanceled();
         if (Volatile.Read(ref aborted))
             throw new ThreadStopException();
         if (ttls.Count > 0 && !Volatile.Read(ref alarmed))
@@ -342,7 +375,7 @@ public sealed class ExecContext
     {
         if ((Volatile.Read(ref checks) & LocalBit) == 0)
             return;
-        Token.ThrowIfCancellationRequested();
+        throwIfCanceled();
         if (Volatile.Read(ref aborted))
             throw new ThreadStopException();
         if (ttls.Count > 0 && !Volatile.Read(ref alarmed))
@@ -586,6 +619,8 @@ public sealed class ExecContext
                 return;
             // 바깥 ttl이 먼저 끝나면 그때 깨어남
             long until = Math.Min(end , nearest);
+            if (limit is not null && !hasTimers)
+                until = Math.Min(until , deadline);
             double ms = Math.Ceiling((until - now) * 1000.0 / Stopwatch.Frequency);
             int timeout = ms >= int.MaxValue ? int.MaxValue - 1 : Math.Max(1 , (int)ms);
             // yield 밖의 스레드: 메인이 한도를 넘어 끝나면(Abort) 멈추도록 나누어 기다림
@@ -593,7 +628,7 @@ public sealed class ExecContext
                 timeout = Math.Min(timeout , 100);
             if (yieldDepth > 0 && Thread is JyunoThread t)
                 t.WaitForStop(timeout , Token);
-            else if (Token.CanBeCanceled)
+            else if (Token.CanBeCanceled && hasTimers)
                 Token.WaitHandle.WaitOne(timeout);
             else
                 System.Threading.Thread.Sleep(timeout);

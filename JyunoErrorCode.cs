@@ -90,7 +90,7 @@ public enum JyunoErrorCode
     // ---------- 한도 (500번대): 스크립트가 잡을수 없음 (JyunoLimitException) ----------
     /// <summary>아래의 어느 것도 아닌 한도</summary>
     Limit = 500,
-    /// <summary>함수 호출의 깊이 (<see cref="Runtime.MaxCallDepth"/>)</summary>
+    /// <summary>함수 호출의 깊이 (<see cref="Runtime.CallDepthLimit"/>)</summary>
     CallDepth = 501,
     /// <summary>스택이 모자람 (컴파일하다 모자라면 컴파일 오류의 코드로도 남)</summary>
     Stack = 502,
@@ -104,6 +104,8 @@ public enum JyunoErrorCode
     BigIntSize = 506,
     /// <summary>스레드의 수 (<see cref="Runtime.MaxThreads"/>)</summary>
     ThreadCount = 507,
+    /// <summary>실행 시간 (<see cref="Runtime.TimeLimit"/>)</summary>
+    Time = 508,
 }
 
 /// <summary>오류와 경고의 심각도</summary>

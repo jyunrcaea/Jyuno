@@ -129,6 +129,6 @@ public class ErrorCodeTests
         + "PossibleNull=301 MistypedVariable=302 UncheckedName=303 "
         + "Runtime=400 Thrown=401 DivideByZero=402 Overflow=403 IndexOutOfRange=404 NullValue=405 InvalidCast=406 InvalidFormat=407 InvalidArgument=408 InvalidOperation=409 "
         + "NotFound=410 DuplicateKey=411 EmptyCollection=412 Ttl=413 "
-        + "Limit=500 CallDepth=501 Stack=502 Memory=503 StringLength=504 ItemCount=505 BigIntSize=506 ThreadCount=507" ,
+        + "Limit=500 CallDepth=501 Stack=502 Memory=503 StringLength=504 ItemCount=505 BigIntSize=506 ThreadCount=507 Time=508" ,
         string.Join(" " , Enum.GetValues<JyunoErrorCode>().Select(c => c + "=" + ((int)c).ToString(CultureInfo.InvariantCulture))));
 }
