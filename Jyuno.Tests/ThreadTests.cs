@@ -48,28 +48,32 @@ public class ThreadTests
     [Fact]
     public void PauseAndResume()
     {
+        // 시간을 재지 않음: 스레드가 멈춘 것을 확인한 다음에 go를 켜므로, 멈춰 있지 않으면 x가 Paused보다 먼저 나옴
         var output = J.Output("""
             using Jyuno
+            started = false
+            go = false
             t = Thread {
                 yield {
                     repeat 5 {
                         Console.Write "x"
-                        Wait 30
+                        started = true
+                        while !go { Wait 1 }
                     }
                 }
             }
             t.Run
-            Wait 10
+            while !started { Wait 1 }
             t.Pause
-            Wait 200
+            while t.State != "Paused" { Wait 1 }
+            go = true
+            Wait 50
             Console.Write t.State
             t.Resume
             t.Join
             Console.Write t.State
             """ , threads);
-        Assert.Equal(5 , output.Count(c => c == 'x'));
-        Assert.Contains("Paused" , output);
-        Assert.EndsWith("Finished" , output);
+        Assert.Equal("xPausedxxxxFinished" , output);
     }
 
     [Fact]
