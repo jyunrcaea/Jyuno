@@ -140,6 +140,7 @@ sealed class Interpreter : Backend
             {
                 program.FoldTime += Stopwatch.GetTimestamp() - started;
                 ctx.Fuel = -1;
+                ctx.End();
                 interp.folding = false;
             }
         }
