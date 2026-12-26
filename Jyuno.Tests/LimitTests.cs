@@ -195,6 +195,44 @@ public class LimitTests
         J.Lines("using Jyuno\nconst bigint k = BigInt.ModPow 3n 1000n 1000007n\nConsole.WriteLine k" , "297623");
     }
 
+    /// <summary>오래 걸리는 식을 0.3초 뒤에 취소하면 곧 멈추는지 (멈추지 않으면 기다리지 않고 실패)</summary>
+    static void stopsWhenCancelled(string expression)
+    {
+        var rt = J.NewRuntime();
+        rt.MaxBigIntegerBits = 1 << 26;
+        var script = rt.Compile("using Jyuno\nn = 3n\nreturn " + expression);
+        using var cancel = new CancellationTokenSource(300);
+        Exception? stopped = null;
+        var run = new Thread(() => stopped = Record.Exception(() => script.Run(cancel.Token))) { IsBackground = true };
+        run.Start();
+        Assert.True(run.Join(TimeSpan.FromSeconds(30)) , "취소했는데 멈추지 않음: " + expression);
+        Assert.IsAssignableFrom<OperationCanceledException>(stopped);
+    }
+
+    [Theory]
+    // 지수의 비트 수와 한 단계의 비용의 곱이 long을 넘는 크기
+    [InlineData("BigInt.ModPow n (1n << 9000000) (1n << 33554400)")]
+    [InlineData("((n << 20000000) + 1n).ToString 2")]
+    [InlineData("((n << 20000000) + 1n).ToString 7")]
+    public void BigIntFunctionsStopWhenCancelled(string expression) => stopsWhenCancelled(expression);
+
+    [Fact]
+    public void BigIntFunctionsStillFitInConstants()
+    {
+        // 기본 상한(262144비트)까지는 컴파일할 때 계산할수 있음
+        J.Lines("""
+            using Jyuno
+            constexpr int Digits { int radix => return ((1n << 262143).ToString radix).Length }
+            constexpr long Root { int bits => return BigInt.BitLength (((1n << bits) - 1n).Sqrt) }
+            const a = Digits 2
+            const b = Digits 3
+            const c = Root 262143
+            Console.WriteLine a
+            Console.WriteLine b
+            Console.WriteLine c
+            """ , "262144" , "165394" , "131072");
+    }
+
     [Fact]
     public void ManyConstantsShareOneBudget()
     {

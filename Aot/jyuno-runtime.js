@@ -599,6 +599,7 @@ const $ = (() => {
             if (x < 2n) return x;
             let r = 1n << BigInt(Math.floor((bitLength(x) + 1) / 2));
             while (true) {
+                poll();
                 const next = (r + x / r) >> 1n;
                 if (next >= r) return r;
                 r = next;
@@ -609,7 +610,9 @@ const $ = (() => {
         TryParse_1: (s) => parseBig(s),
         ToString_2: (x, radix) => {
             if (radix < 2 || radix > 36) throw err('진법은 2부터 36까지입니다.', 'InvalidArgument');
-            return x.toString(radix);
+            const s = x.toString(radix);
+            if (s.length > c.maxString) limitLength(s.length);
+            return s;
         },
     };
 

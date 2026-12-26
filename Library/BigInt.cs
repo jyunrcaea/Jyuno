@@ -102,7 +102,8 @@ public static class BigIntLibrary
         long bits = Limits.BitLength(exponent) , words = Limits.BitLength(modulus) / 32 + 1;
         // 지수의 비트마다 modulus 크기의 곱셈과 나눗셈: 오래 걸리지 않으면 한번에
         long step = words * words;
-        if (bits * step <= ModPowAtOnce || modulus.IsZero)
+        // (둘을 곱하지 않고 비교: MaxBigIntegerBits를 크게 올리면 곱이 long을 넘음)
+        if (bits <= ModPowAtOnce / step || modulus.IsZero)
             return BigInteger.ModPow(x , exponent , modulus);
         // 오래 걸리면 지수의 위쪽 비트부터 직접 계산하고 비트마다 취소와 ttl을 확인.
         // (비트 하나씩 BigInteger.ModPow에 맡기면 아주 큰 수에서 수백배 느림)
@@ -134,9 +135,11 @@ public static class BigIntLibrary
         if (x < 2)
             return x;
         // 뉴턴 방법: 처음 값은 x보다 크거나 같은 2의 거듭제곱의 제곱근
-        var r = BigInteger.One << (int)((Limits.BitLength(x) + 1) / 2);
+        long bits = Limits.BitLength(x);
+        var r = BigInteger.One << (int)((bits + 1) / 2);
         while (true)
         {
+            Limits.Poll(bits / 2 + 1);
             var next = (r + x / r) >> 1;
             if (next >= r)
                 return r;
@@ -177,8 +180,11 @@ public static class BigIntLibrary
             throw new JyunoException(JyunoErrorCode.InvalidArgument , "진법은 2부터 36까지입니다.");
         if (x.IsZero)
             return "0";
+        // 만들기 전에 이 비트 수로 가장 짧은 길이를 먼저 확인 (만든 뒤에 다시 정확하게)
+        long bits = Limits.BitLength(x);
+        Limits.Length((long)((bits - 1) / Math.Log(radix , 2)) + 1);
         if (radix == 10)
-            return x.ToString(CultureInfo.InvariantCulture);
+            return Limits.Checked(x.ToString(CultureInfo.InvariantCulture));
         var v = BigInteger.Abs(x);
         var digits = new StringBuilder();
         const string chars = "0123456789abcdefghijklmnopqrstuvwxyz";
@@ -199,9 +205,12 @@ public static class BigIntLibrary
                 digits.Append(chars[(int)(r % radix)]);
                 r /= radix;
             }
+            // 나눗셈 한번은 남은 크기에 비례함 (평균은 처음의 절반)
+            Limits.Poll(bits / 256 + 1);
         }
         if (x.Sign < 0)
             digits.Append('-');
+        Limits.Length(digits.Length);
         var a = digits.ToString().ToCharArray();
         System.Array.Reverse(a);
         return new string(a);
