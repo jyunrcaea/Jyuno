@@ -55,7 +55,7 @@ static class Effects
             case BProperty p:
                 return p.Symbol.IsConstant ? Effect.None : Effect.Throws | Effect.Calls;
             case BUnary u:
-                return Of(u.Operand) | (checkedType(u.Clr) ? Effect.Throws : 0);
+                return Of(u.Operand) | (checkedType(u.Clr) || Overflows(u) ? Effect.Throws : 0);
             case BBinary b:
                 return Of(b.Left) | Of(b.Right) | (OperatorThrows(b) ? Effect.Throws : 0);
             case BConditional c:
@@ -118,13 +118,75 @@ static class Effects
             case BinaryOp.Add when b.Concat:
                 return true;
             default:
-                return !simple(b.OpType);
+                return !simple(b.OpType) || Overflows(b);
         }
     }
 
+    // ---------- 정수 넘침 ----------
+
+    /// <summary>정수 타입(char 포함)의 범위. 정수가 아니면 null</summary>
+    static (BigInteger Min , BigInteger Max)? range(Type t) =>
+        t == typeof(int) ? (int.MinValue, int.MaxValue) : t == typeof(long) ? (long.MinValue, long.MaxValue)
+        : t == typeof(uint) ? (0, uint.MaxValue) : t == typeof(ulong) ? (0, ulong.MaxValue)
+        : t == typeof(byte) ? (0, byte.MaxValue) : t == typeof(sbyte) ? (sbyte.MinValue, sbyte.MaxValue)
+        : t == typeof(short) ? (short.MinValue, short.MaxValue) : t == typeof(ushort) || t == typeof(char) ? (0, ushort.MaxValue)
+        : null;
+
+    static Type plain(Type t) => Nullable.GetUnderlyingType(t) ?? t;
+
+    /// <summary>값이 가질수 있는 범위 (작은 정수에서 넓힌 값이나 상수, 그런 값의 계산이면 타입의 범위보다 좁음)</summary>
+    static (BigInteger Min , BigInteger Max)? valueRange(BExpr e , int depth = 0)
+    {
+        if (range(plain(e.Clr)) is not var (min, max))
+            return null;
+        switch (e)
+        {
+            case BLiteral { Value: IConvertible v } when v is not (string or bool or char):
+            {
+                var n = new BigInteger(Convert.ToDecimal(v));
+                return (n, n);
+            }
+            case BConvert { Kind: ConvKind.Numeric or ConvKind.LiftedNumeric or ConvKind.Wrap } c when depth < 8 && valueRange(c.Operand , depth + 1) is var (l, h) && l >= min && h <= max:
+                return (l, h);
+            case BBinary { Op: BinaryOp.Add or BinaryOp.Sub or BinaryOp.Mul , Concat: false } b when depth < 8 && result(b , depth + 1) is var (l, h) && l >= min && h <= max:
+                return (l, h);
+            default:
+                return (min, max);
+        }
+    }
+
+    static (BigInteger Min , BigInteger Max)? result(BBinary b , int depth)
+    {
+        if (valueRange(b.Left , depth) is not var (a, c) || valueRange(b.Right , depth) is not var (d, e))
+            return null;
+        switch (b.Op)
+        {
+            case BinaryOp.Add: return (a + d, c + e);
+            case BinaryOp.Sub: return (a - e, c - d);
+            default:
+            {
+                BigInteger w = a * d, x = a * e, y = c * d, z = c * e;
+                return (BigInteger.Min(BigInteger.Min(w , x) , BigInteger.Min(y , z)), BigInteger.Max(BigInteger.Max(w , x) , BigInteger.Max(y , z)));
+            }
+        }
+    }
+
+    /// <summary>계산한 값이 타입의 범위를 넘을수 있어서 확인해야 하는지: 정수의 <c>+ - *</c> (<c>unchecked { }</c> 안은 순환하므로 빼고)</summary>
+    public static bool Overflows(BBinary b) =>
+        b is { Unchecked: false , Concat: false , Op: BinaryOp.Add or BinaryOp.Sub or BinaryOp.Mul } && range(plain(b.OpType)) is var (min, max)
+        && !(result(b , 0) is var (l, h) && l >= min && h <= max);
+
+    /// <summary><see cref="Overflows(BBinary)"/>와 같음: 가장 작은 정수의 부호를 바꾸면 넘침</summary>
+    public static bool Overflows(BUnary u) =>
+        u is { Unchecked: false , Op: UnaryOp.Negate } && range(plain(u.Clr)) is var (_, max) && !(valueRange(u.Operand) is var (l, _) && -l <= max);
+
+    /// <summary>복합 대입의 결과를 줄일 때 범위를 확인해야 하는지</summary>
+    public static bool Overflows(BConvert c) =>
+        c.Checked && range(plain(c.Clr)) is var (min, max) && !(valueRange(c.Operand) is var (l, h) && l >= min && h <= max);
+
     static bool simple(Type t) => (Nullable.GetUnderlyingType(t) ?? t) is { IsPrimitive: true };
 
-    public static bool ConvertThrows(BConvert c) => c.Kind switch {
+    public static bool ConvertThrows(BConvert c) => Overflows(c) || c.Kind switch {
         ConvKind.Identity or ConvKind.Box or ConvKind.Wrap => false,
         ConvKind.Numeric or ConvKind.LiftedNumeric => !(simple(c.Clr) && simple(c.Operand.Clr)),
         ConvKind.ToInt32Checked => c.Operand.Clr == typeof(long) || c.Operand.Clr == typeof(ulong) || c.Operand.Clr == typeof(uint) || !simple(c.Operand.Clr),

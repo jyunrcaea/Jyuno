@@ -403,6 +403,15 @@ public sealed class Parser
                 case "lock":
                     next();
                     return new LockStmt { Target = peek().Kind == TokenKind.LBrace ? null : fullExpr(noLambda: true) , Body = block() , Pos = pos };
+                case "unchecked":
+                {
+                    next();
+                    if (!at(TokenKind.LBrace))
+                        throw error(peek().Pos , "unchecked 뒤에는 블록이 필요합니다. (unchecked { hash = hash * 31 + c })");
+                    var wrapping = block();
+                    wrapping.Unchecked = true;
+                    return wrapping;
+                }
                 case "for":
                 {
                     next();

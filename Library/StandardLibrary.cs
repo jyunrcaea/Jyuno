@@ -690,9 +690,12 @@ public static partial class ArrayLibrary
         if (n < 0)
             throw new JyunoException("개수는 0 이상이어야 합니다.");
         Limits.Count(n);
+        // 마지막 값이 타입의 범위를 넘으면 오류
+        if (n > 0)
+            NumOps<T>.Add(start , NumOps<T>.FromLong(n - 1));
         var result = new List<T>((int)Math.Min(n , 1 << 20));
         for (long i = 0 ; i < n ; i++)
-            result.Add(NumOps<T>.FromLong(s + i));
+            result.Add(NumOps<T>.FromLong(unchecked(s + i)));
         return result;
     }
     public static T[] New<T>(int length)

@@ -1197,14 +1197,7 @@ sealed partial class Checker
         var current = callMethod(recv , getter , idx.Select(x => pre(dup(x))).ToList() , c , pos , direct);
         var right = bindExpr(a.Value , c);
         var value = op == BinaryOp.Coalesce ? bindCoalesce(current , right , c , a.Pos) : binaryOp(op , current , right , c , a.Pos);
-        var tt = current.Type.Find();
-        var vt = value.Type.Find();
-        if (!Unifier.SameType(tt , vt) && tt is not TypeVar && vt is not TypeVar && !implicitConversion(vt , tt))
-        {
-            var rt = right.Type.Find();
-            if ((rt is TypeVar || implicitConversion(rt , tt)) && Unifier.Explicit(vt , tt))
-                value = new BConvert { Operand = value , Type = tt , Explicit = true , Pos = a.Pos };
-        }
+        value = compoundResult(op , value , right , current.Type , c , a.Pos);
         var args = idx.Select(x => pre(dup(x))).ToList();
         args.Add(pre(value));
         block.Statements.Add(new BExprStmt { Expr = callMethod(dup(recv) , setter , args , c , a.Pos , direct) , Line = a.Pos.Line });

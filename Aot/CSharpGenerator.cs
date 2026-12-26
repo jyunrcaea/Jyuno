@@ -1022,7 +1022,7 @@ sealed class CSharpGenerator
                 string x = expr(u.Operand , body);
                 return u.Op switch {
                     UnaryOp.Not => $"(!{x})",
-                    UnaryOp.Negate => $"unchecked(-({x}))",
+                    UnaryOp.Negate => $"{(Effects.Overflows(u) ? "checked" : "unchecked")}(-({x}))",
                     UnaryOp.Plus => $"(+({x}))",
                     _ => $"(~({x}))"
                 };
@@ -1160,7 +1160,7 @@ sealed class CSharpGenerator
                 throw new InvalidOperationException("알수 없는 연산자: " + b.Op);
         }
         // 연산 결과를 트리의 타입으로 (같은 타입끼리의 연산이므로 보통 그대로)
-        return $"unchecked(({type(b.Clr)})({l} {op} {r}))";
+        return $"{(Effects.Overflows(b) ? "checked" : "unchecked")}(({type(b.Clr)})({l} {op} {r}))";
     }
 
     string convert(BConvert cv , Body body)
@@ -1184,7 +1184,7 @@ sealed class CSharpGenerator
             default:
                 if (s == typeof(System.Numerics.BigInteger) && (t == typeof(double) || t == typeof(float)))
                     return $"global::Jyuno.Library.BigOps.{(t == typeof(double) ? "ToDouble" : "ToSingle")}({x})";
-                return $"unchecked(({type(t)})({x}))";
+                return $"{(Effects.Overflows(cv) ? "checked" : "unchecked")}(({type(t)})({x}))";
         }
     }
 

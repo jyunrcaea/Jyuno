@@ -128,7 +128,8 @@ sealed class JavaScriptNumbers
                 switch (b.Op)
                 {
                     case BinaryOp.Add: return l + r;
-                    case BinaryOp.Sub: return unsigned(b.OpType) ? unknown : l + r;
+                    // 부호 없는 정수는 0보다 작아지면 오류거나(커지지 않음) 아주 큰 수로 순환
+                    case BinaryOp.Sub: return !unsigned(b.OpType) ? l + r : b.Unchecked ? unknown : l;
                     case BinaryOp.Mul: return l * r;
                     case BinaryOp.Div: return literal(b.Right) is double d && d != 0 ? l / Math.Abs(d) : l;
                     case BinaryOp.Rem: return Math.Min(l , literal(b.Right) is double m && m != 0 ? Math.Abs(m) : r);
@@ -166,8 +167,8 @@ sealed class JavaScriptNumbers
         }
         if (counter)
             bound = bound <= 4294967296 ? Counter : double.PositiveInfinity;
-        // ulong은 빼면 0보다 작아져서 아주 큰 수가 될수 있음
-        if (counter && v.Type.Find().Clr == typeof(ulong) && list.Any(x => x is BBinary { Op: BinaryOp.Sub }))
+        // ulong은 (unchecked에서) 빼면 0보다 작아져서 아주 큰 수가 될수 있음
+        if (counter && v.Type.Find().Clr == typeof(ulong) && list.Any(x => x is BBinary { Op: BinaryOp.Sub , Unchecked: true }))
             bound = double.PositiveInfinity;
         return bounds[v] = bound;
     }

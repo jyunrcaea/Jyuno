@@ -850,7 +850,7 @@ sealed class JitCompiler : Backend
                 var x = expr(u.Operand , body);
                 return u.Op switch {
                     UnaryOp.Not => E.Not(x),
-                    UnaryOp.Negate => E.Negate(x),
+                    UnaryOp.Negate => Effects.Overflows(u) ? E.NegateChecked(x) : E.Negate(x),
                     UnaryOp.Plus => E.UnaryPlus(x),
                     _ => E.OnesComplement(x)
                 };
@@ -963,9 +963,9 @@ sealed class JitCompiler : Backend
             case BinaryOp.Gt: return E.GreaterThan(l , r , false , null);
             case BinaryOp.Le: return E.LessThanOrEqual(l , r , false , null);
             case BinaryOp.Ge: return E.GreaterThanOrEqual(l , r , false , null);
-            case BinaryOp.Add: return E.Add(l , r);
-            case BinaryOp.Sub: return E.Subtract(l , r);
-            case BinaryOp.Mul: return E.Multiply(l , r);
+            case BinaryOp.Add: return Effects.Overflows(b) ? E.AddChecked(l , r) : E.Add(l , r);
+            case BinaryOp.Sub: return Effects.Overflows(b) ? E.SubtractChecked(l , r) : E.Subtract(l , r);
+            case BinaryOp.Mul: return Effects.Overflows(b) ? E.MultiplyChecked(l , r) : E.Multiply(l , r);
             case BinaryOp.Div: return E.Divide(l , r);
             case BinaryOp.Rem: return E.Modulo(l , r);
             case BinaryOp.And: return E.And(l , r);
@@ -1006,7 +1006,7 @@ sealed class JitCompiler : Backend
                 // bigint → 실수는 .NET 버전과 관계없이 가장 가까운 값
                 if (s == typeof(System.Numerics.BigInteger) && (t == typeof(double) || t == typeof(float)))
                     return E.Call(typeof(Library.BigOps).GetMethod(t == typeof(double) ? nameof(Library.BigOps.ToDouble) : nameof(Library.BigOps.ToSingle))! , x);
-                return E.Convert(x , t);
+                return Effects.Overflows(cv) ? E.ConvertChecked(x , t) : E.Convert(x , t);
         }
     }
 

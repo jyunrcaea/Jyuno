@@ -48,6 +48,8 @@ public sealed class BUnary : BExpr
 {
     public UnaryOp Op;
     public BExpr Operand = null!;
+    /// <summary><c>unchecked { }</c> 안: 넘치면 순환 (<see cref="Effects.Overflows(BUnary)"/>)</summary>
+    public bool Unchecked;
 }
 
 public sealed class BBinary : BExpr
@@ -60,6 +62,8 @@ public sealed class BBinary : BExpr
     public bool Lifted;
     /// <summary>문자열 이어붙이기</summary>
     public bool Concat;
+    /// <summary><c>unchecked { }</c> 안: 넘치면 순환 (<see cref="Effects.Overflows(BBinary)"/>)</summary>
+    public bool Unchecked;
 }
 
 public sealed class BConditional : BExpr
@@ -76,6 +80,8 @@ public sealed class BConvert : BExpr
     public ConvKind Kind;
     /// <summary>null인지 이미 확인해서 T?를 T로 읽은 것 (필드와 프로퍼티면 <see cref="ConvKind.NonNull"/>로 다시 확인)</summary>
     public bool Narrowed;
+    /// <summary>복합 대입의 결과를 대상의 정수 타입으로 줄임: 범위를 넘으면 오류 (형변환 <c>(byte)x</c>는 잘라냄)</summary>
+    public bool Checked;
 }
 
 /// <summary>

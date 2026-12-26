@@ -15,7 +15,7 @@ public sealed class Lexer
         "if", "else", "while", "repeat", "for", "in", "break", "continue", "return", "throw",
         "try", "catch", "finally", "ttl", "yield", "lock", "using", "import", "namespace", "const", "constexpr",
         "auto", "void", "true", "false", "null",
-        "class", "struct", "interface", "base", "this", "operator", "private", "enum", "switch",
+        "class", "struct", "interface", "base", "this", "operator", "private", "enum", "switch", "unchecked",
         "sbyte", "byte", "short", "ushort", "int", "uint", "long", "ulong",
         "float", "double", "decimal", "char", "bool", "string", "object", "bigint",
     };

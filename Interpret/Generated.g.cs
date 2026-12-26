@@ -9,9 +9,11 @@ namespace Jyuno.Interpret;
 
 static partial class OpTable
 {
-    /// <summary>이항 연산 (op, 피연산자 타입) → Func&lt;T, T, R&gt; (비트 이동은 Func&lt;T, int, T&gt;)</summary>
-    public static Delegate Binary(BinaryOp op, Type t)
+    /// <summary>이항 연산 (op, 피연산자 타입) → Func&lt;T, T, R&gt; (비트 이동은 Func&lt;T, int, T&gt;). check면 정수의 + - *가 넘칠 때 OverflowException</summary>
+    public static Delegate Binary(BinaryOp op, Type t, bool check = false)
     {
+        if (check)
+            return CheckedBinary(op, t);
         if (t == typeof(int))
             switch (op)
             {
@@ -169,9 +171,44 @@ static partial class OpTable
         throw new InvalidOperationException($"연산 {op}을(를) {t}에 쓸수 없습니다.");
     }
 
-    /// <summary>단항 연산 → Func&lt;T, T&gt;</summary>
-    public static Delegate Unary(UnaryOp op, Type t)
+    static Delegate CheckedBinary(BinaryOp op, Type t)
     {
+        if (t == typeof(int))
+            switch (op)
+            {
+                case BinaryOp.Add: return (Func<int, int, int>)((a, b) => checked(a + b));
+                case BinaryOp.Sub: return (Func<int, int, int>)((a, b) => checked(a - b));
+                case BinaryOp.Mul: return (Func<int, int, int>)((a, b) => checked(a * b));
+            }
+        if (t == typeof(uint))
+            switch (op)
+            {
+                case BinaryOp.Add: return (Func<uint, uint, uint>)((a, b) => checked(a + b));
+                case BinaryOp.Sub: return (Func<uint, uint, uint>)((a, b) => checked(a - b));
+                case BinaryOp.Mul: return (Func<uint, uint, uint>)((a, b) => checked(a * b));
+            }
+        if (t == typeof(long))
+            switch (op)
+            {
+                case BinaryOp.Add: return (Func<long, long, long>)((a, b) => checked(a + b));
+                case BinaryOp.Sub: return (Func<long, long, long>)((a, b) => checked(a - b));
+                case BinaryOp.Mul: return (Func<long, long, long>)((a, b) => checked(a * b));
+            }
+        if (t == typeof(ulong))
+            switch (op)
+            {
+                case BinaryOp.Add: return (Func<ulong, ulong, ulong>)((a, b) => checked(a + b));
+                case BinaryOp.Sub: return (Func<ulong, ulong, ulong>)((a, b) => checked(a - b));
+                case BinaryOp.Mul: return (Func<ulong, ulong, ulong>)((a, b) => checked(a * b));
+            }
+        throw new InvalidOperationException($"연산 {op}을(를) {t}에 쓸수 없습니다.");
+    }
+
+    /// <summary>단항 연산 → Func&lt;T, T&gt;. check면 가장 작은 정수의 부호를 바꿀 때 OverflowException</summary>
+    public static Delegate Unary(UnaryOp op, Type t, bool check = false)
+    {
+        if (check && t == typeof(int)) return (Func<int, int>)(a => checked(-a));
+        if (check && t == typeof(long)) return (Func<long, long>)(a => checked(-a));
         if (t == typeof(int))
             switch (op)
             {
@@ -436,6 +473,60 @@ static partial class OpTable
             if (s == typeof(float)) return (Func<float, BigInteger>)(x => (BigInteger)x);
             if (s == typeof(double)) return (Func<double, BigInteger>)(x => (BigInteger)x);
             if (s == typeof(decimal)) return (Func<decimal, BigInteger>)(x => (BigInteger)x);
+        }
+        throw new InvalidOperationException($"{s}을(를) {t}(으)로 바꿀수 없습니다.");
+    }
+
+    /// <summary>정수와 char 사이의 변환 (범위를 넘으면 OverflowException) → Func&lt;S, T&gt;</summary>
+    public static Delegate CheckedConvert(Type s, Type t)
+    {
+        if (s == typeof(int))
+        {
+            if (t == typeof(sbyte)) return (Func<int, sbyte>)(x => checked((sbyte)x));
+            if (t == typeof(byte)) return (Func<int, byte>)(x => checked((byte)x));
+            if (t == typeof(short)) return (Func<int, short>)(x => checked((short)x));
+            if (t == typeof(ushort)) return (Func<int, ushort>)(x => checked((ushort)x));
+            if (t == typeof(int)) return (Func<int, int>)(x => checked((int)x));
+            if (t == typeof(uint)) return (Func<int, uint>)(x => checked((uint)x));
+            if (t == typeof(long)) return (Func<int, long>)(x => checked((long)x));
+            if (t == typeof(ulong)) return (Func<int, ulong>)(x => checked((ulong)x));
+            if (t == typeof(char)) return (Func<int, char>)(x => checked((char)x));
+        }
+        if (s == typeof(uint))
+        {
+            if (t == typeof(sbyte)) return (Func<uint, sbyte>)(x => checked((sbyte)x));
+            if (t == typeof(byte)) return (Func<uint, byte>)(x => checked((byte)x));
+            if (t == typeof(short)) return (Func<uint, short>)(x => checked((short)x));
+            if (t == typeof(ushort)) return (Func<uint, ushort>)(x => checked((ushort)x));
+            if (t == typeof(int)) return (Func<uint, int>)(x => checked((int)x));
+            if (t == typeof(uint)) return (Func<uint, uint>)(x => checked((uint)x));
+            if (t == typeof(long)) return (Func<uint, long>)(x => checked((long)x));
+            if (t == typeof(ulong)) return (Func<uint, ulong>)(x => checked((ulong)x));
+            if (t == typeof(char)) return (Func<uint, char>)(x => checked((char)x));
+        }
+        if (s == typeof(long))
+        {
+            if (t == typeof(sbyte)) return (Func<long, sbyte>)(x => checked((sbyte)x));
+            if (t == typeof(byte)) return (Func<long, byte>)(x => checked((byte)x));
+            if (t == typeof(short)) return (Func<long, short>)(x => checked((short)x));
+            if (t == typeof(ushort)) return (Func<long, ushort>)(x => checked((ushort)x));
+            if (t == typeof(int)) return (Func<long, int>)(x => checked((int)x));
+            if (t == typeof(uint)) return (Func<long, uint>)(x => checked((uint)x));
+            if (t == typeof(long)) return (Func<long, long>)(x => checked((long)x));
+            if (t == typeof(ulong)) return (Func<long, ulong>)(x => checked((ulong)x));
+            if (t == typeof(char)) return (Func<long, char>)(x => checked((char)x));
+        }
+        if (s == typeof(ulong))
+        {
+            if (t == typeof(sbyte)) return (Func<ulong, sbyte>)(x => checked((sbyte)x));
+            if (t == typeof(byte)) return (Func<ulong, byte>)(x => checked((byte)x));
+            if (t == typeof(short)) return (Func<ulong, short>)(x => checked((short)x));
+            if (t == typeof(ushort)) return (Func<ulong, ushort>)(x => checked((ushort)x));
+            if (t == typeof(int)) return (Func<ulong, int>)(x => checked((int)x));
+            if (t == typeof(uint)) return (Func<ulong, uint>)(x => checked((uint)x));
+            if (t == typeof(long)) return (Func<ulong, long>)(x => checked((long)x));
+            if (t == typeof(ulong)) return (Func<ulong, ulong>)(x => checked((ulong)x));
+            if (t == typeof(char)) return (Func<ulong, char>)(x => checked((char)x));
         }
         throw new InvalidOperationException($"{s}을(를) {t}(으)로 바꿀수 없습니다.");
     }

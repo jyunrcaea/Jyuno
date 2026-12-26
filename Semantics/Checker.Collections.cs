@@ -325,7 +325,8 @@ sealed partial class Checker
     {
         string name = target.Type.Find() is ListType ? "Count" : "Length";
         var length = new BMember { Target = reread(target) , Name = name , Type = PrimType.Int , Pos = pos };
-        return new BBinary { Op = BinaryOp.Sub , Left = length , Right = k , Type = PrimType.Int , Pos = pos };
+        // 넘쳐도 범위를 벗어난 인덱스의 오류
+        return new BBinary { Op = BinaryOp.Sub , Left = length , Right = k , Type = PrimType.Int , Pos = pos , Unchecked = true };
     }
 
     /// <summary><c>xs[a..b]</c>: 새 리스트, 배열, 문자열 (C#처럼 범위를 벗어나면 오류)</summary>

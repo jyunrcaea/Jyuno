@@ -380,6 +380,9 @@ const $ = (() => {
     const lnorm = (b) => b >= MINB && b <= MAXB ? Number(b) : b;
     const unorm = (b) => b <= MAXB ? Number(b) : b;
     const isZero = (x) => x === 0 || x === 0n;
+    // 계산한 BigInt를 long, ulong으로 (넘치면 오류)
+    const lfit = (b) => { if (b < I64_MIN || b > I64_MAX) throw overflow(); return lnorm(b); };
+    const ufit = (b) => { if (b < 0n || b > 0xFFFFFFFFFFFFFFFFn) throw overflow(); return unorm(b); };
 
     const i32 = {
         div(a, b) { if (b === 0) throw div0(); if (a === -2147483648 && b === -1) throw overflow(); return (a / b) | 0; },
@@ -417,6 +420,20 @@ const $ = (() => {
             return lnorm(x % y);
         },
         neg(a) { return typeof a === 'number' ? 0 - a : lnorm(BigInt.asIntN(64, -a)); },
+        // 넘치면 오류 (위의 것은 unchecked { } 안)
+        addc(a, b) {
+            if (typeof a === 'number' && typeof b === 'number') { const r = a + b; if (Math.abs(r) <= MAX) return r; }
+            return lfit(big(a) + big(b));
+        },
+        subc(a, b) {
+            if (typeof a === 'number' && typeof b === 'number') { const r = a - b; if (Math.abs(r) <= MAX) return r; }
+            return lfit(big(a) - big(b));
+        },
+        mulc(a, b) {
+            if (typeof a === 'number' && typeof b === 'number') { const r = a * b; if (Math.abs(r) <= MAX) return r + 0; }
+            return lfit(big(a) * big(b));
+        },
+        negc(a) { return typeof a === 'number' ? 0 - a : lfit(-a); },
         not(a) { return typeof a === 'number' && a > -MAX ? -a - 1 : lnorm(BigInt.asIntN(64, ~big(a))); },
         and(a, b) { return typeof a === 'number' && typeof b === 'number' && (a | 0) === a && (b | 0) === b ? a & b : lnorm(BigInt.asIntN(64, big(a) & big(b))); },
         or(a, b) { return typeof a === 'number' && typeof b === 'number' && (a | 0) === a && (b | 0) === b ? a | b : lnorm(BigInt.asIntN(64, big(a) | big(b))); },
@@ -454,6 +471,18 @@ const $ = (() => {
             if (isZero(b)) throw div0();
             if (typeof a === 'number' && typeof b === 'number') return a % b;
             return unorm(big(a) % big(b));
+        },
+        addc(a, b) {
+            if (typeof a === 'number' && typeof b === 'number') { const r = a + b; if (r <= MAX) return r; }
+            return ufit(big(a) + big(b));
+        },
+        subc(a, b) {
+            if (typeof a === 'number' && typeof b === 'number') { const r = a - b; if (r >= 0) return r; throw overflow(); }
+            return ufit(big(a) - big(b));
+        },
+        mulc(a, b) {
+            if (typeof a === 'number' && typeof b === 'number') { const r = a * b; if (r <= MAX) return r; }
+            return ufit(big(a) * big(b));
         },
         not(a) { return unorm(BigInt.asUintN(64, ~big(a))); },
         and(a, b) { return unorm(big(a) & big(b)); },
@@ -605,6 +634,12 @@ const $ = (() => {
         code: (s) => s.charCodeAt(0),
     };
 
+    /** 복합 대입의 결과를 작은 정수로: 범위를 넘으면 오류 */
+    function fit(x, min, max) {
+        if (x < min || x > max) throw overflow();
+        return typeof x === 'number' ? x : max > MAX ? (min < 0 ? lnorm(x) : unorm(x)) : Number(x);
+    }
+
     function unwrap(x) {
         if (x === null || x === undefined) throw err('null인 값을 썼습니다.');
         return x;
@@ -692,7 +727,7 @@ const $ = (() => {
     function intType(name, def, wrap, opts) {
         return Object.assign({
             name, def, bytes: intBytes[name], eq: (a, b) => a === b, cmp: numCmp, show,
-            add: (a, b) => wrap(a + b), abs: (a) => a < 0 ? wrap(-a) : a, sign: (a) => a < 0 ? -1 : a > 0 ? 1 : 0,
+            add: (a, b) => { const r = a + b; if (wrap(r) !== r) throw overflow(); return r; }, abs: (a) => a < 0 ? wrap(-a) : a, sign: (a) => a < 0 ? -1 : a > 0 ? 1 : 0,
             max: (a, b) => a >= b ? a : b, min: (a, b) => a <= b ? a : b,
             from: (i) => wrap(Number(i)), num: true,
         }, opts);
@@ -705,10 +740,10 @@ const $ = (() => {
         i8: intType('sbyte', 0, (x) => (x << 24) >> 24, { abs: (a) => { if (a === -128) throw overflow(); return a < 0 ? -a : a; } }),
         u8: intType('byte', 0, (x) => x & 0xFF, { abs: (a) => a, sign: (a) => a === 0 ? 0 : 1 }),
         i64: intType('long', 0, (x) => x, {
-            add: i64.add, from: (i) => i,
+            add: i64.addc, from: (i) => i,
             abs: (a) => { if (a === I64_MIN) throw overflow(); return a < 0 ? i64.neg(a) : a; },
         }),
-        u64: intType('ulong', 0, (x) => x, { add: u64.add, abs: (a) => a, sign: (a) => isZero(a) ? 0 : 1, from: (i) => cv.u64(i) }),
+        u64: intType('ulong', 0, (x) => x, { add: u64.addc, abs: (a) => a, sign: (a) => isZero(a) ? 0 : 1, from: (i) => cv.u64(i) }),
         f64: {
             name: 'double', def: 0, bytes: 8, eq: realEq, cmp: realCmp, show: showDouble, num: true,
             add: (a, b) => a + b, abs: Math.abs, max: (a, b) => (a !== a || b !== b) ? NaN : Math.max(a, b), min: (a, b) => (a !== a || b !== b) ? NaN : Math.min(a, b),
@@ -1179,7 +1214,8 @@ const $ = (() => {
     function range(t, start, count) {
         if (count < 0) throw err('개수는 0 이상이어야 합니다.');
         limitCount(Number(count));
-        const n = Number(count), s = typeof start === 'bigint' ? start : start;
+        const n = Number(count), s = start;
+        if (n > 0) t.add(s, t.from(n - 1));
         const result = new Array(n);
         if (t === T.i64 && typeof s === 'number' && s + n <= MAX) {
             for (let i = 0; i < n; i++) result[i] = s + i;
@@ -3254,7 +3290,7 @@ const $ = (() => {
     }
 
     return {
-        c, L, T, show, showFloat, concat, concatStrings, objectEquals, i32, u32, i64, u64, cv, unwrap, unbox, unboxn, cast, toIndex,
+        c, L, T, show, showFloat, concat, concatStrings, objectEquals, i32, u32, i64, u64, cv, fit, unwrap, unbox, unboxn, cast, toIndex,
         floats, enter, slowTick, tick, back, deep, pushTtl, popTtl, isTtlOf, thrown, raise, failure, catchValue, box, boxn, plain, err, div0,
         importUnit, host, run, nullRef, JClass, define, nn, copyValue, JVal, bi, S, track,
     };

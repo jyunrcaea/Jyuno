@@ -61,7 +61,7 @@ sealed partial class Checker
             var kind = u.Op == UnaryOp.Complement ? VarKind.Integral : VarKind.Numeric;
             if (!Unifier.Unify(v , new TypeVar(kind)))
                 error(c , u.Pos , $"'{v.Show()}'에는 이 연산자를 쓸수 없습니다.");
-            return new BUnary { Op = u.Op , Operand = x , Type = t };
+            return new BUnary { Op = u.Op , Operand = x , Type = t , Unchecked = c.Unchecked };
         }
         if (inner is PrimType p && Unifier.PromoteUnary(p) is PrimType r)
         {
@@ -71,7 +71,7 @@ sealed partial class Checker
                 error(c , u.Pos , $"'{p.Show()}'에는 ~를 쓸수 없습니다.");
             if (u.Op == UnaryOp.Negate && r.Kind == Prim.UInt)
                 r = PrimType.Long;
-            return new BUnary { Op = u.Op , Operand = x , Type = lifted ? new NullableType(r) : r };
+            return new BUnary { Op = u.Op , Operand = x , Type = lifted ? new NullableType(r) : r , Unchecked = c.Unchecked };
         }
         if (x is not BError)
             error(c , u.Pos , $"'{t.Show()}'에는 이 연산자를 쓸수 없습니다.");
@@ -107,7 +107,7 @@ sealed partial class Checker
 
     BExpr binaryOp(BinaryOp op , BExpr l , BExpr r , Ctx c , SourcePos pos)
     {
-        var node = new BBinary { Op = op , Left = l , Right = r , Pos = pos };
+        var node = new BBinary { Op = op , Left = l , Right = r , Pos = pos , Unchecked = c.Unchecked };
         if (l is BError || r is BError)
         {
             node.Type = op is BinaryOp.Lt or BinaryOp.Gt or BinaryOp.Le or BinaryOp.Ge or BinaryOp.Eq or BinaryOp.Ne ? PrimType.Bool : new TypeVar();

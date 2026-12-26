@@ -425,8 +425,8 @@ sealed class Interpreter : Backend
                 if (u.Op == UnaryOp.Not)
                     return new Not(x);
                 if (inner(t) is Type it)
-                    return make(typeof(LiftedUnary<>) , new[] { it } , x , OpTable.Unary(u.Op , it));
-                return make(typeof(Unary<>) , new[] { t } , x , OpTable.Unary(u.Op , t));
+                    return make(typeof(LiftedUnary<>) , new[] { it } , x , OpTable.Unary(u.Op , it , Effects.Overflows(u)));
+                return make(typeof(Unary<>) , new[] { t } , x , OpTable.Unary(u.Op , t , Effects.Overflows(u)));
             }
             case BBinary b:
                 return binary(b , body);
@@ -538,9 +538,10 @@ sealed class Interpreter : Backend
                     return make(typeof(LiftedCompare<>) , new[] { op } , l , r , OpTable.Binary(b.Op , op));
                 return make(typeof(Binary<,>) , new[] { op , typeof(bool) } , l , r , OpTable.Binary(b.Op , op));
             default:
-                if (b.Lifted)
-                    return make(typeof(LiftedBinary<,>) , new[] { op , op } , l , r , OpTable.Binary(b.Op , op));
-                return make(typeof(Binary<,>) , new[] { op , op } , l , r , OpTable.Binary(b.Op , op));
+            {
+                var fn = OpTable.Binary(b.Op , op , Effects.Overflows(b));
+                return make(b.Lifted ? typeof(LiftedBinary<,>) : typeof(Binary<,>) , new[] { op , op } , l , r , fn);
+            }
         }
     }
 
@@ -566,7 +567,7 @@ sealed class Interpreter : Backend
         switch (cv.Kind)
         {
             case ConvKind.Numeric:
-                return make(typeof(NumConv<,>) , new[] { s , t } , x , number(s , t));
+                return make(typeof(NumConv<,>) , new[] { s , t } , x , Effects.Overflows(cv) ? OpTable.CheckedConvert(s , t) : number(s , t));
             case ConvKind.ToInt32Checked:
                 return s.IsEnum
                     ? make(typeof(ToIndex<>) , new[] { s } , x , enumNumber(s , typeof(int) , OpTable.Index(Enum.GetUnderlyingType(s))))
@@ -579,7 +580,7 @@ sealed class Interpreter : Backend
             {
                 var si = inner(s)!;
                 var ti = inner(t)!;
-                return make(typeof(LiftedConv<,>) , new[] { si , ti } , x , number(si , ti));
+                return make(typeof(LiftedConv<,>) , new[] { si , ti } , x , Effects.Overflows(cv) ? OpTable.CheckedConvert(si , ti) : number(si , ti));
             }
             default:
                 if (t == typeof(object))

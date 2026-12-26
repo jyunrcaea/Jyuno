@@ -370,7 +370,12 @@ sealed class Finalizer
                     error(cv.Pos , $"'{operand.Type.Show()}'을(를) '{cv.Type.Show()}'(으)로 바꿀수 없습니다.");
                     return operand;
                 }
-                return conv(operand , cv.Type , cv.Pos);
+                var converted = conv(operand , cv.Type , cv.Pos);
+                // 복합 대입의 결과: 정수를 줄이는 노드가 범위를 확인
+                if (cv.Checked)
+                    for (var n2 = converted as BConvert ; n2 is not null && n2 != operand ; n2 = n2.Operand as BConvert)
+                        n2.Checked = n2.Kind is ConvKind.Numeric or ConvKind.LiftedNumeric;
+                return converted;
             }
             case BCall call:
                 return this.call(call);
@@ -755,10 +760,15 @@ sealed class Finalizer
         b.Right = conv(b.Right , operand);
         b.Lifted = lifted;
         b.OpType = p.Clr;
+        // 관대: ulong과 부호 있는 정수는 C처럼 순환하는 계산이어야 값이 맞음 (10 + -3은 7)
+        if (p.Kind == Prim.ULong && (signed(l!) || signed(r!)))
+            b.Unchecked = true;
         b.Type = comparison ? PrimType.Bool : operand;
         b.Clr = b.Type.Clr;
         return b;
     }
+
+    static bool signed(PrimType p) => p.Kind is Prim.SByte or Prim.Short or Prim.Int or Prim.Long;
 
     static string opText(BinaryOp op) => op switch {
         BinaryOp.And => "&", BinaryOp.Or => "|", BinaryOp.Xor => "^", BinaryOp.Add => "+", BinaryOp.Sub => "-",
@@ -1625,6 +1635,14 @@ sealed class Finalizer
         try
         {
             return lit(Interpret.Interpreter.Evaluate(program , e) , e);
+        }
+        catch (OverflowException) when (e is BBinary b && Effects.Overflows(b) || e is BUnary u && Effects.Overflows(u) || e is BConvert c && Effects.Overflows(c))
+        {
+            // 상수끼리의 정수 계산이 넘침 (C#과 같이 컴파일 오류)
+            string message = $"상수 계산의 결과가 '{Unifier.Underlying(e.Type).Show()}'의 범위를 넘습니다. (더 큰 타입의 상수를 쓰거나, 순환이 필요하면 unchecked {{ }} 안에서 계산하세요)";
+            if (!program.Errors.Exists(d => d.Pos.Equals(e.Pos) && d.File == unit?.File && d.Message == message))
+                error(e.Pos , message);
+            return e;
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {

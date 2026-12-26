@@ -75,6 +75,7 @@ sealed partial class Checker
     {
         var inner = c.Copy();
         inner.Scope = new Scope(c.Scope , c.Body);
+        inner.Unchecked |= block.Unchecked;
         if (c.Body.IsTopLevel)
             collectLater(block.Statements , inner.Scope , nested: false);
         prepare?.Invoke(inner);
@@ -824,15 +825,7 @@ sealed partial class Checker
                 if (neverNull(value))
                     nonNullAssigns.Add(a);
             }
-            // 복합 대입: 결과를 대상의 타입으로 (C#처럼 명시적 변환, 단 오른쪽 값은 대상 타입으로 암시적 변환이 되어야 함)
-            var tt = target.Type.Find();
-            var vt = value.Type.Find();
-            if (!Unifier.SameType(tt , vt) && tt is not TypeVar && vt is not TypeVar && !implicitConversion(vt , tt))
-            {
-                var rt = right.Type.Find();
-                if ((rt is TypeVar || implicitConversion(rt , tt)) && Unifier.Explicit(vt , tt))
-                    value = new BConvert { Operand = value , Type = tt , Explicit = true , Pos = a.Pos };
-            }
+            value = compoundResult(op , value , right , target.Type , c , a.Pos);
         }
         else
         {
@@ -854,6 +847,28 @@ sealed partial class Checker
         assign.Line = a.Pos.Line;
         prefix.Statements.Add(assign);
         return prefix;
+    }
+
+    /// <summary>
+    /// 복합 대입: 결과를 대상의 타입으로 (C#처럼 명시적 변환, 단 오른쪽 값은 대상 타입으로 암시적 변환이 되어야 함).
+    /// 정수가 대상의 범위를 넘으면 오류 (<c>byte b = 255; b += 1</c>). 비트 이동은 넘친 비트를 버림
+    /// </summary>
+    BExpr compoundResult(BinaryOp op , BExpr value , BExpr right , JType target , Ctx c , SourcePos pos)
+    {
+        var tt = target.Find();
+        var vt = value.Type.Find();
+        if (Unifier.SameType(tt , vt) || tt is TypeVar || vt is TypeVar)
+            return value;
+        if (implicitConversion(vt , tt))
+            return value;
+        bool narrows = integer(vt) && integer(tt);
+        var rt = right.Type.Find();
+        // 관대는 오른쪽 값이 더 커도 되지만 결과의 범위는 확인. 비트 이동의 오른쪽은 언제나 int (칸 수)
+        if (!(rt is TypeVar || implicitConversion(rt , tt) || lenient && narrows || op is BinaryOp.Shl or BinaryOp.Shr) || !Unifier.Explicit(vt , tt))
+            return value;
+        return new BConvert { Operand = value , Type = tt , Explicit = true , Checked = narrows && !c.Unchecked && op != BinaryOp.Shl , Pos = pos };
+
+        static bool integer(JType t) => Unifier.Underlying(t) is PrimType p && (p.IsIntegral || p.Kind == Prim.Char);
     }
 
     // d[k] = v: 라이브러리 타입의 인덱서 (쓰는 함수 호출). 복합 대입은 대상과 인덱스를 임시 변수에 한번만 계산
@@ -881,14 +896,7 @@ sealed partial class Checker
         var current = callLibrary(getter , new Expr[] { pre(to) , pre(ti) } , c , ix.Pos , null);
         var right = bindExpr(a.Value , c);
         var value = op == BinaryOp.Coalesce ? bindCoalesce(current , right , c , a.Pos) : binaryOp(op , current , right , c , a.Pos);
-        var tt = current.Type.Find();
-        var vt = value.Type.Find();
-        if (!Unifier.SameType(tt , vt) && tt is not TypeVar && vt is not TypeVar && !implicitConversion(vt , tt))
-        {
-            var rt = right.Type.Find();
-            if ((rt is TypeVar || implicitConversion(rt , tt)) && Unifier.Explicit(vt , tt))
-                value = new BConvert { Operand = value , Type = tt , Explicit = true , Pos = a.Pos };
-        }
+        value = compoundResult(op , value , right , current.Type , c , a.Pos);
         var to2 = new BVar { Symbol = ((BVar)to).Symbol , Type = to.Type , Pos = to.Pos };
         var ti2 = new BVar { Symbol = ((BVar)ti).Symbol , Type = ti.Type , Pos = ti.Pos };
         block.Statements.Add(new BExprStmt { Expr = callLibrary(setter , new Expr[] { pre(to2) , pre(ti2) , pre(value) } , c , a.Pos , null) , Line = a.Pos.Line });

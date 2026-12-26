@@ -264,6 +264,8 @@ public abstract class Stmt : Node { }
 public sealed class BlockStmt : Stmt
 {
     public required IReadOnlyList<Stmt> Statements { get; init; }
+    /// <summary><c>unchecked { }</c>: 안의 정수 계산은 넘치면 오류가 나지 않고 순환함</summary>
+    public bool Unchecked { get; set; }
     public SourcePos End { get; init; }
 }
 

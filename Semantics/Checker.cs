@@ -47,6 +47,8 @@ sealed partial class Checker
         public bool Constexpr;
         public bool ConstantOnly;
         public bool HasValueReturn;
+        /// <summary><c>unchecked { }</c> 안 (안에서 만든 람다도): 정수 계산이 넘치면 순환</summary>
+        public bool Unchecked;
         public VariableSymbol? CatchVariable;
         /// <summary>null 검사 뒤의 좁힌 타입</summary>
         public Dictionary<Place , JType>? Narrowed;
@@ -106,7 +108,10 @@ sealed partial class Checker
         resolveUsings(unit);
         collectLambdaDefinitions(unit , c);
         unit.Block = new BBlock { Line = 1 };
+        int before = errors.Count;
         bindStatements(unit.Syntax.Statements , unit.Block , c , topLevel: true);
+        if (errors.Count == before)
+            checkAssigned(unit.Block , unit , topLevel: true);
         // 타입을 모두 적은 함수는 부르지 않아도 검사 (auto 함수는 부르는 곳의 타입으로 검사)
         foreach (var t in program.Types.Where(t => t.Unit == unit).ToList())
             ensureResolved(t);
@@ -886,6 +891,7 @@ sealed partial class Checker
             inst.Params.Add(v);
         }
         var block = new BBlock { Line = f.Decl.Pos.Line };
+        int before = errors.Count;
         string what = f.IsCtor ? $"'{f.Name}'의 생성자" : f.Property is not null ? f.Title : f.Owner is not null ? $"메서드 '{f.FullName}'" : $"함수 '{f.Name}'";
         // 본문이 식 하나면 그 값을 반환 ('{ x => x * 2 }', 'get { => day }'). void 함수와 생성자는 그냥 문장
         // 제네릭 함수의 반환 타입은 타입 인자마다 정함 (적었으면 auto가 아님)
@@ -899,6 +905,8 @@ sealed partial class Checker
             finishReturns(c , f.Decl.Body , declaredReturn is null , f.Decl.Pos , what);
         }
         inst.Block = block;
+        if (errors.Count == before)
+            checkAssigned(block , f.Unit , topLevel: false);
         if (f.Constexpr)
         {
             var ret = inst.ReturnType.Find();
