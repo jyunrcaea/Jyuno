@@ -21,10 +21,28 @@ sealed partial class Checker
             return;
         // a = b + 1, b = c + 1, ... 처럼 아래의 상수를 끝없이 따라가다 스택이 넘치지 않게
         if (RuntimeHelpers.TryEnsureSufficientExecutionStack())
-            bind();
+        {
+            var outer = chained;
+            chained = v;
+            constChain++;
+            try
+            {
+                bind();
+            }
+            finally
+            {
+                constChain--;
+                chained = outer;
+            }
+        }
         else
             error(v.Unit! , v.Pos , tooDeep(v.Name));
     }
+
+    // 아래의 상수를 따라가는 중이면 그 상수와 지금까지 거친 수 (스택이 모자랄 때 까닭을 알림)
+    VariableSymbol? chained;
+    int constChain;
+    internal const int LongChain = 20;
 
     internal static string tooDeep(string name) => $"상수 '{name}'의 값을 구하려면 다른 상수를 너무 많이 거쳐야 합니다. 먼저 쓰이는 상수를 위에 선언하세요.";
 

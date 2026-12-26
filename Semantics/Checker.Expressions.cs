@@ -1,5 +1,7 @@
 ﻿using System.Globalization;
 using System.Numerics;
+using System.Runtime.CompilerServices;
+using Jyuno.Execution;
 using Jyuno.Syntax;
 
 namespace Jyuno.Semantics;
@@ -11,10 +13,28 @@ sealed partial class Checker
     /// <param name="statement">문장 자리 (이름만 쓴 함수는 호출)</param>
     BExpr bindExpr(Expr e , Ctx c , JType? expected = null , bool statement = false)
     {
+        ensureStack(c , e.Pos);
         var result = bindExprCore(e , c , expected);
         if (result.Pos == default)
             result.Pos = e.Pos;
+        if (result is BCall or BNew && tooBig(result.Type))
+        {
+            error(c , e.Pos , $"결과의 타입이 너무 큽니다. (타입 안의 타입을 모두 세어 최대 {MaxValueTypeSize}개. 클래스나 구조체로 나누세요)");
+            return bad(e);
+        }
         return result;
+    }
+
+    /// <summary>스택이 모자라면 (작은 스택에서 깊은 코드를 컴파일) 프로그램이 죽기 전에 그 자리의 컴파일 오류로</summary>
+    void ensureStack(Ctx c , SourcePos pos)
+    {
+        if (RuntimeHelpers.TryEnsureSufficientExecutionStack())
+            return;
+        if (constChain > LongChain)
+            error(chained!.Unit! , chained.Pos , tooDeep(chained.Name));
+        else
+            error(c , pos , Parser.NoStack);
+        throw ExecContext.TooDeep();
     }
 
     BExpr bad(Expr e) => new BError { Type = new TypeVar() , Pos = e.Pos };

@@ -213,9 +213,19 @@ sealed partial class Checker
             case FuncType f: add(f.Params.Append(f.Return)); break;
             case ClrType c: add(c.Args); break;
             case UserType { Symbol.TypeArgs: JType[] args }: add(args); break;
+            case TypeVar { Kind: VarKind.Collection , Element: JType e }: add(new[] { e }); break;
         }
         return size;
     }
+
+    /// <summary>값의 타입 하나에 들어갈수 있는 타입의 개수</summary>
+    const int MaxValueTypeSize = 200;
+
+    /// <summary>
+    /// 추론한 타입이 너무 큰지. <c>b = Tuple.Create a a</c>, <c>c = Tuple.Create b b</c>처럼 이으면 한 줄마다 두배가 되어서,
+    /// 막지 않으면 짧은 코드로 컴파일이 끝나지 않음
+    /// </summary>
+    static bool tooBig(JType t) => typeSize(t , MaxValueTypeSize) > MaxValueTypeSize;
 
     /// <summary>제네릭 타입의 틀에 타입 인자를 넣은 닫힌 타입 <c>Box&lt;int&gt;</c> (타입 인자마다 하나)</summary>
     JType close(TypeSymbol template , IReadOnlyList<JType> args , UnitInfo unit , SourcePos pos)
@@ -558,6 +568,7 @@ sealed partial class Checker
         if (f.ConstParams)
             checkConstParams(f , created.ParamTypes , f.Owner is null ? 0 : 1);
         setConstArgs(created , consts);
+        limitInstances(f.Name , typeArgs , caller , pos);
         created.ReturnType = f.Decl.ReturnType is null ? new TypeVar() : withEnv(env , () => resolveType(f.Decl.ReturnType , f.Unit , f.Namespace));
         f.Instances.Add(created);
         program.Instances.Add(created);

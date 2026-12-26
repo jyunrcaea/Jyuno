@@ -77,6 +77,9 @@ object? result = script.Run(cancellationToken);
 - Errors: `JyunoCompileException`, `JyunoException` (catchable by the script), `JyunoThrownException`,
   `JyunoLimitException` (call depth, memory; not catchable). Exceptions thrown by host functions are not catchable by the script
   and come out unchanged. Cancellation is checked in loops and calls, including inside `finally`.
+  Script `finally` blocks are skipped only when the call depth or stack limit is exceeded.
+- Compilation is bounded too (nesting depth, inferred type size, compile-time evaluation), so untrusted code ends in a
+  `JyunoCompileException`. One `Script` runs one `Run` at a time; an overlapping `Run` throws `InvalidOperationException`.
 - Memory limit: `runtime.MemoryLimit = bytes` (default 0 = off) estimates the size of strings, arrays, collections and objects
   that one `Run` creates (64-bit .NET layout, cumulative) and stops with `JyunoLimitException` past the limit; `Script.MemoryUsed`
   reports the total. Set it before compiling. Interpret, JIT, AOT and Native JS count the same way.

@@ -44,6 +44,57 @@ public sealed class Parser
 
     sealed class ParseError : Exception { }
 
+    /// <summary>너무 깊게 겹친 코드: 이어서 읽지 않고 끝냄</summary>
+    sealed class TooDeep : Exception
+    {
+        public TooDeep(Diagnostic error) => Error = error;
+        /// <summary>끝낸 뒤에 넣음 (미리 읽어 보던 중이면 그때까지 넣은 오류는 지워지므로)</summary>
+        public Diagnostic Error { get; }
+    }
+
+    /// <summary>
+    /// 트리의 깊이. 파서와 그 뒤의 단계, 실행이 모두 트리를 재귀로 따라가므로, 이보다 깊은 코드가 스택을 넘쳐서
+    /// 프로그램을 죽이지 않게 여기서 막음 (1.x와 같은 값). <c>a + b + c</c>와 else if는 괄호 없이도 깊어짐
+    /// </summary>
+    const int MaxDepth = 600;
+    /// <summary>괄호와 블록이 겹칠수 있는 깊이. JIT가 만드는 코드의 크기와 스택은 이 깊이의 제곱으로 커짐</summary>
+    const int MaxNesting = 200;
+    int nesting;
+    /// <summary>지금 읽는 문장이나 식을 감싼 깊이</summary>
+    int depth;
+    /// <summary>지금 읽는 것의 안에서 다 읽은 부분의 높이 (<c>a + b + c</c>처럼 왼쪽으로 겹치는 것은 재귀 없이 커짐)</summary>
+    int height;
+
+    /// <summary>한 단계 들어감. 돌려준 값은 <see cref="leave"/>에</summary>
+    int enter()
+    {
+        if (depth >= MaxDepth || nesting > MaxNesting)
+            throw tooDeep();
+        if (!System.Runtime.CompilerServices.RuntimeHelpers.TryEnsureSufficientExecutionStack())
+            throw new TooDeep(new Diagnostic(file , peek().Pos , NoStack));
+        depth++;
+        int siblings = height;
+        height = 0;
+        return siblings;
+    }
+
+    void leave(int siblings)
+    {
+        depth--;
+        height = Math.Max(siblings , height + 1);
+    }
+
+    /// <summary>다 읽은 것을 왼쪽으로 한번 더 감쌈</summary>
+    void grow(int by = 1)
+    {
+        if ((height += by) > MaxDepth)
+            throw tooDeep();
+    }
+
+    internal const string NoStack = "컴파일할 스택이 부족합니다. (코드가 깊게 겹쳐 있거나 호출한 스레드의 스택이 작습니다. 중간 결과를 변수에 넣거나 함수로 나누세요)";
+
+    TooDeep tooDeep() => new(new Diagnostic(file , peek().Pos , $"코드가 너무 깊게 겹쳐 있습니다. (괄호와 블록은 {MaxNesting}번, 이어 쓴 연산자와 else if는 {MaxDepth}개까지. 중간 결과를 변수에 넣거나 함수로 나누세요)"));
+
     /// <summary>지금 읽는 문장이 클래스나 구조체 본문의 맨 바깥 문장 (private, 프로퍼티, 인덱서를 쓸수 있는 자리)</summary>
     bool typeBodyTop;
     /// <summary>다음 <see cref="statements"/>가 클래스나 구조체의 본문</summary>
@@ -91,7 +142,15 @@ public sealed class Parser
         var declared = DeclaredTypes.Collect(tokens);
         addTypes?.Invoke(declared);
         var parser = new Parser(tokens , file , diagnostics , knownTypes , declared);
-        return new CompilationUnit { Statements = parser.statements(top: true) , File = file };
+        try
+        {
+            return new CompilationUnit { Statements = parser.statements(top: true) , File = file };
+        }
+        catch (TooDeep deep)
+        {
+            diagnostics.Add(deep.Error);
+            return new CompilationUnit { Statements = new List<Stmt>() , File = file };
+        }
     }
 
     // ---------- 도우미 ----------
@@ -183,6 +242,8 @@ public sealed class Parser
         enterTypeBody = false;
         bool saved = typeBodyTop, savedArm = inSwitchArm;
         inSwitchArm = false;
+        nesting++;
+        int siblings = enter();
         try
         {
             // '{ int k => Tok k }': 본문이 '타입 이름'뿐이면 변수 선언이 아니라 생성자를 부르는 식
@@ -196,6 +257,8 @@ public sealed class Parser
         }
         finally
         {
+            leave(siblings);
+            nesting--;
             typeBodyTop = saved;
             inSwitchArm = savedArm;
         }
@@ -283,6 +346,19 @@ public sealed class Parser
     }
 
     Stmt statement()
+    {
+        int siblings = enter();
+        try
+        {
+            return statementCore();
+        }
+        finally
+        {
+            leave(siblings);
+        }
+    }
+
+    Stmt statementCore()
     {
         var t = peek();
         var pos = t.Pos;
@@ -1006,6 +1082,20 @@ public sealed class Parser
 
     Stmt ifStatement()
     {
+        // else if는 앞의 if 안에 들어 있음
+        int siblings = enter();
+        try
+        {
+            return ifStatementCore();
+        }
+        finally
+        {
+            leave(siblings);
+        }
+    }
+
+    Stmt ifStatementCore()
+    {
         var pos = next().Pos;
         var cond = fullExpr(noLambda: true);
         var then = block();
@@ -1282,6 +1372,21 @@ public sealed class Parser
     // ---------- 타입 ----------
     bool tryType(out TypeSyntax type)
     {
+        nesting++;
+        int siblings = enter();
+        try
+        {
+            return tryTypeCore(out type);
+        }
+        finally
+        {
+            leave(siblings);
+            nesting--;
+        }
+    }
+
+    bool tryTypeCore(out TypeSyntax type)
+    {
         var save = mark();
         type = null!;
         var t = peek();
@@ -1348,6 +1453,7 @@ public sealed class Parser
                 next();
                 next();
                 rank++;
+                grow();
                 continue;
             }
             break;
@@ -1368,12 +1474,16 @@ public sealed class Parser
         var saved = (inArgument, operands);
         inArgument = false;
         operands = null;
+        nesting++;
+        int siblings = enter();
         try
         {
             return fullExprCore(noLambda);
         }
         finally
         {
+            leave(siblings);
+            nesting--;
             (inArgument, operands) = saved;
         }
     }
@@ -1396,7 +1506,10 @@ public sealed class Parser
         // 앞에 붙은 단항 연산자와 형변환은 뒤의 호출 전체에 적용: '!d.ContainsKey w'는 !(d.ContainsKey w)
         var prefixes = new List<Prefix>();
         while (tryPrefix(out var prefix))
+        {
             prefixes.Add(prefix);
+            grow();
+        }
         t = peek();
         // 문자열, 문자, 리스트 상수는 멤버 호출만 ("a,b".Split ",")
         bool literal = t.Kind is TokenKind.String or TokenKind.Char or TokenKind.InterpolationStart || t.Kind == TokenKind.LBracket || atArrayCreation();
@@ -1454,7 +1567,7 @@ public sealed class Parser
     }
 
     /// <summary>'F -5'를 두 가지로 읽는 동안: 자리마다 읽은 피연산자와 그 끝</summary>
-    Dictionary<int , (Expr operand, int end)>? operands;
+    Dictionary<int , (Expr operand, int end, int height)>? operands;
 
     /// <summary>앞에 붙은 단항 연산자나 형변환</summary>
     readonly record struct Prefix(UnaryOp Op , TypeSyntax? Cast , SourcePos Pos);
@@ -1559,7 +1672,7 @@ public sealed class Parser
             var a = conditional(noLambda);
             inArgument = saved;
             expect(TokenKind.Colon , "조건 연산자의 ':'");
-            var b = conditional(noLambda);
+            var b = deeper(-1 , noLambda);
             return new ConditionalExpr { Condition = cond , WhenTrue = a , WhenFalse = b , Pos = q.Pos };
         }
         return cond;
@@ -1620,6 +1733,7 @@ public sealed class Parser
                 if (!tryType(out var asType))
                     throw error(peek().Pos , "'->' 뒤에는 타입이 필요합니다. (a -> Cat)");
                 left = new AsExpr { Operand = left , Type = asType , Pos = t.Pos };
+                grow();
                 continue;
             }
             int prec = precedence(t.Kind);
@@ -1629,25 +1743,57 @@ public sealed class Parser
             if (at(TokenKind.NewLine) || at(TokenKind.End))
                 throw error(t.Pos , $"'{t.Text}' 뒤에 값이 없습니다.");
             // ?? 는 오른쪽부터 묶음
-            var right = t.Kind == TokenKind.QuestionQuestion ? binary(prec , noLambda) : binary(prec + 1 , noLambda);
+            var right = t.Kind == TokenKind.QuestionQuestion ? deeper(prec , noLambda) : binary(prec + 1 , noLambda);
             left = new BinaryExpr { Op = binaryOp(t.Kind) , Left = left , Right = right , Pos = t.Pos };
+            grow();
+        }
+    }
+
+    /// <summary>오른쪽으로 이어지는 식 (<c>a ?? b ?? c</c>, 0보다 작으면 <c>a ? b : c ? d : e</c>)</summary>
+    Expr deeper(int prec , bool noLambda)
+    {
+        int siblings = enter();
+        try
+        {
+            return prec < 0 ? conditional(noLambda) : binary(prec , noLambda);
+        }
+        finally
+        {
+            leave(siblings);
         }
     }
 
     Expr unary(bool noLambda)
     {
         if (operands is null)
-            return unaryCore(noLambda);
+            return unaryDeeper(noLambda);
         // 같은 자리의 피연산자는 다시 읽지 않음 ('F -5'를 두 가지로 읽을 때)
         int at = index;
         if (operands.TryGetValue(at , out var read))
         {
             index = read.end;
+            height = Math.Max(height , read.height);
             return read.operand;
         }
-        var operand = unaryCore(noLambda);
-        operands[at] = (operand, index);
+        int siblings = height;
+        height = 0;
+        var operand = unaryDeeper(noLambda);
+        operands[at] = (operand, index, height);
+        height = Math.Max(siblings , height);
         return operand;
+    }
+
+    Expr unaryDeeper(bool noLambda)
+    {
+        int siblings = enter();
+        try
+        {
+            return unaryCore(noLambda);
+        }
+        finally
+        {
+            leave(siblings);
+        }
     }
 
     Expr unaryCore(bool noLambda)
@@ -1698,6 +1844,7 @@ public sealed class Parser
             }
             else
                 return e;
+            grow();
         }
     }
 
@@ -1836,6 +1983,8 @@ public sealed class Parser
             var value = fullExpr(noLambda: false);
             string format = at(TokenKind.InterpolationFormat) ? next().Text : "";
             holes.Add(new InterpolationHole { Before = before , Value = value , Format = format , Pos = t.Pos });
+            // 앞의 글과 이 값을 차례로 이음
+            grow(2);
             if (at(TokenKind.InterpolationText))
             {
                 before = next().Text;

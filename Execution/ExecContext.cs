@@ -41,6 +41,8 @@ public sealed class ExecContext
     const int LocalBit = 1, RemoteBit = 2;
     // constexpr 계산의 남은 단계 (음수면 제한 없음)
     internal long Fuel = -1;
+    // constexpr 계산을 멈출 때 (Stopwatch의 눈금). 한 단계가 오래 걸리는 계산(아주 긴 문자열, 큰 bigint)은 단계의 수만으로는 막지 못함
+    internal long FoldDeadline;
     // 메모리 한도 (실행 한 번과 그 실행의 스레드가 같은 계량기를 씀, 한도가 꺼져 있으면 null)
     internal MemoryMeter? Meter;
 
@@ -210,8 +212,8 @@ public sealed class ExecContext
         Token.ThrowIfCancellationRequested();
         if (ttls.Count > 0 && !Volatile.Read(ref alarmed))
             lookAtTtl();
-        if (Fuel >= 0 && --Fuel < 0)
-            throw new JyunoLimitException("constexpr 계산이 너무 오래 걸립니다. (계산 단계 상한을 넘음)");
+        if (Fuel >= 0 && (--Fuel < 0 || (Fuel & 15) == 0 && Stopwatch.GetTimestamp() > FoldDeadline))
+            throw outOfFuel();
         if (ttls.Count == 0 && Fuel < 0 && (checks & LocalBit) != 0)
             updateChecks();     // 늦게 온 타이머의 표시
         // 다른 스레드의 요청: yield 안 (lock 밖)에서만 받음. yield 밖이면 표시만 지우고 yield에 들어갈 때 봄
@@ -227,14 +229,19 @@ public sealed class ExecContext
     /// 오래 걸리는 라이브러리 함수 안의 확인 지점: 취소와 ttl의 시간만 봄.
     /// 스레드의 일시정지, 중지 요청은 받지 않으므로 라이브러리 함수 호출 하나는 쪼개지지 않음
     /// </summary>
-    public void Poll()
+    /// <param name="cost">그 사이에 한 일 (constexpr 계산의 단계로 셈)</param>
+    public void Poll(long cost = 0)
     {
         if ((Volatile.Read(ref checks) & LocalBit) == 0)
             return;
         Token.ThrowIfCancellationRequested();
         if (ttls.Count > 0 && !Volatile.Read(ref alarmed))
             lookAtTtl();
+        if (cost > 0 && Fuel >= 0 && ((Fuel = Math.Max(-1 , Fuel - cost)) < 0 || Stopwatch.GetTimestamp() > FoldDeadline))
+            throw outOfFuel();
     }
+
+    static JyunoLimitException outOfFuel() => new("constexpr 계산이 너무 오래 걸립니다. (계산 단계나 시간의 상한을 넘음)");
 
     // ---------- 스레드, yield, lock ----------
 
@@ -362,7 +369,7 @@ public sealed class ExecContext
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    void throwDepth() => throw new JyunoLimitException($"함수 호출이 너무 깊습니다. (최대 {CallDepthLimit})");
+    void throwDepth() => throw new JyunoLimitException($"함수 호출이 너무 깊습니다. (최대 {CallDepthLimit})") { Deep = true };
 
     /// <summary>처음 오는 주소: .NET에 남은 스택을 묻고, 충분하면 확인한 범위를 넓힘</summary>
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -376,7 +383,14 @@ public sealed class ExecContext
         stackSize = high - stackLow;
     }
 
-    internal static JyunoLimitException TooDeep() => new("스택이 부족합니다. (함수 호출이나 식이 너무 깊음)");
+    /// <summary>트리를 재귀로 따라가는 곳에서: 스택이 넘쳐서 프로그램이 죽기 전에 오류로</summary>
+    internal static void EnsureStack()
+    {
+        if (!RuntimeHelpers.TryEnsureSufficientExecutionStack())
+            throw TooDeep();
+    }
+
+    internal static JyunoLimitException TooDeep() => new("스택이 부족합니다. (함수 호출이나 식이 너무 깊음)") { Deep = true };
 
     /// <summary>함수에서 나올 때 (<see cref="Enter"/>가 돌려준 깊이)</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -490,6 +504,17 @@ public sealed class ExecContext
     {
         Capture(e);
         return Errors.Catchable(e);
+    }
+
+    /// <summary>
+    /// 스크립트의 finally를 건너뛸지 정함 (예외 필터용, 항상 false): 호출 깊이와 스택의 한도를 넘은 오류면 <paramref name="skip"/>이 true.
+    /// 한도를 넘은 자리에서 finally가 함수를 또 부르면 부른 깊이마다 다시 한도까지 내려가서 끝나지 않고, .NET의 스택도 넘침
+    /// </summary>
+    [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
+    public static bool SkipFinally(Exception e , ref bool skip)
+    {
+        skip = e is JyunoLimitException { Deep: true } or InsufficientExecutionStackException;
+        return false;
     }
 
     /// <summary>실행 밖으로 나가는 예외의 위치 기록 (예외 필터용, 항상 true)</summary>

@@ -76,8 +76,14 @@ sealed class ScriptProgram
 
     /// <summary>실행 엔진 (Interpret 또는 JIT)</summary>
     public Backend Backend = null!;
+    /// <summary>실행 중이면 1 (한번에 한 실행만)</summary>
+    public int Running;
     /// <summary>constexpr 미리 계산에 쓰는 Interpret 엔진 (실행 엔진과 따로)</summary>
     public Interpret.Interpreter? FoldInterpreter;
+    /// <summary>한번 컴파일하는 동안 미리 계산에 더 쓸수 있는 단계 (계산이 많은 코드의 컴파일이 끝나지 않는 것을 막음)</summary>
+    public long FoldBudget;
+    /// <summary>한번 컴파일하는 동안 미리 계산에 쓴 시간 (Stopwatch의 눈금)</summary>
+    public long FoldTime;
     /// <summary>constexpr 매개변수와 enum의 값을 계산하는 동안: 아직 검사하지 않은 상수 (아래에 선언한 const)를 만나면 검사하게 함</summary>
     public Action<VariableSymbol>? BindConst;
 
@@ -248,6 +254,8 @@ sealed class ScriptProgram
         lock (CompileLock)
         {
             int before = Warnings.Count;
+            FoldBudget = Interpret.Interpreter.FoldBudget;
+            FoldTime = 0;
             result = work();
             found = Warnings.Skip(before).ToArray();
         }
@@ -267,9 +275,9 @@ sealed class ScriptProgram
     UnitInfo compileUnit(string source , string? file , bool interactive , UnitInfo? previous)
     {
         var snapshot = new Snapshot(this);
+        int before = Errors.Count;
         try
         {
-            int before = Errors.Count;
             var unit = parse(source , file , previous);
             if (Errors.Count == before)
             {
@@ -301,6 +309,13 @@ sealed class ScriptProgram
         catch (JyunoCompileException)
         {
             throw;
+        }
+        // 컴파일하다 스택이 모자람 (ExecContext.EnsureStack)
+        catch (JyunoLimitException e)
+        {
+            var errors = Errors.Skip(before).ToList();
+            snapshot.Restore();
+            throw new JyunoCompileException(errors.Count > 0 ? errors : new() { new Diagnostic(file , new SourcePos(1 , 1) , e.Message) });
         }
         catch
         {

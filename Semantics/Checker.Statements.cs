@@ -86,6 +86,7 @@ sealed partial class Checker
 
     BStmt? bindStatement(Stmt stmt , Ctx c , bool topLevel)
     {
+        ensureStack(c , stmt.Pos);
         switch (stmt)
         {
             case UsingStmt:

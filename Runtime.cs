@@ -300,7 +300,7 @@ public sealed class Runtime
 }
 
 /// <summary>컴파일한 스크립트. <see cref="Run"/>할 때마다 전역 변수를 처음 상태로 두고 처음부터 실행합니다.</summary>
-/// <remarks>한 Script를 여러 스레드에서 동시에 실행하지 마세요 (전역 변수와 실행 상태를 함께 씀).</remarks>
+/// <remarks>한번에 한 실행만 됨 (전역 변수와 실행 상태를 함께 씀). 동시에 실행하려면 스레드마다 따로 컴파일하세요.</remarks>
 public sealed class Script
 {
     internal Script(ScriptProgram program , UnitInfo unit)
@@ -325,16 +325,32 @@ public sealed class Script
         : new Interpret.Interpreter(program , program.Context);
 
     /// <summary>실행하고 최상위의 return 값을 돌려줌</summary>
+    /// <exception cref="InvalidOperationException">이 Script가 아직 실행 중 (다른 스레드나, 이 스크립트가 부른 호스트 함수에서)</exception>
     public object? Run(CancellationToken token = default)
     {
-        var ctx = program.Context;
-        ctx.Begin(token);
-        foreach (var g in program.Globals)
-            g.Cell?.Reset();
-        return Finish(ctx , () => Execute(program , ctx , () => {
-            ctx.Executed.Add(unit);
-            return program.Backend.RunUnit(unit);
-        }));
+        Enter(program);
+        try
+        {
+            var ctx = program.Context;
+            ctx.Begin(token);
+            foreach (var g in program.Globals)
+                g.Cell?.Reset();
+            return Finish(ctx , () => Execute(program , ctx , () => {
+                ctx.Executed.Add(unit);
+                return program.Backend.RunUnit(unit);
+            }));
+        }
+        finally
+        {
+            Volatile.Write(ref program.Running , 0);
+        }
+    }
+
+    /// <summary>실행을 시작함. 이미 실행 중이면 전역 변수와 실행 상태가 섞여서 틀린 값이 나오므로 오류</summary>
+    internal static void Enter(ScriptProgram program)
+    {
+        if (Interlocked.CompareExchange(ref program.Running , 1 , 0) != 0)
+            throw new InvalidOperationException("이미 실행 중입니다. 동시에 실행하려면 스레드마다 따로 컴파일하세요.");
     }
 
     /// <summary>
@@ -509,16 +525,25 @@ public sealed class ReplSession
     public long MemoryUsed => program.Context.MemoryUsed;
 
     /// <summary>조각을 실행. 마지막 문장이 값이면 그 값을 돌려줌 (컴파일 오류면 이 조각은 없던 것이 됨)</summary>
+    /// <exception cref="InvalidOperationException">앞 조각이 아직 실행 중</exception>
     public object? Execute(string code , CancellationToken token = default)
     {
-        warnings = program.Warnings.Count;
-        var unit = program.CompileUnit(code , null , interactive: true , previous: last);
-        last = unit;
-        var ctx = program.Context;
-        ctx.Begin(token , fresh: false);
-        return Script.Finish(ctx , () => Script.Execute(program , ctx , () => {
-            ctx.Executed.Add(unit);
-            return program.Backend.RunUnit(unit);
-        }));
+        Script.Enter(program);
+        try
+        {
+            warnings = program.Warnings.Count;
+            var unit = program.CompileUnit(code , null , interactive: true , previous: last);
+            last = unit;
+            var ctx = program.Context;
+            ctx.Begin(token , fresh: false);
+            return Script.Finish(ctx , () => Script.Execute(program , ctx , () => {
+                ctx.Executed.Add(unit);
+                return program.Backend.RunUnit(unit);
+            }));
+        }
+        finally
+        {
+            Volatile.Write(ref program.Running , 0);
+        }
     }
 }

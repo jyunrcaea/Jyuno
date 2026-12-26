@@ -47,6 +47,7 @@ static class Effects
 
     static Effect compute(BExpr e)
     {
+        ExecContext.EnsureStack();
         switch (e)
         {
             case BLiteral or BDefault or BShape or BVar or BConstList or BFuncValue or BLambda:
@@ -187,6 +188,7 @@ static class Effects
     {
         if (s is null)
             return Effect.None;
+        ExecContext.EnsureStack();
         switch (s)
         {
             case BBlock b:

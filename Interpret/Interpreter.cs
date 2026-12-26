@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Reflection;
 using Jyuno.Execution;
 using Jyuno.Semantics;
@@ -86,9 +87,13 @@ sealed class Interpreter : Backend
 
     // ================= 미리 계산 (constexpr) =================
 
+    // 계산 하나의 단계와 한번 컴파일하는 동안의 모든 계산의 단계
     const long FoldFuel = 10_000_000;
+    internal const long FoldBudget = 10 * FoldFuel;
+    // 한번 컴파일하는 동안의 모든 계산의 시간
+    static readonly long foldTime = 10 * Stopwatch.Frequency;
 
-    static Interpreter folder(ScriptProgram program)
+    static Interpreter folder(ScriptProgram program , out long fuel , out long started)
     {
         if (program.FoldInterpreter is null)
         {
@@ -96,7 +101,9 @@ sealed class Interpreter : Backend
             program.FoldInterpreter = new Interpreter(program , c);
         }
         var interp = program.FoldInterpreter;
-        interp.ctx.Fuel = FoldFuel;
+        interp.ctx.Fuel = fuel = Math.Clamp(program.FoldBudget , 0 , FoldFuel);
+        started = Stopwatch.GetTimestamp();
+        interp.ctx.FoldDeadline = started + foldTime - program.FoldTime;
         interp.ctx.Begin(default);
         interp.ctx.Out = TextWriter.Null;
         interp.ctx.In = TextReader.Null;
@@ -106,7 +113,10 @@ sealed class Interpreter : Backend
     /// <summary>constexpr 함수를 상수 인자로 실행</summary>
     public static object? Fold(ScriptProgram program , FunctionInstance inst , object?[] args)
     {
-        var interp = folder(program);
+        var interp = folder(program , out long fuel , out long started);
+        // 라이브러리 함수가 계산 단계와 메모리 한도를 이 문맥에서 셈
+        var outer = ExecContext.Current;
+        ExecContext.Current = interp.ctx;
         try
         {
             var argInits = new ArgInit[args.Length];
@@ -121,6 +131,9 @@ sealed class Interpreter : Backend
         }
         finally
         {
+            ExecContext.Current = outer;
+            program.FoldBudget -= fuel - Math.Max(0 , interp.ctx.Fuel);
+            program.FoldTime += Stopwatch.GetTimestamp() - started;
             interp.ctx.Fuel = -1;
         }
     }
@@ -128,7 +141,9 @@ sealed class Interpreter : Backend
     /// <summary>상수만으로 된 식을 계산</summary>
     public static object? Evaluate(ScriptProgram program , BExpr e)
     {
-        var interp = folder(program);
+        var interp = folder(program , out long fuel , out long started);
+        var outer = ExecContext.Current;
+        ExecContext.Current = interp.ctx;
         try
         {
             var body = new Body { Unit = null! , Ret = typeof(object) };
@@ -137,6 +152,9 @@ sealed class Interpreter : Backend
         }
         finally
         {
+            ExecContext.Current = outer;
+            program.FoldBudget -= fuel - Math.Max(0 , interp.ctx.Fuel);
+            program.FoldTime += Stopwatch.GetTimestamp() - started;
             interp.ctx.Fuel = -1;
         }
     }
@@ -243,6 +261,7 @@ sealed class Interpreter : Backend
 
     SNode stmt(BStmt s , Body body)
     {
+        ExecContext.EnsureStack();
         switch (s)
         {
             case BBlock b:
@@ -373,6 +392,7 @@ sealed class Interpreter : Backend
     // ---------- 식 ----------
     Node expr(BExpr e , Body body)
     {
+        ExecContext.EnsureStack();
         if (body.Subst.Count > 0 && body.Subst.TryGetValue(e , out var sub))
             return sub;
         var t = nodeType(e.Clr);
@@ -524,6 +544,16 @@ sealed class Interpreter : Backend
         }
     }
 
+    /// <summary>숫자 변환 → Func&lt;S, T&gt;. 호스트의 .NET enum은 안의 정수로 (스크립트에서는 정수 타입)</summary>
+    static Delegate number(Type s , Type t) => s.IsEnum || t.IsEnum
+        ? enumNumber(s , t , OpTable.Convert(plain(s) , plain(t)))
+        : OpTable.Convert(s , t);
+
+    static Type plain(Type t) => t.IsEnum ? Enum.GetUnderlyingType(t) : t;
+
+    static Delegate enumNumber(Type s , Type t , Delegate conv) =>
+        ((IEnumConv)Activator.CreateInstance(typeof(EnumConv<,,,>).MakeGenericType(s , plain(s) , plain(t) , t))!).Make(conv);
+
     Node convert(BConvert cv , Body body)
     {
         var x = expr(cv.Operand , body);
@@ -536,9 +566,11 @@ sealed class Interpreter : Backend
         switch (cv.Kind)
         {
             case ConvKind.Numeric:
-                return make(typeof(NumConv<,>) , new[] { s , t } , x , OpTable.Convert(s , t));
+                return make(typeof(NumConv<,>) , new[] { s , t } , x , number(s , t));
             case ConvKind.ToInt32Checked:
-                return make(typeof(ToIndex<>) , new[] { s } , x , OpTable.Index(s));
+                return s.IsEnum
+                    ? make(typeof(ToIndex<>) , new[] { s } , x , enumNumber(s , typeof(int) , OpTable.Index(Enum.GetUnderlyingType(s))))
+                    : make(typeof(ToIndex<>) , new[] { s } , x , OpTable.Index(s));
             case ConvKind.Wrap:
                 return make(typeof(Wrap<>) , new[] { s } , x);
             case ConvKind.Unwrap:
@@ -547,7 +579,7 @@ sealed class Interpreter : Backend
             {
                 var si = inner(s)!;
                 var ti = inner(t)!;
-                return make(typeof(LiftedConv<,>) , new[] { si , ti } , x , OpTable.Convert(si , ti));
+                return make(typeof(LiftedConv<,>) , new[] { si , ti } , x , number(si , ti));
             }
             default:
                 if (t == typeof(object))

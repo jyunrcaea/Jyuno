@@ -515,6 +515,22 @@ sealed class NumConv<S, T> : Node<T>
     public override T Eval(Frame f) => conv(x.Eval(f));
 }
 
+interface IEnumConv
+{
+    Delegate Make(Delegate conv);
+}
+
+/// <summary>.NET enum이 있는 숫자 변환: S, T는 enum이거나 숫자, US, UT는 그 안의 정수</summary>
+sealed class EnumConv<S, US, UT, T> : IEnumConv
+{
+    public Delegate Make(Delegate conv)
+    {
+        var f = (Func<US , UT>)conv;
+        // 박싱한 enum은 안의 정수로, 박싱한 정수는 enum으로 꺼낼수 있음
+        return (Func<S , T>)(x => (T)(object)f((US)(object)x!)!);
+    }
+}
+
 sealed class LiftedConv<S, T> : Node<T?> where S : struct where T : struct
 {
     readonly Node<S?> x;
@@ -1252,6 +1268,7 @@ sealed class Try : SNode
     public override Flow Exec(Frame f)
     {
         var ctx = f.Ctx;
+        bool skip = false;
         try
         {
             if (handler is null)
@@ -1266,12 +1283,14 @@ sealed class Try : SNode
                 return handler.Exec(f);
             }
         }
+        catch (Exception e) when (ExecContext.SkipFinally(e , ref skip))
+        {
+            throw;
+        }
         finally
         {
-            if (final is not null)
-            {
+            if (final is not null && !skip)
                 final.Exec(f);
-            }
         }
     }
 }

@@ -97,8 +97,29 @@ public static class BigIntLibrary
     {
         if (exponent.Sign < 0)
             throw new JyunoException("지수는 0 이상이어야 합니다.");
-        return BigInteger.ModPow(x , exponent , modulus);
+        long bits = Limits.BitLength(exponent) , words = Limits.BitLength(modulus) / 32 + 1;
+        // 지수의 비트마다 modulus 크기의 곱셈과 나눗셈: 오래 걸리지 않으면 한번에
+        long step = words * words;
+        if (bits * step <= ModPowAtOnce || modulus.IsZero)
+            return BigInteger.ModPow(x , exponent , modulus);
+        // 오래 걸리면 지수의 위쪽 비트부터 직접 계산하고 비트마다 취소와 ttl을 확인.
+        // (비트 하나씩 BigInteger.ModPow에 맡기면 아주 큰 수에서 수백배 느림)
+        var m = BigInteger.Abs(modulus);
+        var b = BigInteger.Abs(x) % m;
+        var result = BigInteger.One;
+        var e = exponent.ToByteArray();
+        for (long at = bits - 1 ; at >= 0 ; at--)
+        {
+            result = result * result % m;
+            if ((e[at >> 3] >> (int)(at & 7) & 1) != 0)
+                result = result * b % m;
+            Limits.Poll(step / 4 + 1);
+        }
+        return x.Sign < 0 && !exponent.IsEven ? -result : result;
     }
+
+    // 확인하지 않고 한번에 계산하는 양 (워드 곱셈의 수, 수십 밀리초)
+    const long ModPowAtOnce = 16_000_000;
 
     /// <summary>최대공약수 (0 이상)</summary>
     public static BigInteger Gcd(BigInteger a , BigInteger b) => BigInteger.GreatestCommonDivisor(a , b);

@@ -108,6 +108,7 @@ Score += 10
 
 - 호스트 함수의 매개변수와 반환 타입은 .NET 타입 그대로입니다 (`int`, `string`, `List<T>`, `Func<...>` 등). `string?` 같은 매개변수는 null을 받지만, `string?`로 돌려주는 값은 스크립트에 `string`으로 보입니다. 스크립트의 람다와 함수 값은 `Func`/`Action`으로 받습니다.
 - C#의 기본값이 있는 매개변수(`int count = 1`)는 스크립트에서 뺄 수 있습니다.
+- .NET의 enum(`DayOfWeek` 등)은 스크립트에서 그 안의 정수 타입입니다. 매개변수에는 정수를 넘기고, 돌려준 값은 정수로 읽습니다. (`List<DayOfWeek>`처럼 원소가 enum인 컬렉션은 쓸 수 없습니다)
 - 첫 매개변수가 `ExecContext`면 스크립트는 그 매개변수를 보지 않고 실행 문맥(출력, 취소 등)이 들어갑니다.
 - `pure: true`(또는 `[Pure]`)인 함수는 상수 인자면 컴파일할 때 미리 계산하고, `constexpr` 함수 안에서 쓸수 있습니다.
 
@@ -132,7 +133,7 @@ runtime.Conversion = ConversionMode.Lenient;    // 관대: C 계열처럼 좁아
 | `Mode` | 실행 방식 |
 | `Warnings` | 컴파일 경고 (`Diagnostic`마다 파일, 줄, 칸, 메시지) |
 
-한 `Script`를 여러 스레드에서 동시에 실행하지 마세요. (전역 변수와 실행 상태를 함께 씁니다) 스크립트가 `Jyuno.Thread`로 만든 스레드는 괜찮습니다.
+한 `Script`는 한번에 한 실행만 됩니다. 실행 중에 `Run`을 또 부르면 `InvalidOperationException`입니다. (전역 변수와 실행 상태를 함께 쓰므로, 동시에 실행하려면 `Compile`을 따로 부르세요) 스크립트가 `Jyuno.Thread`로 만든 스레드는 괜찮습니다.
 
 ### 스크립트의 스레드 (JyunoLibrary.Thread)
 ```cs
@@ -230,7 +231,12 @@ Console.WriteLine(script.MemoryUsed);     // 마지막 실행이 만든 값의 �
 - 스크립트의 실행 오류: `JyunoException` (`Line`, `File`). 스크립트의 `catch`로 잡을수 있음
 - 잡지 않은 `throw`: `JyunoThrownException` (`Value`)
 - 한도(호출 깊이, 스택, 스레드 수, 문자열 길이, 원소 수, bigint 비트 수, Json 깊이, 메모리): `JyunoLimitException`. 스크립트가 잡을수 없음
+- 호출 깊이와 스택의 한도를 넘으면 스크립트의 `finally`도 건너뜁니다. 다른 한도와 취소에서는 `finally`가 돕니다.
 - 취소: `Run(token)`의 토큰이 취소되면 `OperationCanceledException`. 반복과 함수 호출마다 확인하며 `finally` 안에서도 확인함
+- 컴파일도 한도가 있어서, 믿을 수 없는 코드를 넣어도 프로세스가 죽거나 컴파일이 끝나지 않는 일이 없게 합니다. 넘으면 `JyunoCompileException`입니다.
+  - 괄호와 블록의 중첩 200번, 한 식에 이어 쓴 연산자와 `else if` 600개. 호출한 스레드의 스택이 작으면 그보다 먼저 멈출 수 있습니다.
+  - 추론한 타입 하나의 크기 (타입 안의 타입을 모두 세어 200개), 타입마다 만드는 `auto` 함수와 제네릭 5000개
+  - 컴파일할 때 하는 계산: 하나에 1000만 단계, 모두 합쳐 1억 단계와 10초. `MemoryLimit`도 따릅니다. `constexpr`가 아니면 오류 대신 실행할 때 계산합니다.
 - 호스트 함수가 던진 예외는 스크립트가 잡을수 없고, 실행 밖으로 원래 예외 그대로 나옵니다.
 
 ### import 허용 설정 (샌드박스)

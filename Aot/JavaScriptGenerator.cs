@@ -592,6 +592,7 @@ sealed class JavaScriptGenerator
 
     void stmt(Code c , BStmt s , Body body)
     {
+        ExecContext.EnsureStack();
         if (s.Line > 0)
             here = body.Base + s.Line;
         switch (s)
@@ -734,6 +735,12 @@ sealed class JavaScriptGenerator
 
     void tryStmt(Code c , BTry t , Body body)
     {
+        // 호출 깊이나 스택의 한도 오류로 나가면 finally를 건너뜀 (ExecContext.SkipFinally와 같음)
+        string? skip = t.Finally is null ? null : fresh("$s");
+        if (skip is not null)
+            c.Line($"let {skip} = false;");
+        if (skip is not null && t.Catch is not null)
+            open(c , "try");
         open(c , "try");
         block(c , t.Body , body);
         c.Indent--;
@@ -746,17 +753,22 @@ sealed class JavaScriptGenerator
             c.Line($"let {newLocal(t.CatchVariable!)} = {use("catchValue")}({ex});");
             nested(c , t.Catch , body);
             c.Indent--;
+            if (skip is not null)
+            {
+                c.Line("}");
+                c.Indent--;
+            }
         }
         if (t.Finally is not null)
         {
             // JavaScript의 오류 (null의 필드 등)는 finally가 실행 위치를 바꾸기 전에 위치를 담음
-            if (t.Catch is null)
-                c.Line($"}} catch ({ex}) {{ throw {use("failure")}({ex});");
-            c.Line("} finally {");
+            c.Line($"}} catch ({ex}) {{ {ex} = {use("failure")}({ex}); {skip} = {ex}.deep; throw {ex};");
+            c.Line($"}} finally {{ if (!{skip}) {{");
             c.Indent++;
             body.Position = -1;
             nested(c , t.Finally , body);
             c.Indent--;
+            c.Line("}");
         }
         c.Line("}");
         body.Position = -1;
@@ -1078,6 +1090,7 @@ sealed class JavaScriptGenerator
 
     string expr(BExpr e , Body body)
     {
+        ExecContext.EnsureStack();
         if (body.Subst.Count > 0 && body.Subst.TryGetValue(e , out var sub))
             return sub;
         // 이 식을 계산한 다음에 같은 문장에서 오류가 날수 있는지 (부분은 이 식 자신의 오류도 봐야 함)

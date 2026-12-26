@@ -96,5 +96,6 @@ public static class Limits
     }
 
     /// <summary>오래 걸리는 라이브러리 함수 안에서 가끔 부름: 취소와 ttl의 시간만 확인 (스레드의 일시정지, 중지는 받지 않음)</summary>
-    public static void Poll() => ExecContext.Current?.Poll();
+    /// <param name="cost">그 사이에 한 일 (컴파일할 때의 계산이면 단계로 셈. 한 단계는 반복 한번쯤)</param>
+    public static void Poll(long cost = 0) => ExecContext.Current?.Poll(cost);
 }

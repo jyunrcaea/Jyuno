@@ -437,6 +437,7 @@ sealed class CSharpGenerator
 
     void stmt(Code c , BStmt s , Body body)
     {
+        ExecContext.EnsureStack();
         switch (s)
         {
             case BBlock b:
@@ -603,29 +604,51 @@ sealed class CSharpGenerator
 
     void tryStmt(Code c , BTry t , Body body)
     {
+        // 호출 깊이나 스택의 한도 오류로 나가면 finally를 건너뜀
+        string? skip = t.Finally is null ? null : fresh("skip");
+        if (skip is not null)
+        {
+            c.Line($"bool {skip} = false;");
+            c.Line("try");
+            c.Open();
+        }
+        if (t.Catch is null)
+        {
+            nested(c , t.Body , body);
+            finish();
+            return;
+        }
         c.Line("try");
         nested(c , t.Body , body);
-        if (t.Catch is not null)
-        {
-            string ex = fresh("e");
-            c.Line($"catch (global::System.Exception {ex}) when ({body.Ctx}.CatchFilter({ex}))");
-            c.Open();
-            c.Line($"{body.Ctx}.Depth = {body.DepthVar};");
-            body.Position = -1;
-            c.Line($"{type(t.CatchVariable!.Type.Find().Clr)} {newLocal(t.CatchVariable!)} = {body.Ctx}.ToError({ex});");
-            nested(c , t.Catch , body);
-            c.Close();
-        }
-        if (t.Finally is not null)
-        {
-            c.Line("finally");
-            c.Open();
-            c.Line($"{body.Ctx}.Depth = {body.DepthVar};");
-            body.Position = -1;
-            nested(c , t.Finally , body);
-            c.Close();
-        }
+        string ex = fresh("e");
+        c.Line($"catch (global::System.Exception {ex}) when ({body.Ctx}.CatchFilter({ex}))");
+        c.Open();
+        c.Line($"{body.Ctx}.Depth = {body.DepthVar};");
         body.Position = -1;
+        c.Line($"{type(t.CatchVariable!.Type.Find().Clr)} {newLocal(t.CatchVariable!)} = {body.Ctx}.ToError({ex});");
+        nested(c , t.Catch , body);
+        c.Close();
+        finish();
+
+        void finish()
+        {
+            if (skip is not null)
+            {
+                c.Close();
+                string error = fresh("e");
+                c.Line($"catch (global::System.Exception {error}) when ({contextType}.SkipFinally({error}, ref {skip})) {{ throw; }}");
+                c.Line("finally");
+                c.Open();
+                c.Line($"if (!{skip})");
+                c.Open();
+                c.Line($"{body.Ctx}.Depth = {body.DepthVar};");
+                body.Position = -1;
+                nested(c , t.Finally! , body);
+                c.Close();
+                c.Close();
+            }
+            body.Position = -1;
+        }
     }
 
     void assign(Code c , BAssign a , Body body)
@@ -965,6 +988,7 @@ sealed class CSharpGenerator
 
     string expr(BExpr e , Body body)
     {
+        ExecContext.EnsureStack();
         if (body.Subst.Count > 0 && body.Subst.TryGetValue(e , out var sub))
             return sub;
         // 이 식을 계산한 다음에 같은 문장에서 오류가 날수 있는지 (부분은 이 식 자신의 오류도 봐야 함)
@@ -1153,8 +1177,9 @@ sealed class CSharpGenerator
             case ConvKind.Unwrap:
                 return $"global::Jyuno.Execution.Values.Unwrap<{type(t)}>({x})";
             case ConvKind.ToInt32Checked:
-                if (s == typeof(long) || s == typeof(ulong) || s == typeof(uint))
-                    return $"global::Jyuno.Execution.Values.Index({x})";
+                var n = s.IsEnum ? Enum.GetUnderlyingType(s) : s;
+                if (n == typeof(long) || n == typeof(ulong) || n == typeof(uint))
+                    return $"global::Jyuno.Execution.Values.Index({(s == n ? x : $"({type(n)})({x})")})";
                 return $"unchecked((int)({x}))";
             default:
                 if (s == typeof(System.Numerics.BigInteger) && (t == typeof(double) || t == typeof(float)))
@@ -1454,6 +1479,8 @@ sealed class CSharpGenerator
         null => !t.IsValueType || Nullable.GetUnderlyingType(t) is not null,
         bool or char or string or sbyte or byte or short or ushort or int or uint or long or ulong or float or double or decimal => true,
         System.Numerics.BigInteger => true,
+        // 호스트의 .NET enum (매개변수의 기본값, enum 자리에 쓴 정수 상수)
+        Enum => true,
         _ => false
     };
 
@@ -1462,6 +1489,12 @@ sealed class CSharpGenerator
     {
         if (!canWrite(value , t))
             throw unsupported($"{t.Name} 값의 상수");
+        if (value is Enum)
+        {
+            var plain = Enum.GetUnderlyingType(value.GetType());
+            string number = $"({type(value.GetType())}){literal(Convert.ChangeType(value , plain , CultureInfo.InvariantCulture) , plain)}";
+            return value.GetType() == t ? $"({number})" : $"(({type(t)})({number}))";
+        }
         string text = value switch {
             null => $"default({type(t)})",
             bool b => b ? "true" : "false",

@@ -1,4 +1,5 @@
 ﻿using System.Numerics;
+using Jyuno.Execution;
 using Jyuno.Syntax;
 
 namespace Jyuno.Semantics;
@@ -807,10 +808,30 @@ sealed partial class Checker
             Symbol = f , ParamTypes = paramTypes , ReturnType = f.DeclaredReturn ?? new TypeVar() , Index = program.Instances.Count
         };
         setConstArgs(inst , consts);
+        if (f.Generic)
+            limitInstances(f.Name , paramTypes , caller , pos);
         f.Instances.Add(inst);
         program.Instances.Add(inst);
         checkInstance(inst);
         return inst;
+    }
+
+    /// <summary>한 프로그램이 타입마다 만드는 함수와 타입의 개수</summary>
+    const int MaxInstances = 5000;
+    int instances;
+
+    /// <summary>
+    /// auto 함수와 제네릭을 타입마다 만들 때: 인자 타입이 너무 크거나 만든 것이 너무 많으면 오류를 넣고 컴파일을 끝냄
+    /// (함수마다 다른 타입으로 두번씩 부르면 함수 수십 개로도 끝나지 않으므로)
+    /// </summary>
+    void limitInstances(string name , IReadOnlyList<JType> types , Ctx caller , SourcePos pos)
+    {
+        string? message = types.Any(tooBig) ? $"'{name}'에 넘긴 값의 타입이 너무 큽니다. (타입 안의 타입을 모두 세어 최대 {MaxValueTypeSize}개)"
+            : ++instances > MaxInstances ? $"타입마다 만든 함수와 타입이 너무 많습니다. (최대 {MaxInstances}개) '{name}'의 매개변수와 반환 타입을 적어 주세요." : null;
+        if (message is null)
+            return;
+        error(caller , pos , message);
+        throw ExecContext.TooDeep();
     }
 
     void checkInstance(FunctionInstance inst)
