@@ -71,7 +71,7 @@ public sealed class Parser
         if (depth >= MaxDepth || nesting > MaxNesting)
             throw tooDeep();
         if (!System.Runtime.CompilerServices.RuntimeHelpers.TryEnsureSufficientExecutionStack())
-            throw new TooDeep(new Diagnostic(file , peek().Pos , NoStack));
+            throw new TooDeep(new Diagnostic(file , peek().Pos , NoStack , JyunoErrorCode.Syntax));
         depth++;
         int siblings = height;
         height = 0;
@@ -93,7 +93,7 @@ public sealed class Parser
 
     internal const string NoStack = "컴파일할 스택이 부족합니다. (코드가 깊게 겹쳐 있거나 호출한 스레드의 스택이 작습니다. 중간 결과를 변수에 넣거나 함수로 나누세요)";
 
-    TooDeep tooDeep() => new(new Diagnostic(file , peek().Pos , $"코드가 너무 깊게 겹쳐 있습니다. (괄호와 블록은 {MaxNesting}번, 이어 쓴 연산자와 else if는 {MaxDepth}개까지. 중간 결과를 변수에 넣거나 함수로 나누세요)"));
+    TooDeep tooDeep() => new(new Diagnostic(file , peek().Pos , $"코드가 너무 깊게 겹쳐 있습니다. (괄호와 블록은 {MaxNesting}번, 이어 쓴 연산자와 else if는 {MaxDepth}개까지. 중간 결과를 변수에 넣거나 함수로 나누세요)" , JyunoErrorCode.Syntax));
 
     /// <summary>지금 읽는 문장이 클래스나 구조체 본문의 맨 바깥 문장 (private, 프로퍼티, 인덱서를 쓸수 있는 자리)</summary>
     bool typeBodyTop;
@@ -203,7 +203,7 @@ public sealed class Parser
     }
     ParseError error(SourcePos pos , string message)
     {
-        diagnostics.Add(new Diagnostic(file , pos , message));
+        diagnostics.Add(new Diagnostic(file , pos , message , JyunoErrorCode.Syntax));
         return new ParseError();
     }
     void skipNewLines()

@@ -319,7 +319,7 @@ sealed class ScriptProgram
         {
             var errors = Errors.Skip(before).ToList();
             snapshot.Restore();
-            throw new JyunoCompileException(errors.Count > 0 ? errors : new() { new Diagnostic(file , new SourcePos(1 , 1) , e.Message) });
+            throw new JyunoCompileException(errors.Count > 0 ? errors : new() { new Diagnostic(file , new SourcePos(1 , 1) , e.Message , e.Code) });
         }
         catch
         {
@@ -482,7 +482,7 @@ sealed class ScriptProgram
     ImportRequest request(string written , string? importer)
     {
         if (string.IsNullOrWhiteSpace(written))
-            throw new JyunoException("import의 경로가 비었습니다.");
+            throw new JyunoException(JyunoErrorCode.ImportFailed , "import의 경로가 비었습니다.");
         string baseDir = importer is string f
             ? Path.GetDirectoryName(Path.GetFullPath(f)) ?? Directory.GetCurrentDirectory()
             : Runtime.ImportBase ?? Directory.GetCurrentDirectory();
@@ -493,7 +493,7 @@ sealed class ScriptProgram
         }
         catch (Exception e) when (e is ArgumentException or NotSupportedException or PathTooLongException)
         {
-            throw new JyunoException($"import의 경로 '{written}'이(가) 올바르지 않습니다.");
+            throw new JyunoException(JyunoErrorCode.ImportFailed , $"import의 경로 '{written}'이(가) 올바르지 않습니다.");
         }
         return new ImportRequest(full , importer is null ? null : Path.GetFullPath(importer) , written);
     }
@@ -505,7 +505,7 @@ sealed class ScriptProgram
         if (files.TryGetValue(req.FullPath , out var done))
             return done;
         if (importing.Contains(req.FullPath))
-            throw new JyunoException($"순환 import입니다: {string.Join(" → " , importing.Select(Path.GetFileName))} → {Path.GetFileName(req.FullPath)}");
+            throw new JyunoException(JyunoErrorCode.ImportFailed , $"순환 import입니다: {string.Join(" → " , importing.Select(Path.GetFileName))} → {Path.GetFileName(req.FullPath)}");
         string source = load(req);
         int before = Errors.Count;
         var unit = parse(source , req.FullPath);
@@ -537,7 +537,7 @@ sealed class ScriptProgram
         if (files.TryGetValue(req.FullPath , out var done))
             return done;
         if (importing.Contains(req.FullPath))
-            throw new JyunoException($"순환 import입니다: {Path.GetFileName(req.FullPath)}");
+            throw new JyunoException(JyunoErrorCode.ImportFailed , $"순환 import입니다: {Path.GetFileName(req.FullPath)}");
         string source = load(req);
         return compileUnit(source , req.FullPath , interactive: false , previous: null);
     }

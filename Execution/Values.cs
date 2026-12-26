@@ -269,10 +269,10 @@ public static class Values
 
     /// <summary>T?의 값 (null이면 오류)</summary>
     public static T Unwrap<T>(T? value) where T : struct =>
-        value.HasValue ? value.GetValueOrDefault() : throw new JyunoException("null인 값을 썼습니다.");
+        value.HasValue ? value.GetValueOrDefault() : throw new JyunoException(JyunoErrorCode.NullValue , "null인 값을 썼습니다.");
 
     /// <summary>참조 타입의 <c>x!</c> (null이면 오류)</summary>
-    public static T NonNull<T>(T? value) where T : class => value ?? throw new JyunoException("null인 값을 썼습니다.");
+    public static T NonNull<T>(T? value) where T : class => value ?? throw new JyunoException(JyunoErrorCode.NullValue , "null인 값을 썼습니다.");
 
     /// <summary>값 없이 선언한 변수의 처음 값: string은 "", 리스트는 빈 리스트, 배열은 빈 배열, 그 외는 default</summary>
     public static T Default<T>() => DefaultOf<T>.Make();

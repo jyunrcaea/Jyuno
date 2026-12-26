@@ -83,7 +83,7 @@ sealed partial class Checker
             bool before = e.Pos.Line < v.Pos.Line || e.Pos.Line == v.Pos.Line && e.Pos.Column < v.Pos.Column;
             Checker.error(Unit , e.Pos , before
                 ? $"'{v.Name}'은(는) {v.Pos.Line}번째 줄에서 값을 넣기 전에는 읽을수 없습니다."
-                : $"'{v.Name}'에 값이 없을수 있습니다. ({v.Pos.Line}번째 줄의 대입이 실행되지 않는 경로가 있습니다) 먼저 처음 값을 넣으세요.");
+                : $"'{v.Name}'에 값이 없을수 있습니다. ({v.Pos.Line}번째 줄의 대입이 실행되지 않는 경로가 있습니다) 먼저 처음 값을 넣으세요." , JyunoErrorCode.UnassignedVariable);
         }
 
         void expression(BExpr? e)

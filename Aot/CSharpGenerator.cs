@@ -60,7 +60,7 @@ sealed class CSharpGenerator
         return sb.ToString();
     }
 
-    static JyunoException unsupported(string what) => new($"AOT(Native C#)에서는 {what}을(를) 쓸수 없습니다.");
+    static JyunoException unsupported(string what) => new(JyunoErrorCode.NotSupported , $"AOT(Native C#)에서는 {what}을(를) 쓸수 없습니다.");
 
     // ================= 전체 =================
 

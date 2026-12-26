@@ -87,7 +87,7 @@ public sealed class PriorityQueue<T, P> : IShowable , IItemList
         return top.Item;
     }
 
-    Node PeekNode() => count > 0 ? heap[0] : throw new JyunoException("우선순위 큐가 비어 있습니다.");
+    Node PeekNode() => count > 0 ? heap[0] : throw new JyunoException(JyunoErrorCode.EmptyCollection , "우선순위 큐가 비어 있습니다.");
     public T Peek() => PeekNode().Item;
     public P PeekPriority() => PeekNode().Priority;
 
@@ -129,9 +129,9 @@ public sealed class PriorityQueue<T, P> : IShowable , IItemList
 
 static class CollectionErrors
 {
-    public static JyunoException NoKey(object? key) => new($"키 '{Values.Show(key)}'이(가) 없습니다.");
-    public static JyunoException DuplicateKey(object? key) => new($"키 '{Values.Show(key)}'이(가) 이미 있습니다.");
-    public static JyunoException NullKey() => new("키는 null일수 없습니다.");
+    public static JyunoException NoKey(object? key) => new(JyunoErrorCode.NotFound , $"키 '{Values.Show(key)}'이(가) 없습니다.");
+    public static JyunoException DuplicateKey(object? key) => new(JyunoErrorCode.DuplicateKey , $"키 '{Values.Show(key)}'이(가) 이미 있습니다.");
+    public static JyunoException NullKey() => new(JyunoErrorCode.NullValue , "키는 null일수 없습니다.");
     public static T Key<T>(T key) => key is null ? throw NullKey() : key;
 }
 
@@ -302,7 +302,7 @@ public static class QueueLibrary
     [Pure] public static Queue<T> Copy<T>(Queue<T> q) => new(q);
     /// <summary>앞에서부터 (for x in q 가 도는 것, 복사본)</summary>
     [Pure, JyunoForEach] public static List<T> ToList<T>(Queue<T> q) => new(q);
-    static JyunoException empty() => new("큐가 비어 있습니다.");
+    static JyunoException empty() => new(JyunoErrorCode.EmptyCollection , "큐가 비어 있습니다.");
 }
 
 [JyunoNamespace("Jyuno.Stack")]
@@ -325,7 +325,7 @@ public static class StackLibrary
     [Pure] public static Stack<T> Copy<T>(Stack<T> s) => new(s.Reverse());
     /// <summary>위에서부터 (for x in s 가 도는 것, 복사본)</summary>
     [Pure, JyunoForEach] public static List<T> ToList<T>(Stack<T> s) => new(s);
-    static JyunoException empty() => new("스택이 비어 있습니다.");
+    static JyunoException empty() => new(JyunoErrorCode.EmptyCollection , "스택이 비어 있습니다.");
 }
 
 [JyunoNamespace("Jyuno.PriorityQueue")]

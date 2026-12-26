@@ -64,7 +64,7 @@ public sealed class Lexer
         pos++;
     }
 
-    void error(SourcePos at , string message) => diagnostics.Add(new Diagnostic(file , at , message));
+    void error(SourcePos at , string message) => diagnostics.Add(new Diagnostic(file , at , message , JyunoErrorCode.Syntax));
 
     void run()
     {

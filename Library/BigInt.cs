@@ -65,7 +65,7 @@ public static class BigOps
     /// <summary>bigint → float (double로 바꾼 뒤 float로, Native JS와 같음)</summary>
     public static float ToSingle(BigInteger x) => (float)ToDouble(x);
 
-    internal static JyunoLimitException tooBig(int max) => new($"bigint가 너무 큽니다. (최대 {max}비트)");
+    internal static JyunoLimitException tooBig(int max) => new(JyunoErrorCode.BigIntSize , $"bigint가 너무 큽니다. (최대 {max}비트)");
 }
 
 /// <summary>bigint의 함수 (x.Pow 10 처럼 멤버로도 부름)</summary>
@@ -78,7 +78,7 @@ public static class BigIntLibrary
     public static BigInteger Pow(BigInteger x , int exponent)
     {
         if (exponent < 0)
-            throw new JyunoException("지수는 0 이상이어야 합니다.");
+            throw new JyunoException(JyunoErrorCode.InvalidArgument , "지수는 0 이상이어야 합니다.");
         if (exponent == 0)
             return BigInteger.One;
         long bits = Limits.BitLength(x);
@@ -96,7 +96,7 @@ public static class BigIntLibrary
     public static BigInteger ModPow(BigInteger x , BigInteger exponent , BigInteger modulus)
     {
         if (exponent.Sign < 0)
-            throw new JyunoException("지수는 0 이상이어야 합니다.");
+            throw new JyunoException(JyunoErrorCode.InvalidArgument , "지수는 0 이상이어야 합니다.");
         long bits = Limits.BitLength(exponent) , words = Limits.BitLength(modulus) / 32 + 1;
         // 지수의 비트마다 modulus 크기의 곱셈과 나눗셈: 오래 걸리지 않으면 한번에
         long step = words * words;
@@ -128,7 +128,7 @@ public static class BigIntLibrary
     public static BigInteger Sqrt(BigInteger x)
     {
         if (x.Sign < 0)
-            throw new JyunoException("음수의 제곱근은 구할수 없습니다.");
+            throw new JyunoException(JyunoErrorCode.InvalidArgument , "음수의 제곱근은 구할수 없습니다.");
         if (x < 2)
             return x;
         // 뉴턴 방법: 처음 값은 x보다 크거나 같은 2의 거듭제곱의 제곱근
@@ -172,7 +172,7 @@ public static class BigIntLibrary
     public static string ToString(BigInteger x , int radix)
     {
         if (radix < 2 || radix > 36)
-            throw new JyunoException("진법은 2부터 36까지입니다.");
+            throw new JyunoException(JyunoErrorCode.InvalidArgument , "진법은 2부터 36까지입니다.");
         if (x.IsZero)
             return "0";
         if (radix == 10)

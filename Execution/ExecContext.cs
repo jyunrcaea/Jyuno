@@ -278,7 +278,7 @@ public sealed class ExecContext
     /// <summary>lock: 잠금을 기다리는 동안에도 취소, ttl의 시간, (yield 안이면) 중지를 받음</summary>
     public object EnterLock(object? target)
     {
-        var o = target ?? throw new JyunoException("lock의 대상이 null입니다.");
+        var o = target ?? throw new JyunoException(JyunoErrorCode.NullValue , "lock의 대상이 null입니다.");
         if (!Monitor.TryEnter(o))
         {
             while (!Monitor.TryEnter(o , 20))
@@ -389,7 +389,7 @@ public sealed class ExecContext
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    void throwDepth() => throw new JyunoLimitException($"함수 호출이 너무 깊습니다. (최대 {CallDepthLimit})") { NoFinally = true };
+    void throwDepth() => throw new JyunoLimitException(JyunoErrorCode.CallDepth , $"함수 호출이 너무 깊습니다. (최대 {CallDepthLimit})") { NoFinally = true };
 
     /// <summary>처음 오는 주소: .NET에 남은 스택을 묻고, 충분하면 확인한 범위를 넓힘</summary>
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -410,7 +410,7 @@ public sealed class ExecContext
             throw TooDeep();
     }
 
-    internal static JyunoLimitException TooDeep() => new("스택이 부족합니다. (함수 호출이나 식이 너무 깊음)") { NoFinally = true };
+    internal static JyunoLimitException TooDeep() => new(JyunoErrorCode.Stack , "스택이 부족합니다. (함수 호출이나 식이 너무 깊음)") { NoFinally = true };
 
     /// <summary>함수에서 나올 때 (<see cref="Enter"/>가 돌려준 깊이)</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -473,7 +473,7 @@ public sealed class ExecContext
     internal void Wait(long milliseconds)
     {
         if (milliseconds < 0)
-            throw new JyunoException("기다릴 시간은 0 이상이어야 합니다.");
+            throw new JyunoException(JyunoErrorCode.InvalidArgument , "기다릴 시간은 0 이상이어야 합니다.");
         Tick();
         if (milliseconds == 0)
             return;

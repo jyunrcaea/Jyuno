@@ -21,6 +21,25 @@ public static class Errors
         _ => e.Message
     };
 
+    /// <summary>오류의 종류 (<see cref="Describe"/>와 같은 예외를 나눔)</summary>
+    public static JyunoErrorCode CodeOf(Exception e) => e switch {
+        HostException h => CodeOf(h.InnerException!),
+        JyunoException j => j.Code,
+        DivideByZeroException => JyunoErrorCode.DivideByZero,
+        IndexOutOfRangeException or ArgumentOutOfRangeException => JyunoErrorCode.IndexOutOfRange,
+        NullReferenceException or ArgumentNullException => JyunoErrorCode.NullValue,
+        InvalidCastException => JyunoErrorCode.InvalidCast,
+        OverflowException => JyunoErrorCode.Overflow,
+        FormatException => JyunoErrorCode.InvalidFormat,
+        OutOfMemoryException => JyunoErrorCode.Memory,
+        InsufficientExecutionStackException => JyunoErrorCode.Stack,
+        TtlExpiredException => JyunoErrorCode.Ttl,
+        KeyNotFoundException => JyunoErrorCode.NotFound,
+        ArgumentException => JyunoErrorCode.InvalidArgument,
+        InvalidOperationException => fromNullable(e) ? JyunoErrorCode.NullValue : JyunoErrorCode.InvalidOperation,
+        _ => JyunoErrorCode.Runtime
+    };
+
     // Nullable<T>.Value에서 난 예외인지 (Interpret, JIT. AOT로 만든 코드는 Values.Unwrap이 바로 Jyuno 오류를 냄)
     // NativeAOT에서 메서드 정보가 트리밍되면 TargetSite가 null이라 원래 메시지를 씀
     [System.Diagnostics.CodeAnalysis.UnconditionalSuppressMessage("Trimming" , "IL2026" , Justification = "TargetSite가 없으면 원래 메시지를 쓰고, AOT로 만든 코드는 이 경로를 쓰지 않음")]
@@ -75,9 +94,9 @@ public static class Errors
                 }
                 return j;
             case TtlExpiredException:
-                return new JyunoException("ttl의 시간이 지났습니다.") { Line = line , File = file };
+                return new JyunoException(JyunoErrorCode.Ttl , "ttl의 시간이 지났습니다.") { Line = line , File = file };
             default:
-                return new JyunoException(Describe(e) , e) { Line = line , File = file };
+                return new JyunoException(CodeOf(e) , Describe(e) , e) { Line = line , File = file };
         }
     }
 

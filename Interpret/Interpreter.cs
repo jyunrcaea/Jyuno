@@ -722,6 +722,7 @@ static class MemberGetters
                 "Message" => (Func<JyunoError , string>)(e => e.Message),
                 "Value" => (Func<JyunoError , object?>)(e => e.Value),
                 "Line" => (Func<JyunoError , int>)(e => e.Line),
+                "Code" => (Func<JyunoError , string>)(e => e.Code),
                 _ => throw new InvalidOperationException(name)
             };
         if (s.IsArray && name == "Length")

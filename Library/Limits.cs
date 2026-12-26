@@ -26,7 +26,7 @@ public static class Limits
     {
         int max = MaxStringLength;
         if (length > max)
-            throw new JyunoLimitException($"문자열이 너무 깁니다. (최대 {max}자)");
+            throw new JyunoLimitException(JyunoErrorCode.StringLength , $"문자열이 너무 깁니다. (최대 {max}자)");
     }
 
     // 지금까지 정한 MaxStringLength 중 가장 작은 값: 이보다 짧으면 실행 문맥을 찾지 않아도 됨
@@ -60,14 +60,14 @@ public static class Limits
     }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    static void tooMany(int max) => throw new JyunoLimitException($"원소가 너무 많습니다. (최대 {max}개)");
+    static void tooMany(int max) => throw new JyunoLimitException(JyunoErrorCode.ItemCount , $"원소가 너무 많습니다. (최대 {max}개)");
 
     /// <summary>BigInteger의 크기 확인 (부호를 뺀 비트 수)</summary>
     public static BigInteger Bits(BigInteger value)
     {
         int max = MaxBigIntegerBits;
         if (BitLength(value) > max)
-            throw new JyunoLimitException($"bigint가 너무 큽니다. (최대 {max}비트)");
+            throw new JyunoLimitException(JyunoErrorCode.BigIntSize , $"bigint가 너무 큽니다. (최대 {max}비트)");
         return value;
     }
 

@@ -21,7 +21,7 @@ sealed class Finalizer
 
     Finalizer(ScriptProgram program) => this.program = program;
 
-    void error(SourcePos pos , string message) => program.Errors.Add(new Diagnostic(unit?.File , pos , message));
+    void error(SourcePos pos , string message , JyunoErrorCode code = JyunoErrorCode.Compile) => program.Errors.Add(new Diagnostic(unit?.File , pos , message , code));
 
     /// <summary>트리를 재귀로 따라가는 곳에서: 스택이 모자라면 오류로 끝냄. 아래의 상수를 길게 따라가는 중이었으면 그 까닭을 알림</summary>
     void ensureStack()
@@ -377,7 +377,7 @@ sealed class Finalizer
                         return operand;
                     if (Unifier.FromClr(operand.Clr) is not PrimType { IsIntegral: true })
                     {
-                        error(cv.Pos , $"인덱스는 정수여야 합니다. ('{operand.Type.Show()}')");
+                        error(cv.Pos , $"인덱스는 정수여야 합니다. ('{operand.Type.Show()}')" , JyunoErrorCode.TypeMismatch);
                         return operand;
                     }
                     cv.Operand = operand;
@@ -398,7 +398,7 @@ sealed class Finalizer
                 }
                 if (cv.Explicit && !Unifier.Explicit(operand.Type , cv.Type) && !(operand.Type is NullableType n && Unifier.SameType(n.Inner , cv.Type)))
                 {
-                    error(cv.Pos , $"'{operand.Type.Show()}'을(를) '{cv.Type.Show()}'(으)로 바꿀수 없습니다.");
+                    error(cv.Pos , $"'{operand.Type.Show()}'을(를) '{cv.Type.Show()}'(으)로 바꿀수 없습니다." , JyunoErrorCode.TypeMismatch);
                     return operand;
                 }
                 var converted = conv(operand , cv.Type , cv.Pos);
@@ -495,7 +495,7 @@ sealed class Finalizer
         if (lit.Kind == LiteralKind.Null)
         {
             if (t is PrimType { IsValueType: true })
-                error(lit.Pos , $"null을 '{t.Show()}'에 넣을수 없습니다.");
+                error(lit.Pos , $"null을 '{t.Show()}'에 넣을수 없습니다." , JyunoErrorCode.TypeMismatch);
             lit.Value = null;
             lit.Clr = t.Clr;
             return lit;
@@ -521,7 +521,7 @@ sealed class Finalizer
                         lit.Value = v <= long.MaxValue ? (object)(long)v : (ulong)v;
                         return lit;
                     }
-                    error(lit.Pos , $"정수 상수를 '{t.Show()}'에 넣을수 없습니다.");
+                    error(lit.Pos , $"정수 상수를 '{t.Show()}'에 넣을수 없습니다." , JyunoErrorCode.TypeMismatch);
                     return lit;
                 }
                 lit.Value = integer(v , p , lit.Pos);
@@ -542,7 +542,7 @@ sealed class Finalizer
                         }
                         catch (OverflowException)
                         {
-                            error(lit.Pos , $"실수 상수 {text}이(가) decimal의 범위를 벗어났습니다.");
+                            error(lit.Pos , $"실수 상수 {text}이(가) decimal의 범위를 벗어났습니다." , JyunoErrorCode.ConstantOutOfRange);
                             lit.Value = 0m;
                         }
                         break;
@@ -550,7 +550,7 @@ sealed class Finalizer
                         lit.Value = double.Parse(text , NumberStyles.Float , CultureInfo.InvariantCulture);
                         break;
                     default:
-                        error(lit.Pos , $"실수 상수를 '{t.Show()}'에 넣을수 없습니다.");
+                        error(lit.Pos , $"실수 상수를 '{t.Show()}'에 넣을수 없습니다." , JyunoErrorCode.TypeMismatch);
                         break;
                 }
                 return lit;
@@ -566,7 +566,7 @@ sealed class Finalizer
     {
         if (!Checker.inRange(v , p))
         {
-            error(pos , $"상수 {v}이(가) '{p.Show()}'의 범위를 벗어났습니다.");
+            error(pos , $"상수 {v}이(가) '{p.Show()}'의 범위를 벗어났습니다." , JyunoErrorCode.ConstantOutOfRange);
             v = 0;
         }
         return p.Kind switch {
@@ -672,7 +672,7 @@ sealed class Finalizer
         }
         if (to.IsAssignableFrom(from))
             return node(x , to , ConvKind.Reference , pos);
-        error(pos , $"'{Unifier.FromClr(from , null).Show()}'을(를) '{Unifier.FromClr(to , null).Show()}'(으)로 바꿀수 없습니다.");
+        error(pos , $"'{Unifier.FromClr(from , null).Show()}'을(를) '{Unifier.FromClr(to , null).Show()}'(으)로 바꿀수 없습니다." , JyunoErrorCode.TypeMismatch);
         return node(x , to , ConvKind.Reference , pos);
     }
 
@@ -691,11 +691,11 @@ sealed class Finalizer
         u.Clr = u.Type.Clr;
         var p = Unifier.Underlying(u.Type) as PrimType;
         if (p is null || !(p.IsNumeric))
-            error(u.Pos , $"'{u.Type.Show()}'에는 이 연산자를 쓸수 없습니다.");
+            error(u.Pos , $"'{u.Type.Show()}'에는 이 연산자를 쓸수 없습니다." , JyunoErrorCode.InvalidOperator);
         else if (u.Op == UnaryOp.Complement && !p.IsIntegral && !p.IsBigInt)
-            error(u.Pos , $"'{u.Type.Show()}'에는 ~를 쓸수 없습니다.");
+            error(u.Pos , $"'{u.Type.Show()}'에는 ~를 쓸수 없습니다." , JyunoErrorCode.InvalidOperator);
         else if (u.Op == UnaryOp.Negate && p.Kind == Prim.ULong)
-            error(u.Pos , "ulong에는 단항 -를 쓸수 없습니다.");
+            error(u.Pos , "ulong에는 단항 -를 쓸수 없습니다." , JyunoErrorCode.InvalidOperator);
         return u;
     }
 
@@ -747,7 +747,7 @@ sealed class Finalizer
                 var promoted = lu is null ? null : Unifier.PromoteUnary(lu);
                 if (promoted is null || !promoted.IsIntegral && !promoted.IsBigInt)
                 {
-                    error(b.Pos , $"'{lt.Show()}'에는 비트 이동을 쓸수 없습니다.");
+                    error(b.Pos , $"'{lt.Show()}'에는 비트 이동을 쓸수 없습니다." , JyunoErrorCode.InvalidOperator);
                     b.OpType = typeof(long);
                     b.Clr = b.Type.Clr;
                     return b;
@@ -770,7 +770,7 @@ sealed class Finalizer
         if (b.Op is BinaryOp.And or BinaryOp.Or or BinaryOp.Xor && l is { Kind: Prim.Bool } && r is { Kind: Prim.Bool })
         {
             if (lifted)
-                error(b.Pos , $"bool?에는 '{opText(b.Op)}'를 쓸수 없습니다. ?? 로 bool을 만든 뒤 쓰세요.");
+                error(b.Pos , $"bool?에는 '{opText(b.Op)}'를 쓸수 없습니다. ?? 로 bool을 만든 뒤 쓰세요." , JyunoErrorCode.InvalidOperator);
             b.OpType = typeof(bool);
             b.Clr = typeof(bool);
             b.Type = PrimType.Bool;
@@ -779,13 +779,13 @@ sealed class Finalizer
         var p = l is not null && r is not null ? Unifier.Promote(l , r) : null;
         if (p is null)
         {
-            error(b.Pos , $"'{lt.Show()}'와(과) '{rt_.Show()}'에는 '{opText(b.Op)}'를 쓸수 없습니다.");
+            error(b.Pos , $"'{lt.Show()}'와(과) '{rt_.Show()}'에는 '{opText(b.Op)}'를 쓸수 없습니다." , JyunoErrorCode.InvalidOperator);
             b.OpType = typeof(long);
             b.Clr = b.Type.Clr;
             return b;
         }
         if (b.Op is BinaryOp.And or BinaryOp.Or or BinaryOp.Xor && !p.IsIntegral && !p.IsBigInt)
-            error(b.Pos , $"'{p.Show()}'에는 '{opText(b.Op)}'를 쓸수 없습니다. (정수만)");
+            error(b.Pos , $"'{p.Show()}'에는 '{opText(b.Op)}'를 쓸수 없습니다. (정수만)" , JyunoErrorCode.InvalidOperator);
         JType operand = lifted ? new NullableType(p) : p;
         b.Left = conv(b.Left , operand);
         b.Right = conv(b.Right , operand);
@@ -909,7 +909,7 @@ sealed class Finalizer
                     // 첫 타입 인자의 모양 (실행 문맥 다음 자리)
                     var of = rt(c.TypeArgs![0]);
                     if (Library.TypeShape.Problem(of) is string problem)
-                        error(c.Pos , problem);
+                        error(c.Pos , problem , JyunoErrorCode.TypeMismatch);
                     c.Args.Insert(0 , new BShape { Of = of , Type = new ClrType(typeof(Library.TypeShape)) , Clr = typeof(Library.TypeShape) , Pos = c.Pos , Done = true });
                 }
                 c.Clr = m.ReturnType;
@@ -1076,7 +1076,7 @@ sealed class Finalizer
         }
         if (fv.Function is null)
         {
-            error(fv.Pos , "함수 값의 타입을 정할수 없습니다. 이 값을 넘기는 자리(변수나 매개변수)에 함수 타입을 적어 주세요.");
+            error(fv.Pos , "함수 값의 타입을 정할수 없습니다. 이 값을 넘기는 자리(변수나 매개변수)에 함수 타입을 적어 주세요." , JyunoErrorCode.CannotInfer);
             return fv;
         }
         return fv;
@@ -1096,7 +1096,7 @@ sealed class Finalizer
         else
             m.Property = objType.GetProperty(m.Name);
         if (m.Property is null && m.Name != "Value")
-            error(m.Pos , $"'{m.Target.Type.Show()}'에는 '{m.Name}'이(가) 없습니다.");
+            error(m.Pos , $"'{m.Target.Type.Show()}'에는 '{m.Name}'이(가) 없습니다." , JyunoErrorCode.UndefinedName);
         m.Clr = m.Type.Clr;
         return m;
     }
@@ -1115,7 +1115,7 @@ sealed class Finalizer
         if (computing.Contains(c))
         {
             unit = c.Unit;
-            error(c.Pos , $"{keyword} '{c.Name}'의 값이 자기 자신을 씁니다.");
+            error(c.Pos , $"{keyword} '{c.Name}'의 값이 자기 자신을 씁니다." , JyunoErrorCode.NotConstant);
             c.ConstReady = true;
             return;
         }
@@ -1151,7 +1151,7 @@ sealed class Finalizer
         else if (program.Errors.Count == errors)
             error(c.Pos , c.Type.Find() is ListType or ArrayType && !Checker.constantType(c.Type)
                 ? $"{keyword} '{c.Name}'의 원소는 숫자, char, bool, string이나 그 컬렉션이어야 합니다. ('{c.Type.Show()}')"
-                : $"{keyword} '{c.Name}'의 값은 컴파일할 때 계산할수 있어야 합니다. (상수, 연산자, constexpr 함수만)");
+                : $"{keyword} '{c.Name}'의 값은 컴파일할 때 계산할수 있어야 합니다. (상수, 연산자, constexpr 함수만)" , c.Type.Find() is ListType or ArrayType && !Checker.constantType(c.Type) ? JyunoErrorCode.TypeMismatch : JyunoErrorCode.NotConstant);
         c.ConstReady = true;
         unit = saved;
     }
@@ -1192,7 +1192,7 @@ sealed class Finalizer
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
-            error(x.Pos , $"상수를 컴파일할 때 계산하다 오류가 났습니다: {Errors.Describe(ex)}");
+            error(x.Pos , $"상수를 컴파일할 때 계산하다 오류가 났습니다: {Errors.Describe(ex)}" , JyunoErrorCode.ConstantFailed);
             return null;
         }
         return value is System.Collections.IList made ? constList(made , x.Type , x) : null;
@@ -1286,10 +1286,10 @@ sealed class Finalizer
             if (x is BLiteral l)
             {
                 if (!seen.Add(caseKey(l.Value)))
-                    error(k.Pos , $"switch에 케이스 {(l.Value is string s ? $"\"{s}\"" : l.Value is null ? "null" : Values.Show(l.Value))}이(가) 두번 있습니다.");
+                    error(k.Pos , $"switch에 케이스 {(l.Value is string s ? $"\"{s}\"" : l.Value is null ? "null" : Values.Show(l.Value))}이(가) 두번 있습니다." , JyunoErrorCode.DuplicateName);
             }
             else if (program.Errors.Count == errors)
-                error(k.Pos , "switch의 케이스는 컴파일할 때 정해지는 상수여야 합니다. (상수, const, constexpr, enum의 멤버, 상수로 계산한 식)");
+                error(k.Pos , "switch의 케이스는 컴파일할 때 정해지는 상수여야 합니다. (상수, const, constexpr, enum의 멤버, 상수로 계산한 식)" , JyunoErrorCode.NotConstant);
         }
         return F(sv.Operand);
     }
@@ -1522,7 +1522,7 @@ sealed class Finalizer
                     }
                     catch (Exception ex) when (ex is not OutOfMemoryException)
                     {
-                        error(call.Pos , $"constexpr 함수 '{call.Function!.Symbol.Name}'을(를) 컴파일할 때 계산하다 오류가 났습니다: {Errors.Describe(ex)}");
+                        error(call.Pos , $"constexpr 함수 '{call.Function!.Symbol.Name}'을(를) 컴파일할 때 계산하다 오류가 났습니다: {Errors.Describe(ex)}" , JyunoErrorCode.ConstantFailed);
                         return call;
                     }
                 }
@@ -1547,7 +1547,7 @@ sealed class Finalizer
                             return all.Items[at] is BConstList inner
                                 ? new BConstList { Value = inner.Value , Type = ix.Type , Clr = ix.Clr , Pos = ix.Pos , Done = true }
                                 : lit(((BLiteral)all.Items[at]).Value , ix);
-                        error(ix.Pos , $"인덱스 {at}이(가) constexpr 컬렉션{(all.Name is null ? "" : $" '{all.Name}'")}의 범위를 벗어났습니다. (원소 {all.Items.Length}개)");
+                        error(ix.Pos , $"인덱스 {at}이(가) constexpr 컬렉션{(all.Name is null ? "" : $" '{all.Name}'")}의 범위를 벗어났습니다. (원소 {all.Items.Length}개)" , JyunoErrorCode.ConstantOutOfRange);
                     }
                     else if (ix.Target is BLiteral { Value: string text })
                     {
@@ -1647,7 +1647,7 @@ sealed class Finalizer
     {
         string message = $"상수 계산이 올바르지 않습니다: {reason} (AOT는 상수 계산이 모두 올바를 때만 빌드합니다)";
         if (!program.Errors.Exists(d => d.Pos.Equals(pos) && d.File == unit?.File && d.Message == message))
-            error(pos , message);
+            error(pos , message , JyunoErrorCode.ConstantFailed);
     }
 
     /// <summary>나누면 오류가 나는 0 (실수의 0은 Infinity나 NaN이 됨)</summary>
@@ -1672,7 +1672,7 @@ sealed class Finalizer
             // 상수끼리의 정수 계산이 넘침 (C#과 같이 컴파일 오류)
             string message = $"상수 계산의 결과가 '{Unifier.Underlying(e.Type).Show()}'의 범위를 넘습니다. (더 큰 타입의 상수를 쓰거나, 순환이 필요하면 unchecked {{ }} 안에서 계산하세요)";
             if (!program.Errors.Exists(d => d.Pos.Equals(e.Pos) && d.File == unit?.File && d.Message == message))
-                error(e.Pos , message);
+                error(e.Pos , message , JyunoErrorCode.ConstantOutOfRange);
             return e;
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)

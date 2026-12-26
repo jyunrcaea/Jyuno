@@ -19,8 +19,8 @@ public static class TimeOps
     public const long TicksPerDay = 864_000_000_000;
     const long maxDate = 3155378975999999999; // 9999-12-31 23:59:59.9999999
 
-    internal static JyunoException DateRange() => new("날짜가 범위를 벗어났습니다.");
-    static JyunoException invalid() => new("날짜나 시간이 올바르지 않습니다.");
+    internal static JyunoException DateRange() => new(JyunoErrorCode.Overflow , "날짜가 범위를 벗어났습니다.");
+    static JyunoException invalid() => new(JyunoErrorCode.InvalidArgument , "날짜나 시간이 올바르지 않습니다.");
 
     internal static DateTime Date(long ticks) => ticks < 0 || ticks > maxDate ? throw DateRange() : new DateTime(ticks);
 
@@ -186,7 +186,7 @@ public static class TimeOps
                     break;
                 case 'f':
                     if (run > 7)
-                        throw new JyunoException("날짜 형식 문자열이 올바르지 않습니다.");
+                        throw new JyunoException(JyunoErrorCode.InvalidFormat , "날짜 형식 문자열이 올바르지 않습니다.");
                     sb.Append((d.Ticks % TicksPerSecond).ToString("D7" , CultureInfo.InvariantCulture) , 0 , run);
                     break;
                 case '\'':
@@ -194,14 +194,14 @@ public static class TimeOps
                 {
                     int end = format.IndexOf(c , i + 1);
                     if (end < 0)
-                        throw new JyunoException("날짜 형식 문자열이 올바르지 않습니다.");
+                        throw new JyunoException(JyunoErrorCode.InvalidFormat , "날짜 형식 문자열이 올바르지 않습니다.");
                     sb.Append(format , i + 1 , end - i - 1);
                     i = end + 1;
                     continue;
                 }
                 case '\\':
                     if (i + 1 >= format.Length)
-                        throw new JyunoException("날짜 형식 문자열이 올바르지 않습니다.");
+                        throw new JyunoException(JyunoErrorCode.InvalidFormat , "날짜 형식 문자열이 올바르지 않습니다.");
                     sb.Append(format[i + 1]);
                     i += 2;
                     continue;
@@ -385,7 +385,7 @@ public static class DateTimeLibrary
     public static DateTime FromTicks(long ticks) => TimeOps.Date(ticks);
 
     /// <summary>2024-01-02, 2024-01-02T03:04:05, 2024-01-02 03:04:05.123, 끝의 Z나 +09:00은 UTC로 바꿈 (형식이 틀리면 오류)</summary>
-    public static DateTime Parse(string text) => TimeOps.ParseDate(text) ?? throw new JyunoException("날짜 형식이 올바르지 않습니다.");
+    public static DateTime Parse(string text) => TimeOps.ParseDate(text) ?? throw new JyunoException(JyunoErrorCode.InvalidFormat , "날짜 형식이 올바르지 않습니다.");
     public static DateTime? TryParse(string text) => TimeOps.ParseDate(text);
 
     public static bool IsLeapYear(int year) => year is >= 1 and <= 9999 ? DateTime.IsLeapYear(year) : throw TimeOps.DateRange();
@@ -458,7 +458,7 @@ public static class TimeSpanLibrary
     public static TimeSpan FromMilliseconds(double milliseconds) => TimeOps.Span(milliseconds , TimeOps.TicksPerMillisecond);
 
     /// <summary>1.02:03:04.5 처럼 [-][일.]시:분[:초[.소수]] (형식이 틀리면 오류)</summary>
-    public static TimeSpan Parse(string text) => TimeOps.ParseSpan(text) ?? throw new JyunoException("시간 간격 형식이 올바르지 않습니다.");
+    public static TimeSpan Parse(string text) => TimeOps.ParseSpan(text) ?? throw new JyunoException(JyunoErrorCode.InvalidFormat , "시간 간격 형식이 올바르지 않습니다.");
     public static TimeSpan? TryParse(string text) => TimeOps.ParseSpan(text);
 
     public static int Days(TimeSpan t) => (int)(t.Ticks / TimeOps.TicksPerDay);

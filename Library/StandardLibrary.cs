@@ -201,7 +201,7 @@ public static class StringLibrary
     public static string Repeat(string s , int count)
     {
         if (count < 0)
-            throw new JyunoException("반복 횟수는 0 이상이어야 합니다.");
+            throw new JyunoException(JyunoErrorCode.InvalidArgument , "반복 횟수는 0 이상이어야 합니다.");
         Limits.Length((long)s.Length * count);
         var sb = new StringBuilder(s.Length * count);
         for (int i = 0 ; i < count ; i++)
@@ -214,7 +214,7 @@ public static class StringLibrary
     public static int IndexOf(string s , string value) => s.IndexOf(value , StringComparison.Ordinal);
     public static int LastIndexOf(string s , string value) => s.LastIndexOf(value , StringComparison.Ordinal);
     public static string Replace(string s , string oldValue , string newValue) => oldValue.Length == 0
-        ? throw new JyunoException("바꿀 문자열이 비어 있습니다.")
+        ? throw new JyunoException(JyunoErrorCode.InvalidArgument , "바꿀 문자열이 비어 있습니다.")
         : s.Replace(oldValue , newValue);
     public static string Substring(string s , int start) => s.Substring(start);
     public static string Substring(string s , int start , int length) => s.Substring(start , length);
@@ -387,7 +387,7 @@ public static class ConvertLibrary
     static void checkRadix(int radix)
     {
         if (radix < 2 || radix > 36)
-            throw new JyunoException("진법은 2부터 36까지입니다.");
+            throw new JyunoException(JyunoErrorCode.InvalidArgument , "진법은 2부터 36까지입니다.");
     }
     /// <summary>읽지 못하면 null</summary>
     public static int? TryToInt32(string? s) => s is not null && int.TryParse(s.Trim() , integer , CultureInfo.InvariantCulture , out var v) ? v : null;
@@ -499,7 +499,7 @@ public static class ListLibrary
     public static T Aggregate<T>(List<T> list , Func<T , T , T> func)
     {
         if (list.Count == 0)
-            throw new JyunoException("빈 리스트입니다.");
+            throw new JyunoException(JyunoErrorCode.EmptyCollection , "빈 리스트입니다.");
         T acc = list[0];
         for (int i = 1 ; i < list.Count ; i++)
             acc = func(acc , list[i]);
@@ -520,8 +520,8 @@ public static class ListLibrary
                 return i;
         return -1;
     }
-    public static T First<T>(List<T> list) => list.Count > 0 ? list[0] : throw new JyunoException("빈 리스트입니다.");
-    public static T Last<T>(List<T> list) => list.Count > 0 ? list[list.Count - 1] : throw new JyunoException("빈 리스트입니다.");
+    public static T First<T>(List<T> list) => list.Count > 0 ? list[0] : throw new JyunoException(JyunoErrorCode.EmptyCollection , "빈 리스트입니다.");
+    public static T Last<T>(List<T> list) => list.Count > 0 ? list[list.Count - 1] : throw new JyunoException(JyunoErrorCode.EmptyCollection , "빈 리스트입니다.");
     public static T Sum<[Numeric] T>(List<T> list)
     {
         T acc = NumOps<T>.FromLong(0);
@@ -529,8 +529,8 @@ public static class ListLibrary
             acc = NumOps<T>.Add(acc , list[i]);
         return acc;
     }
-    public static T Max<[Numeric] T>(List<T> list) => list.Count == 0 ? throw new JyunoException("빈 리스트입니다.") : list.Aggregate(NumOps<T>.Max);
-    public static T Min<[Numeric] T>(List<T> list) => list.Count == 0 ? throw new JyunoException("빈 리스트입니다.") : list.Aggregate(NumOps<T>.Min);
+    public static T Max<[Numeric] T>(List<T> list) => list.Count == 0 ? throw new JyunoException(JyunoErrorCode.EmptyCollection , "빈 리스트입니다.") : list.Aggregate(NumOps<T>.Max);
+    public static T Min<[Numeric] T>(List<T> list) => list.Count == 0 ? throw new JyunoException(JyunoErrorCode.EmptyCollection , "빈 리스트입니다.") : list.Aggregate(NumOps<T>.Min);
     public static void Sort<T>(List<T> list) => ArrayLibrary.Sort(list);
     public static void Sort<T>(List<T> list , Func<T , T , bool> less) => ArrayLibrary.Sort(list , less);
     public static T[] ToArray<T>(List<T> list) => list.ToArray();
@@ -608,7 +608,7 @@ public static class ListLibrary
         for (int i = 0 ; i < list.Count ; i++)
             if (predicate(list[i]))
                 return list[i];
-        throw new JyunoException("조건에 맞는 원소가 없습니다.");
+        throw new JyunoException(JyunoErrorCode.NotFound , "조건에 맞는 원소가 없습니다.");
     }
     /// <summary>조건에 맞는 원소를 모두 뺌 (뺀 개수)</summary>
     public static int RemoveAll<T>(List<T> list , Func<T , bool> predicate)
@@ -626,7 +626,7 @@ public static class ListLibrary
     public static T Pop<T>(List<T> list)
     {
         if (list.Count == 0)
-            throw new JyunoException("빈 리스트입니다.");
+            throw new JyunoException(JyunoErrorCode.EmptyCollection , "빈 리스트입니다.");
         var x = list[list.Count - 1];
         list.RemoveAt(list.Count - 1);
         return x;
@@ -657,7 +657,7 @@ public static class ListLibrary
     public static double Average<[Numeric] T>(List<T> list)
     {
         if (list.Count == 0)
-            throw new JyunoException("빈 리스트입니다.");
+            throw new JyunoException(JyunoErrorCode.EmptyCollection , "빈 리스트입니다.");
         double sum = 0;
         foreach (var x in list)
             sum += NumOps<T>.ToDouble(x);
@@ -675,7 +675,7 @@ public static partial class ArrayLibrary
     {
         long n = NumOps<T>.ToLong(count);
         if (n < 0)
-            throw new JyunoException("개수는 0 이상이어야 합니다.");
+            throw new JyunoException(JyunoErrorCode.InvalidArgument , "개수는 0 이상이어야 합니다.");
         Limits.Count(n);
         var result = new List<T>((int)Math.Min(n , 1 << 20));
         for (long i = 0 ; i < n ; i++)
@@ -688,7 +688,7 @@ public static partial class ArrayLibrary
     {
         long s = NumOps<T>.ToLong(start), n = NumOps<T>.ToLong(count);
         if (n < 0)
-            throw new JyunoException("개수는 0 이상이어야 합니다.");
+            throw new JyunoException(JyunoErrorCode.InvalidArgument , "개수는 0 이상이어야 합니다.");
         Limits.Count(n);
         // 마지막 값이 타입의 범위를 넘으면 오류
         if (n > 0)

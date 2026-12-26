@@ -56,12 +56,12 @@ public abstract class ImportPolicy
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
-            throw new JyunoException($"'{request.Written}'을(를) 읽을수 없습니다.");
+            throw new JyunoException(JyunoErrorCode.ImportFailed , $"'{request.Written}'을(를) 읽을수 없습니다.");
         }
     }
 
     private protected static JyunoException denied(ImportRequest request , string rule) =>
-        new($"import가 허용되지 않았습니다: '{request.Written}' ({rule})");
+        new(JyunoErrorCode.ImportFailed , $"import가 허용되지 않았습니다: '{request.Written}' ({rule})");
 
     sealed class DisabledPolicy : ImportPolicy
     {

@@ -83,7 +83,7 @@ sealed class JavaScriptGenerator
     JyunoException unsupported(string what)
     {
         var (unit , line) = here > 0 ? program.Locate(here) : (null, -1);
-        return new($"Native JS에서는 {what} 쓸수 없습니다.") { Line = line , File = unit?.File };
+        return new(JyunoErrorCode.NotSupported , $"Native JS에서는 {what} 쓸수 없습니다.") { Line = line , File = unit?.File };
     }
 
     static string runtimeSource()
@@ -728,7 +728,7 @@ sealed class JavaScriptGenerator
                 break;
             case BLock l:
                 if (l.Target is not null)
-                    c.Line($"if (({root(l.Target , body , true)}) === null) throw {use("err")}('lock의 대상이 null입니다.');");
+                    c.Line($"if (({root(l.Target , body , true)}) === null) throw {use("err")}('lock의 대상이 null입니다.', 'NullValue');");
                 nested(c , l.Body , body);
                 break;
             case BImport imp:

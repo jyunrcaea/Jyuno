@@ -9,9 +9,9 @@ public static partial class ArrayLibrary
 {
     // ---------- 공통 ----------
 
-    internal static JyunoException EmptyArray() => new("빈 배열입니다.");
-    internal static JyunoException NotFound() => new("조건에 맞는 원소가 없습니다.");
-    static JyunoException negative() => new("개수는 0 이상이어야 합니다.");
+    internal static JyunoException EmptyArray() => new(JyunoErrorCode.EmptyCollection , "빈 배열입니다.");
+    internal static JyunoException NotFound() => new(JyunoErrorCode.NotFound , "조건에 맞는 원소가 없습니다.");
+    static JyunoException negative() => new(JyunoErrorCode.InvalidArgument , "개수는 0 이상이어야 합니다.");
 
     static T[] alloc<T>(long count)
     {
@@ -24,7 +24,7 @@ public static partial class ArrayLibrary
     static void sameLength(int a , int b)
     {
         if (a != b)
-            throw new JyunoException("배열의 길이가 다릅니다.");
+            throw new JyunoException(JyunoErrorCode.InvalidArgument , "배열의 길이가 다릅니다.");
     }
 
     static void checkIndex(int index , int length)
@@ -90,7 +90,7 @@ public static partial class ArrayLibrary
     public static T Head<T>(T[] array) => arr(array).Length > 0 ? array[0] : throw EmptyArray();
     public static T Last<T>(T[] array) => arr(array).Length > 0 ? array[^1] : throw EmptyArray();
     /// <summary>원소가 꼭 하나면 그 원소</summary>
-    public static T ExactlyOne<T>(T[] array) => arr(array).Length == 1 ? array[0] : throw new JyunoException("배열의 원소가 하나가 아닙니다.");
+    public static T ExactlyOne<T>(T[] array) => arr(array).Length == 1 ? array[0] : throw new JyunoException(JyunoErrorCode.InvalidArgument , "배열의 원소가 하나가 아닙니다.");
     public static T? TryItem<T>(T[] array , int index) where T : struct => (uint)index < (uint)arr(array).Length ? array[index] : null;
     public static T? TryHead<T>(T[] array) where T : struct => arr(array).Length > 0 ? array[0] : null;
     public static T? TryLast<T>(T[] array) where T : struct => arr(array).Length > 0 ? array[^1] : null;
@@ -199,7 +199,7 @@ public static partial class ArrayLibrary
     public static T[][] ChunkBySize<T>(T[] array , int size)
     {
         if (size <= 0)
-            throw new JyunoException("크기는 1 이상이어야 합니다.");
+            throw new JyunoException(JyunoErrorCode.InvalidArgument , "크기는 1 이상이어야 합니다.");
         int n = arr(array).Length;
         var r = new T[(n + size - 1) / size][];
         for (int i = 0 ; i < r.Length ; i++)
@@ -211,7 +211,7 @@ public static partial class ArrayLibrary
     public static T[][] SplitInto<T>(T[] array , int count)
     {
         if (count <= 0)
-            throw new JyunoException("개수는 1 이상이어야 합니다.");
+            throw new JyunoException(JyunoErrorCode.InvalidArgument , "개수는 1 이상이어야 합니다.");
         int n = arr(array).Length;
         int parts = Math.Min(count , n);
         var r = new T[parts][];
@@ -231,7 +231,7 @@ public static partial class ArrayLibrary
     public static T[][] Windowed<T>(T[] array , int size)
     {
         if (size <= 0)
-            throw new JyunoException("크기는 1 이상이어야 합니다.");
+            throw new JyunoException(JyunoErrorCode.InvalidArgument , "크기는 1 이상이어야 합니다.");
         int n = arr(array).Length;
         if (size > n)
             return System.Array.Empty<T[]>();
@@ -354,7 +354,7 @@ public static partial class ArrayLibrary
         {
             int j = f(i);
             if ((uint)j >= (uint)n || seen[j])
-                throw new JyunoException("순열이 아닙니다.");
+                throw new JyunoException(JyunoErrorCode.InvalidArgument , "순열이 아닙니다.");
             seen[j] = true;
             r[j] = array[i];
         }
@@ -931,7 +931,7 @@ static class Randoms
     public static Func<int , int> By(Func<double> randomizer) => n => {
         double r = randomizer();
         if (!(r >= 0 && r < 1))
-            throw new JyunoException("난수 함수는 0 이상 1 미만의 값을 돌려줘야 합니다.");
+            throw new JyunoException(JyunoErrorCode.InvalidArgument , "난수 함수는 0 이상 1 미만의 값을 돌려줘야 합니다.");
         return (int)(r * n);
     };
 
@@ -953,7 +953,7 @@ static class Randoms
     public static T[] Choices<T>(T[] array , int count , Func<int , int> next)
     {
         if (count < 0)
-            throw new JyunoException("개수는 0 이상이어야 합니다.");
+            throw new JyunoException(JyunoErrorCode.InvalidArgument , "개수는 0 이상이어야 합니다.");
         if ((array ?? throw new NullReferenceException()).Length == 0 && count > 0)
             throw ArrayLibrary.EmptyArray();
         Limits.Count(count);
@@ -967,9 +967,9 @@ static class Randoms
     public static T[] Sample<T>(T[] array , int count , Func<int , int> next)
     {
         if (count < 0)
-            throw new JyunoException("개수는 0 이상이어야 합니다.");
+            throw new JyunoException(JyunoErrorCode.InvalidArgument , "개수는 0 이상이어야 합니다.");
         if (count > (array ?? throw new NullReferenceException()).Length)
-            throw new JyunoException("개수가 배열의 길이보다 큽니다.");
+            throw new JyunoException(JyunoErrorCode.InvalidArgument , "개수가 배열의 길이보다 큽니다.");
         var pool = (T[])array.Clone();
         for (int i = 0 ; i < count ; i++)
         {

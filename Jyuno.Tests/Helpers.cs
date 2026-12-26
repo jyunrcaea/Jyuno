@@ -145,7 +145,10 @@ static class J
             {
                 Assert.Equal(first.Message , e.Message);
                 if (first is JyunoException a && e is JyunoException b)
+                {
                     Assert.Equal(a.Line , b.Line);
+                    Assert.Equal(a.Code , b.Code);
+                }
             }
         }
         if (first is JyunoException j && RunJs(code , setup) is { } js)
@@ -153,6 +156,7 @@ static class J
             Assert.NotEqual("ok" , js.Status);
             Assert.Equal(first.Message , js.Message);
             Assert.Equal(j.Line , js.Line);
+            Assert.Equal(j.Code.ToString() , js.Code);
         }
         return first!;
     }

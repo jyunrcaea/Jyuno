@@ -40,7 +40,7 @@ sealed partial class Checker
         foreach (var (v, c) in made)
             // 람다를 여러번 검사하면 (오버로드를 고를 때) 버린 본문의 변수도 있음
             if (written.Contains(v) && !read.Contains(v) && !v.Name.StartsWith('_') && similarName(v , c) is string like)
-                warning(c , v.Pos , $"'{v.Name}'은(는) 여기서 새로 만든 지역 변수인데 읽는 곳이 없습니다. '{like}'을(를) 쓰려던 것이 아닌지 확인하세요.");
+                warning(c , v.Pos , $"'{v.Name}'은(는) 여기서 새로 만든 지역 변수인데 읽는 곳이 없습니다. '{like}'을(를) 쓰려던 것이 아닌지 확인하세요." , JyunoErrorCode.MistypedVariable);
     }
 
     /// <summary>그 자리에서 대입할수 있는 변수, 필드, 프로퍼티 가운데 이름이 비슷한 것</summary>
@@ -114,7 +114,7 @@ sealed partial class Checker
                     || lookup(n.Name , c , n.Global , n.Pos , quiet: true) is not null
                     || n.Name is "List" or "Func" or "Action" or "Error" || program.Runtime.Registry.Names.ContainsKey(n.Name);
                 if (!known)
-                    warning(c , n.Pos , $"'{(n.Global ? "::" : "")}{n.Name}'이(가) 정의되지 않았습니다. ('{f.Name}'을(를) 부르는 곳이 없어서 나머지는 검사하지 않았습니다)");
+                    warning(c , n.Pos , $"'{(n.Global ? "::" : "")}{n.Name}'이(가) 정의되지 않았습니다. ('{f.Name}'을(를) 부르는 곳이 없어서 나머지는 검사하지 않았습니다)" , JyunoErrorCode.UncheckedName);
             }
         }
     }

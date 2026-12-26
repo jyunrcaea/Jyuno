@@ -12,7 +12,7 @@ static class NumOps<T>
     public static readonly Func<T , long> ToLong;
     public static readonly Func<T , double> ToDouble = v => System.Convert.ToDouble(v , System.Globalization.CultureInfo.InvariantCulture);
 
-    static JyunoException noSign() => new("NaN의 부호는 정할수 없습니다.");
+    static JyunoException noSign() => new(JyunoErrorCode.InvalidArgument , "NaN의 부호는 정할수 없습니다.");
 
     static NumOps()
     {
@@ -140,7 +140,7 @@ static class NumOps<T>
             ToDouble = (Func<T , double>)(object)(Func<System.Numerics.BigInteger , double>)BigOps.ToDouble;
         }
         else
-            throw new JyunoException($"'{t.Name}'은(는) 숫자 타입이 아닙니다.");
+            throw new JyunoException(JyunoErrorCode.InvalidArgument , $"'{t.Name}'은(는) 숫자 타입이 아닙니다.");
         Add = (Func<T , T , T>)add;
         Abs = (Func<T , T>)abs;
         Max = (Func<T , T , T>)max;

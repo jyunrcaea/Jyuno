@@ -72,7 +72,7 @@ sealed partial class Checker
         var members = topLevel ? unit.Root : ns.Members;
         if (members.TryGetValue(d.Name , out var existing) && !(unit.Previous is not null && existing is TypeSymbol ts && ts.Unit != unit))
         {
-            error(unit , d.Pos , $"'{d.Name}'이(가) 이미 있습니다.");
+            error(unit , d.Pos , $"'{d.Name}'이(가) 이미 있습니다." , JyunoErrorCode.DuplicateName);
             return;
         }
         var sym = new TypeSymbol {
@@ -175,7 +175,7 @@ sealed partial class Checker
                     if (t.Methods.TryGetValue(m.Name , out var same))
                     {
                         if (same != m)
-                            error(unit , d.Pos , $"부모 인터페이스들에 이름이 같은 메서드 '{m.Name}'이(가) 있습니다.");
+                            error(unit , d.Pos , $"부모 인터페이스들에 이름이 같은 메서드 '{m.Name}'이(가) 있습니다." , JyunoErrorCode.DuplicateName);
                         continue;
                     }
                     t.Methods[m.Name] = m;
@@ -186,7 +186,7 @@ sealed partial class Checker
                     if (!t.Properties.TryGetValue(name , out var same))
                         t.Properties[name] = p;
                     else if (same != p)
-                        error(unit , d.Pos , $"부모 인터페이스들에 이름이 같은 프로퍼티 '{name}'이(가) 있습니다.");
+                        error(unit , d.Pos , $"부모 인터페이스들에 이름이 같은 프로퍼티 '{name}'이(가) 있습니다." , JyunoErrorCode.DuplicateName);
             foreach (var sig in d.Signatures)
                 declareSignature(t , sig);
             return;
@@ -217,7 +217,7 @@ sealed partial class Checker
                 }
                 if (typeArgs is null)
                 {
-                    error(unit , b.Type.Pos , $"'{parent.Name}'은(는) 제네릭 타입이라서 부모로 쓸 때 타입 인자를 적어야 합니다. (예: base = {parent.Name}<{string.Join(", " , parent.TypeParams!.Select(tp => typeEnv?.ContainsKey(tp.Name) == true ? tp.Name : "int"))}> ...)");
+                    error(unit , b.Type.Pos , $"'{parent.Name}'은(는) 제네릭 타입이라서 부모로 쓸 때 타입 인자를 적어야 합니다. (예: base = {parent.Name}<{string.Join(", " , parent.TypeParams!.Select(tp => typeEnv?.ContainsKey(tp.Name) == true ? tp.Name : "int"))}> ...)" , JyunoErrorCode.ArgumentCount);
                     continue;
                 }
                 if (!closingEnds(parent , unit , b.Pos))
@@ -229,7 +229,7 @@ sealed partial class Checker
             }
             if (parent is null)
             {
-                error(unit , b.Type.Pos , parts is null ? "base = 뒤에는 부모 타입의 이름이 필요합니다." : $"타입 '{string.Join("." , parts)}'이(가) 없습니다.");
+                error(unit , b.Type.Pos , parts is null ? "base = 뒤에는 부모 타입의 이름이 필요합니다." : $"타입 '{string.Join("." , parts)}'이(가) 없습니다." , JyunoErrorCode.UndefinedName);
                 continue;
             }
             if (parent.IsInterface)
@@ -295,7 +295,7 @@ sealed partial class Checker
         var seen = new HashSet<string>();
         foreach (var p in d.Params)
             if (!seen.Add(p.Name))
-                error(unit , p.Pos , $"매개변수 '{p.Name}'이(가) 두번 있습니다.");
+                error(unit , p.Pos , $"매개변수 '{p.Name}'이(가) 두번 있습니다." , JyunoErrorCode.DuplicateName);
         if (d.Params.Count + 1 > DelegateTypes.MaxParams)
             error(unit , d.Pos , $"생성자의 매개변수는 {DelegateTypes.MaxParams - 1}개까지입니다.");
         rejectConstParams(unit , d.Params , "생성자");
@@ -314,7 +314,7 @@ sealed partial class Checker
         var itf = findType(ty.Name.Split('.') , t.Unit , t.Namespace);
         if (itf is null)
         {
-            error(t.Unit , pos , $"인터페이스 '{ty.Name}'이(가) 없습니다.");
+            error(t.Unit , pos , $"인터페이스 '{ty.Name}'이(가) 없습니다." , JyunoErrorCode.UndefinedName);
             return;
         }
         if (!itf.IsInterface)
@@ -431,19 +431,19 @@ sealed partial class Checker
         {
             error(t.Unit , pos , existing.Owner == t
                 ? $"필드 '{name}'이(가) 이미 있습니다."
-                : $"'{name}'은(는) 부모 '{existing.Owner.FullName}'에 이미 있는 필드입니다.");
+                : $"'{name}'은(는) 부모 '{existing.Owner.FullName}'에 이미 있는 필드입니다." , JyunoErrorCode.DuplicateName);
             return false;
         }
         if (t.Properties.TryGetValue(name , out var property))
         {
             error(t.Unit , pos , property.Owner == t
                 ? $"'{name}'은(는) 이미 프로퍼티 이름입니다."
-                : $"'{name}'은(는) 부모 '{property.Owner.FullName}'에 이미 있는 프로퍼티입니다.");
+                : $"'{name}'은(는) 부모 '{property.Owner.FullName}'에 이미 있는 프로퍼티입니다." , JyunoErrorCode.DuplicateName);
             return false;
         }
         if (ctorParams.Contains(name))
         {
-            error(t.Unit , pos , $"'{name}'은(는) 생성자의 매개변수라서 필드 이름으로 쓸수 없습니다.");
+            error(t.Unit , pos , $"'{name}'은(는) 생성자의 매개변수라서 필드 이름으로 쓸수 없습니다." , JyunoErrorCode.DuplicateName);
             return false;
         }
         return true;
@@ -469,17 +469,17 @@ sealed partial class Checker
             error(unit , f.Pos , "메서드는 constexpr일수 없습니다.");
         if (t.FieldMap.ContainsKey(f.Name))
         {
-            error(unit , f.Pos , $"'{f.Name}'은(는) 이미 필드 이름입니다.");
+            error(unit , f.Pos , $"'{f.Name}'은(는) 이미 필드 이름입니다." , JyunoErrorCode.DuplicateName);
             return;
         }
         if (t.Properties.TryGetValue(f.Name , out var property))
         {
-            error(unit , f.Pos , property.Owner == t ? $"'{f.Name}'은(는) 이미 프로퍼티 이름입니다." : $"'{f.Name}'은(는) 부모 '{property.Owner.FullName}'에 있는 프로퍼티입니다.");
+            error(unit , f.Pos , property.Owner == t ? $"'{f.Name}'은(는) 이미 프로퍼티 이름입니다." : $"'{f.Name}'은(는) 부모 '{property.Owner.FullName}'에 있는 프로퍼티입니다." , JyunoErrorCode.DuplicateName);
             return;
         }
         if (t.OwnMethods.Any(m => m.Name == f.Name))
         {
-            error(unit , f.Pos , $"메서드 '{f.Name}'이(가) 이미 있습니다. (이름이 같은 메서드를 여러개 둘수 없습니다)");
+            error(unit , f.Pos , $"메서드 '{f.Name}'이(가) 이미 있습니다. (이름이 같은 메서드를 여러개 둘수 없습니다)" , JyunoErrorCode.DuplicateName);
             return;
         }
         if (f.Params.Count + 1 > DelegateTypes.MaxParams)
@@ -490,7 +490,7 @@ sealed partial class Checker
         var seen = new HashSet<string>();
         foreach (var p in f.Params)
             if (!seen.Add(p.Name))
-                error(unit , p.Pos , $"매개변수 '{p.Name}'이(가) 두번 있습니다.");
+                error(unit , p.Pos , $"매개변수 '{p.Name}'이(가) 두번 있습니다." , JyunoErrorCode.DuplicateName);
         if (f.TypeParams.Count > 0)
         {
             declareGenericMethod(t , f);
@@ -600,7 +600,7 @@ sealed partial class Checker
         {
             if (t.FieldMap.TryGetValue(p.Name , out var fs))
             {
-                error(unit , p.Pos , fs.Owner == t ? $"'{p.Name}'은(는) 이미 필드 이름입니다." : $"'{p.Name}'은(는) 부모 '{fs.Owner.FullName}'에 있는 필드입니다.");
+                error(unit , p.Pos , fs.Owner == t ? $"'{p.Name}'은(는) 이미 필드 이름입니다." : $"'{p.Name}'은(는) 부모 '{fs.Owner.FullName}'에 있는 필드입니다." , JyunoErrorCode.DuplicateName);
                 return;
             }
             if (t.Methods.TryGetValue(p.Name , out var ms))
@@ -612,7 +612,7 @@ sealed partial class Checker
         var inherited = p.Indexer ? t.Indexer : t.Properties.GetValueOrDefault(p.Name);
         if (inherited?.Owner == t)
         {
-            error(unit , p.Pos , p.Indexer ? "인덱서가 이미 있습니다. (인덱서는 하나만 둘수 있습니다)" : $"프로퍼티 '{p.Name}'이(가) 이미 있습니다.");
+            error(unit , p.Pos , p.Indexer ? "인덱서가 이미 있습니다. (인덱서는 하나만 둘수 있습니다)" : $"프로퍼티 '{p.Name}'이(가) 이미 있습니다." , JyunoErrorCode.DuplicateName);
             return;
         }
         var type = resolveType(p.Type , unit , t.Namespace);
@@ -655,7 +655,7 @@ sealed partial class Checker
             var seen = new HashSet<string>();
             foreach (var ap in a.Params)
                 if (!seen.Add(ap.Name))
-                    error(unit , ap.Pos , $"매개변수 '{ap.Name}'이(가) 두번 있습니다.");
+                    error(unit , ap.Pos , $"매개변수 '{ap.Name}'이(가) 두번 있습니다." , JyunoErrorCode.DuplicateName);
             var ps = new List<JType?> { t.Type };
             for (int i = 0 ; i < a.Params.Count ; i++)
             {
@@ -710,14 +710,14 @@ sealed partial class Checker
         }
         if (t.Properties.ContainsKey(sig.Name))
         {
-            error(unit , sig.Pos , $"'{sig.Name}'은(는) 이미 프로퍼티 이름입니다.");
+            error(unit , sig.Pos , $"'{sig.Name}'은(는) 이미 프로퍼티 이름입니다." , JyunoErrorCode.DuplicateName);
             return;
         }
         if (t.Methods.ContainsKey(sig.Name))
         {
             error(unit , sig.Pos , t.Slots.Any(m => m.Name == sig.Name && m.Owner == t)
                 ? $"메서드 '{sig.Name}'이(가) 이미 있습니다."
-                : $"'{sig.Name}'은(는) 부모 인터페이스에 이미 있는 메서드입니다.");
+                : $"'{sig.Name}'은(는) 부모 인터페이스에 이미 있는 메서드입니다." , JyunoErrorCode.DuplicateName);
             return;
         }
         foreach (var p in sig.Params.Where(p => p.Type is null))
@@ -749,7 +749,7 @@ sealed partial class Checker
         {
             error(unit , sig.Pos , t.Properties.TryGetValue(sig.Name , out var same) && same.Owner != t
                 ? $"'{sig.Name}'은(는) 부모 인터페이스에 이미 있는 프로퍼티입니다."
-                : $"'{sig.Name}'이(가) 이미 있습니다.");
+                : $"'{sig.Name}'이(가) 이미 있습니다." , JyunoErrorCode.DuplicateName);
             return;
         }
         if (!sig.Getter && !sig.Setter)
@@ -834,7 +834,7 @@ sealed partial class Checker
                     }
                     if (cm.Private)
                     {
-                        error(unit , cm.Decl.Pos , $"'{t.FullName}'의 '{cm.Name}'은(는) private이라서 인터페이스 '{itf.FullName}'의 메서드가 될수 없습니다.");
+                        error(unit , cm.Decl.Pos , $"'{t.FullName}'의 '{cm.Name}'은(는) private이라서 인터페이스 '{itf.FullName}'의 메서드가 될수 없습니다." , JyunoErrorCode.Inaccessible);
                         ok = false;
                         continue;
                     }
@@ -908,7 +908,7 @@ sealed partial class Checker
             return bad(new NameExpr { Name = t.Name , Pos = pos });
         }
         if (c.Constexpr)
-            error(c , pos , $"{constantPlace(c)}에서는 객체를 만들수 없습니다.");
+            error(c , pos , $"{constantPlace(c)}에서는 객체를 만들수 없습니다." , JyunoErrorCode.NotConstant);
         var ctor = t.Ctor!;
         var bound = bindArgs(ctor , ref args , c , pos , $"'{t.Name}'의 생성자");
         if (bound is null)
@@ -926,7 +926,7 @@ sealed partial class Checker
         int n = f.DeclaredParams.Length - 1;
         if (withDefaults(f , args , c , pos) is not IReadOnlyList<Expr> all)
         {
-            error(c , pos , $"{what}은(는) 인자 {arity(f.Decl.Params)}개를 받는데 {args.Count}개를 넣었습니다.");
+            error(c , pos , $"{what}은(는) 인자 {arity(f.Decl.Params)}개를 받는데 {args.Count}개를 넣었습니다." , JyunoErrorCode.ArgumentCount);
             foreach (var a in args)
                 bindExpr(a , c);
             return null;
@@ -944,7 +944,7 @@ sealed partial class Checker
             if (f.DeclaredParams[i + 1] is JType declared)
                 bound[i] = coerce(bound[i] , declared , c , args[i].Pos , $"{what}의 {i + 1}번째 인자");
             else if (Unifier.IsVoid(bound[i].Type))
-                error(c , args[i].Pos , "반환값이 없는 함수의 결과는 인자로 넘길수 없습니다.");
+                error(c , args[i].Pos , "반환값이 없는 함수의 결과는 인자로 넘길수 없습니다." , JyunoErrorCode.TypeMismatch);
         }
         return bound.ToList();
     }
@@ -956,7 +956,7 @@ sealed partial class Checker
     BExpr callMethod(BExpr receiver , FunctionSymbol m , IReadOnlyList<Expr> args , Ctx c , SourcePos pos , bool direct = false , IReadOnlyList<TypeSyntax>? typeArgs = null)
     {
         if (c.Constexpr)
-            error(c , pos , $"{constantPlace(c)}에서는 메서드를 부를수 없습니다.");
+            error(c , pos , $"{constantPlace(c)}에서는 메서드를 부를수 없습니다." , JyunoErrorCode.NotConstant);
         var owner = m.Owner!;
         if (typeArgs is not null && m.TypeParams is null)
         {
@@ -1035,7 +1035,7 @@ sealed partial class Checker
         {
             if (nullConditional)
             {
-                error(c , pos , $"'?.{name}'처럼 null일수 있는 값의 메서드는 부를수 없습니다. null을 먼저 확인하세요.");
+                error(c , pos , $"'?.{name}'처럼 null일수 있는 값의 메서드는 부를수 없습니다. null을 먼저 확인하세요." , JyunoErrorCode.NullableValue);
                 return bad(new NameExpr { Name = name , Pos = pos });
             }
             if (!checkAccess(m , c , pos))
@@ -1044,7 +1044,7 @@ sealed partial class Checker
         }
         if (t.Properties.TryGetValue(name , out var p))
             return nullConditional ? nullConditionalProperty(target , name , c , pos) : readProperty(target , p , Array.Empty<Expr>() , c , pos);
-        error(c , pos , $"'{t.FullName}'에는 '{name}'이(가) 없습니다.");
+        error(c , pos , $"'{t.FullName}'에는 '{name}'이(가) 없습니다." , JyunoErrorCode.UndefinedName);
         return bad(new NameExpr { Name = name , Pos = pos });
     }
 
@@ -1057,7 +1057,7 @@ sealed partial class Checker
     {
         if (accessible(f.Owner , f.Private , c))
             return true;
-        error(c , pos , $"'{f.Name}'은(는) '{f.Owner.FullName}'의 private 필드라서 여기서 쓸수 없습니다.");
+        error(c , pos , $"'{f.Name}'은(는) '{f.Owner.FullName}'의 private 필드라서 여기서 쓸수 없습니다." , JyunoErrorCode.Inaccessible);
         return false;
     }
 
@@ -1066,11 +1066,11 @@ sealed partial class Checker
         if (accessible(m.Owner! , m.Private , c))
             return true;
         if (m.Property is not ScriptPropertySymbol p)
-            error(c , pos , $"'{m.Name}'은(는) '{m.Owner!.FullName}'의 private 메서드라서 여기서 부를수 없습니다.");
+            error(c , pos , $"'{m.Name}'은(는) '{m.Owner!.FullName}'의 private 메서드라서 여기서 부를수 없습니다." , JyunoErrorCode.Inaccessible);
         else if (p.Private)
-            error(c , pos , p.Indexer ? $"'{p.Owner.FullName}'의 인덱서는 private이라서 여기서 쓸수 없습니다." : $"'{p.Name}'은(는) '{p.Owner.FullName}'의 private 프로퍼티라서 여기서 쓸수 없습니다.");
+            error(c , pos , p.Indexer ? $"'{p.Owner.FullName}'의 인덱서는 private이라서 여기서 쓸수 없습니다." : $"'{p.Name}'은(는) '{p.Owner.FullName}'의 private 프로퍼티라서 여기서 쓸수 없습니다." , JyunoErrorCode.Inaccessible);
         else
-            error(c , pos , $"{m.Title}은(는) private이라서 여기서 {(m.IsSetter ? "대입할수" : "읽을수")} 없습니다.");
+            error(c , pos , $"{m.Title}은(는) private이라서 여기서 {(m.IsSetter ? "대입할수" : "읽을수")} 없습니다." , JyunoErrorCode.Inaccessible);
         return false;
     }
 
@@ -1128,7 +1128,7 @@ sealed partial class Checker
             problem = $"인덱서에는 {(bad is RangeExpr ? "범위(a..b)" : bad is FromEndExpr ? "끝에서 센 인덱스(^)" : "'...'")}를 쓸수 없습니다.";
         if (problem is null)
             return true;
-        error(c , ix.Pos , problem);
+        error(c , ix.Pos , problem , target.Type.Find() is NullableType ? JyunoErrorCode.NullableValue : JyunoErrorCode.TypeMismatch);
         foreach (var item in ix.Items)
             if (item is not (RangeExpr or FromEndExpr or SpreadExpr))
                 bindExpr(item , c);
@@ -1149,7 +1149,7 @@ sealed partial class Checker
         }
         if (p.Setter is not FunctionSymbol setter)
         {
-            error(c , a.Pos , $"{p.Title}은(는) 읽기 전용입니다. (set이 없음)");
+            error(c , a.Pos , $"{p.Title}은(는) 읽기 전용입니다. (set이 없음)" , JyunoErrorCode.ReadOnly);
             skip();
             return null;
         }
@@ -1162,7 +1162,7 @@ sealed partial class Checker
         {
             error(c , a.Pos , receiver is BIndex
                 ? "리스트나 배열 안의 구조체 값은 프로퍼티에 바로 대입할수 없습니다. 변수에 꺼내서 바꾼 뒤 다시 넣으세요."
-                : "변수가 아닌 구조체 값(함수의 결과 등)의 프로퍼티에는 대입할수 없습니다. 변수에 넣은 뒤 바꾸세요.");
+                : "변수가 아닌 구조체 값(함수의 결과 등)의 프로퍼티에는 대입할수 없습니다. 변수에 넣은 뒤 바꾸세요." , JyunoErrorCode.ReadOnly);
             skip();
             return null;
         }
@@ -1274,7 +1274,7 @@ sealed partial class Checker
             var read = readProperty(self , p , Array.Empty<Expr>() , c , pos , direct: true);
             return args is null || args.Count == 0 || read is BError ? read : invokeDelegate(read , args , c , pos);
         }
-        error(c , pos , $"부모 '{parent.FullName}'에는 '{name}'이(가) 없습니다.");
+        error(c , pos , $"부모 '{parent.FullName}'에는 '{name}'이(가) 없습니다." , JyunoErrorCode.UndefinedName);
         return bad(new NameExpr { Name = name , Pos = pos });
     }
 
@@ -1298,7 +1298,7 @@ sealed partial class Checker
         switch (su)
         {
             case TypeVar:
-                error(c , e.Pos , "타입을 모르는 값은 바꿀수 없습니다. 변수에 타입을 적어 주세요.");
+                error(c , e.Pos , "타입을 모르는 값은 바꿀수 없습니다. 변수에 타입을 적어 주세요." , JyunoErrorCode.CannotInfer);
                 return bad(e);
             case UserType s when s.Symbol.IsA(tt):
                 // 업캐스팅: 항상 됨 (구조체는 잘라낸 복사)
@@ -1306,20 +1306,20 @@ sealed partial class Checker
             case UserType s when s.Symbol.IsStruct:
                 error(c , e.Pos , tt.IsStruct && tt.IsA(s.Symbol)
                     ? $"구조체는 자식 타입으로 바꿀수 없습니다. ('{s.Symbol.FullName}' -> '{tt.FullName}')"
-                    : $"'{s.Symbol.FullName}'을(를) '{tt.FullName}'(으)로 바꿀수 없습니다.");
+                    : $"'{s.Symbol.FullName}'을(를) '{tt.FullName}'(으)로 바꿀수 없습니다." , JyunoErrorCode.TypeMismatch);
                 return bad(e);
             case UserType s:
                 // 인터페이스 → 그 인터페이스를 구현한 구조체는 꺼낸 복사본
                 if (tt.IsStruct && !(s.Symbol.IsInterface && tt.IsA(s.Symbol)) || s.Symbol.IsClass && tt.IsClass && !tt.IsA(s.Symbol))
                 {
-                    error(c , e.Pos , $"'{s.Symbol.FullName}'을(를) '{tt.FullName}'(으)로 바꿀수 없습니다.");
+                    error(c , e.Pos , $"'{s.Symbol.FullName}'을(를) '{tt.FullName}'(으)로 바꿀수 없습니다." , JyunoErrorCode.TypeMismatch);
                     return bad(e);
                 }
                 break;
             case PrimType { Kind: Prim.Object }:
                 break;
             default:
-                error(c , e.Pos , $"'{st.Show()}'을(를) '{tt.FullName}'(으)로 바꿀수 없습니다.");
+                error(c , e.Pos , $"'{st.Show()}'을(를) '{tt.FullName}'(으)로 바꿀수 없습니다." , JyunoErrorCode.TypeMismatch);
                 return bad(e);
         }
         return new BAs { Operand = operand , Target = tt , Type = new NullableType(tu) , Pos = e.Pos };
@@ -1330,14 +1330,14 @@ sealed partial class Checker
     {
         if (f.NullConditional)
         {
-            error(c , pos , "'?.'에는 대입할수 없습니다.");
+            error(c , pos , "'?.'에는 대입할수 없습니다." , JyunoErrorCode.ReadOnly);
             return false;
         }
         if (Unifier.UserOf(f.Target.Type) is { IsStruct: true } && !isPlace(f.Target))
         {
             error(c , pos , f.Target is BIndex
                 ? "리스트나 배열 안의 구조체 값은 필드를 바로 바꿀수 없습니다. 변수에 꺼내서 바꾼 뒤 다시 넣으세요."
-                : "변수가 아닌 구조체 값(함수의 결과 등)은 필드를 바꿀수 없습니다. 변수에 넣은 뒤 바꾸세요.");
+                : "변수가 아닌 구조체 값(함수의 결과 등)은 필드를 바꿀수 없습니다. 변수에 넣은 뒤 바꾸세요." , JyunoErrorCode.ReadOnly);
             return false;
         }
         return true;

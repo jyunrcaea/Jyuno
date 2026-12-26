@@ -154,7 +154,7 @@ sealed partial class Checker
         void extend(int at , string hint)
         {
             if (!errors[at].Message.EndsWith(hint , StringComparison.Ordinal))
-                errors[at] = new Diagnostic(errors[at].File , errors[at].Pos , errors[at].Message + hint);
+                errors[at] = errors[at].With(hint);
         }
     }
 
@@ -200,7 +200,7 @@ sealed partial class Checker
         string what = $"{f.Title}의 매개변수 '{p.Name}'의 기본값";
         var x = bindExpr(p.Default! , c , expected: type);
         if (Unifier.IsVoid(x.Type))
-            error(c , p.Default!.Pos , "반환값이 없는 함수의 결과는 기본값이 될수 없습니다.");
+            error(c , p.Default!.Pos , "반환값이 없는 함수의 결과는 기본값이 될수 없습니다." , JyunoErrorCode.TypeMismatch);
         else if (type is not null)
             x = coerce(x , type , c , p.Default!.Pos , what);
         if (errors.Count == before && x is not BError)
