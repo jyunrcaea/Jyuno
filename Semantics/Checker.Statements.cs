@@ -620,6 +620,8 @@ sealed partial class Checker
                 var type = new TypeVar();
                 value0 = keepNullable(value0 , type , a);
                 var v = declareLocal(n.Name , value0.Type , c , n.Pos);
+                if (!c.Body.IsTopLevel)
+                    created.Add((v, c));
                 return new BAssign { Target = new BVar { Symbol = v , Type = v.Type , Pos = n.Pos } , Value = value0 };
             }
             switch (sym)

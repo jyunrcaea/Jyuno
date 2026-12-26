@@ -109,9 +109,14 @@ sealed partial class Checker
         collectLambdaDefinitions(unit , c);
         unit.Block = new BBlock { Line = 1 };
         int before = errors.Count;
+        var (outer, made) = (created, created = new());
         bindStatements(unit.Syntax.Statements , unit.Block , c , topLevel: true);
+        created = outer;
         if (errors.Count == before)
+        {
             checkAssigned(unit.Block , unit , topLevel: true);
+            warnMistypedVariables(unit.Block , made);
+        }
         // 타입을 모두 적은 함수는 부르지 않아도 검사 (auto 함수는 부르는 곳의 타입으로 검사)
         foreach (var t in program.Types.Where(t => t.Unit == unit).ToList())
             ensureResolved(t);
@@ -134,6 +139,8 @@ sealed partial class Checker
         foreach (var (name, pos) in unit.PendingUsings)
             error(unit , pos , $"네임스페이스 '{string.Join("." , name)}'이(가) 없습니다.");
         unit.PendingUsings.Clear();
+        if (errors.Count == before)
+            warnUnknownNames(unit);
         unit.Checking = false;
         unit.Checked = true;
         program.PendingUnits.Add(unit);
@@ -898,6 +905,7 @@ sealed partial class Checker
         }
         var block = new BBlock { Line = f.Decl.Pos.Line };
         int before = errors.Count;
+        var (outer, made) = (created, created = new());
         string what = f.IsCtor ? $"'{f.Name}'의 생성자" : f.Property is not null ? f.Title : f.Owner is not null ? $"메서드 '{f.FullName}'" : $"함수 '{f.Name}'";
         // 본문이 식 하나면 그 값을 반환 ('{ x => x * 2 }', 'get { => day }'). void 함수와 생성자는 그냥 문장
         // 제네릭 함수의 반환 타입은 타입 인자마다 정함 (적었으면 auto가 아님)
@@ -911,8 +919,12 @@ sealed partial class Checker
             finishReturns(c , f.Decl.Body , declaredReturn is null , f.Decl.Pos , what);
         }
         inst.Block = block;
+        created = outer;
         if (errors.Count == before)
+        {
             checkAssigned(block , f.Unit , topLevel: false);
+            warnMistypedVariables(block , made);
+        }
         if (f.Constexpr)
         {
             var ret = inst.ReturnType.Find();
