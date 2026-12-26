@@ -94,6 +94,45 @@ public class NativeJsTests
     }
 
     [Fact]
+    public void StructFieldsOfLibraryTypesAreCompared()
+    {
+        // 날짜처럼 .NET에서 값 타입인 것은 내용으로, 컬렉션은 같은 객체인지로 (구조체끼리의 ==, object의 ==, Contains, HashSet 모두)
+        J.Lines("""
+            using Jyuno
+            struct Event { DateTime at, TimeSpan? length =>
+                At = at
+                Length = length
+            }
+            struct Pair { Tuple<int, DateTime> t, KeyValuePair<string, double> p =>
+                T = t
+                P = p
+            }
+            struct Any { object v => V = v }
+            struct Items { List<int> l => L = l }
+            DateTime Day { int year => return DateTime.New year 1 1 0 0 0 }
+            a = Event (Day 2026) (TimeSpan.FromHours 1.0)
+            b = Event (Day 2026) (TimeSpan.FromHours 1.0)
+            c = Event (Day 2027) (TimeSpan.FromHours 1.0)
+            d = Event (Day 2026) null
+            object oa = a
+            object ob = b
+            Console.WriteLine $"{a == b} {a != b} {a == c} {a == d} {d == (Event (Day 2026) null)} {oa == ob}"
+            HashSet<Event> set = HashSet.New
+            for e in [a, b, c, d] { set.Add e }
+            Console.WriteLine $"{[c, a].Contains b} {[c, a].IndexOf b} {set.Count}"
+            Dictionary<string, double> prices = ["x": 1.5]
+            for p in prices {
+                for q in prices {
+                    Console.WriteLine $"{(Pair (Tuple.Create 1 (Day 2026)) p) == (Pair (Tuple.Create 1 (Day 2026)) q)} {(Pair (Tuple.Create 1 (Day 2026)) p) == (Pair (Tuple.Create 2 (Day 2026)) q)}"
+                }
+            }
+            Console.WriteLine $"{(Any (Day 2026)) == (Any (Day 2026))} {(Any (Day 2026)) == (Any (Day 2027))}"
+            xs = [1, 2]
+            Console.WriteLine $"{(Items xs) == (Items xs)} {(Items xs) == (Items [1, 2])}"
+            """ , "true false false false true true" , "true 1 3" , "true false" , "true false" , "true false");
+    }
+
+    [Fact]
     public void NaNStructKeysAreNeverEqual()
     {
         // 구조체의 실수 필드는 ==로 비교하므로 NaN이 든 구조체 키는 자신과도 다름 (.NET의 Dictionary, HashSet과 Native JS가 같음)

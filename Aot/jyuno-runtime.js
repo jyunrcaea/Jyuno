@@ -387,10 +387,11 @@ const $ = (() => {
         Object.assign(create.prototype, { constructor: create, $c: info }, methods);
         return info;
     }
-    // 구조체의 필드 비교 (ScriptObject.FieldEquals): 실수는 ==, object 필드는 Equals
+    // 구조체의 필드 비교 (ScriptObject.FieldEquals): 실수는 ==, object 필드와 라이브러리의 값 타입(날짜, Tuple 등)은 Equals. 컬렉션은 같은 객체
     function fieldEquals(a, b) {
         if (a === null || a === undefined) return b === null || b === undefined;
         if (a instanceof JObj) return a.$c.kind === 1 || a.$c.eq !== null ? a.equals(b) : a === b;
+        if (a instanceof JVal) return a.equals(b);
         if (a instanceof JBox) return objectEquals(a, b);
         return a === b;
     }
