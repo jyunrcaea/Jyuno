@@ -23,6 +23,17 @@ namespace System.Diagnostics.CodeAnalysis
     [AttributeUsage(AttributeTargets.Constructor , Inherited = false)]
     internal sealed class SetsRequiredMembersAttribute : Attribute { }
 
+    // 호환을 보장하지 않는 public 표시. 컴파일러가 이름으로 찾으므로 netstandard2.1 빌드를 쓰는 쪽도 같은 진단을 받음
+    [AttributeUsage(AttributeTargets.Assembly | AttributeTargets.Module | AttributeTargets.Class | AttributeTargets.Struct | AttributeTargets.Enum
+        | AttributeTargets.Constructor | AttributeTargets.Method | AttributeTargets.Property | AttributeTargets.Field | AttributeTargets.Event
+        | AttributeTargets.Interface | AttributeTargets.Delegate , Inherited = false)]
+    internal sealed class ExperimentalAttribute : Attribute
+    {
+        public ExperimentalAttribute(string diagnosticId) => DiagnosticId = diagnosticId;
+        public string DiagnosticId { get; }
+        public string? UrlFormat { get; set; }
+    }
+
     // 트리밍 표시 (netstandard2.1에서는 트리밍하지 않으므로 표시만, net11.0 빌드에서는 실제 타입)
     [AttributeUsage(AttributeTargets.Field | AttributeTargets.ReturnValue | AttributeTargets.GenericParameter | AttributeTargets.Parameter
         | AttributeTargets.Property | AttributeTargets.Method | AttributeTargets.Class | AttributeTargets.Interface | AttributeTargets.Struct , Inherited = false)]

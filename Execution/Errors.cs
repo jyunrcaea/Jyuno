@@ -1,7 +1,9 @@
-﻿using System.Runtime.ExceptionServices;
+﻿using System.Diagnostics.CodeAnalysis;
+using System.Runtime.ExceptionServices;
 
 namespace Jyuno.Execution;
 
+[Experimental("JYUNO002")]
 public static class Errors
 {
     /// <summary>오류 메시지 (스크립트가 보는 모양, 두 실행 엔진이 같음)</summary>

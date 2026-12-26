@@ -207,7 +207,7 @@ public class ObjectMethodTests
     public void HostSeesTheSameText(ExecutionMode mode)
     {
         var (_, o) = J.Run("class P { long id => Id = id\n string ToString { => \"P\" + this.Id } }\nbool operator== { P a, P b => a.Id == b.Id }\nreturn [P 3, P 3]" , mode);
-        var ps = (Jyuno.Execution.ScriptObject[])o!;
+        var ps = (ScriptObject[])o!;
         Assert.Equal("P3" , ps[0].ToString());
         Assert.True(ps[0].Equals(ps[1]));
     }

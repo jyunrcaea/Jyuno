@@ -170,7 +170,7 @@ public class NativeJsLibraryTests
                 foreach (var m in cls.GetMethods(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static))
                 {
                     var ps = m.GetParameters();
-                    int count = ps.Length - (ps.Length > 0 && ps[0].ParameterType == typeof(Execution.ExecContext) ? 1 : 0);
+                    int count = ps.Length - (ps.Length > 0 && ps[0].ParameterType == typeof(ExecContext) ? 1 : 0);
                     string key = $"{m.Name}_{count}";
                     if (!keys.TryGetValue(cls.Name , out var names) || !names.Contains(key))
                         missing.Add($"{cls.Name}.{key}");

@@ -10,7 +10,7 @@ namespace Jyuno.Library;
 /// 날짜와 시간 간격의 계산, 모양, 읽기. .NET의 문화권과 버전에 따라 달라지지 않도록 직접 계산하고,
 /// Native JS 런타임도 같은 규칙과 메시지를 씁니다. 날짜는 시간대가 없는 값입니다 (Now는 지역 시간, UtcNow는 UTC).
 /// </summary>
-public static class TimeOps
+internal static class TimeOps
 {
     public const long TicksPerMillisecond = 10_000;
     public const long TicksPerSecond = 10_000_000;

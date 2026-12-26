@@ -26,6 +26,7 @@ public class ErrorCodeTests
     [InlineData("return true < 1" , JyunoErrorCode.InvalidOperator)]
     [InlineData("class P { int X = 1\n void F { } }\nP? p = P\np.F" , JyunoErrorCode.NullableValue)]
     [InlineData("string? s = \"a\"\nreturn s.Length" , JyunoErrorCode.NullableValue)]
+    [InlineData("t = Jyuno.Console.ReadLine\nreturn t.Trim" , JyunoErrorCode.NullableValue)]
     [InlineData("T Id<T> { int x => throw \"a\" }\nId 1" , JyunoErrorCode.CannotInfer)]
     [InlineData("int F { int a => if a > 0 { return 1 } }\nF 1" , JyunoErrorCode.MissingReturn)]
     [InlineData("bool c = true\nvoid F { if c { x = 1 }; return x }\nF" , JyunoErrorCode.TypeMismatch)]

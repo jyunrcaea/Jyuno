@@ -1,5 +1,3 @@
-using Jyuno.Syntax;
-
 namespace Jyuno;
 
 /// <summary>컴파일(문법, 이름, 타입) 오류나 경고 하나</summary>
@@ -28,4 +26,10 @@ public sealed class Diagnostic
     /// <summary>뒤에 도움말을 붙인 같은 오류</summary>
     internal Diagnostic With(string hint) => new(File , Pos , Message + hint , Code , Severity);
     public override string ToString() => $"{File ?? "(코드)"}:{Pos.Line}:{Pos.Column}: {(IsWarning ? "경고: " : "")}{Message}";
+}
+
+/// <summary>소스 위치 (줄과 칸은 1부터)</summary>
+public readonly record struct SourcePos(int Line , int Column)
+{
+    public override string ToString() => $"{Line}:{Column}";
 }

@@ -1,10 +1,12 @@
-﻿using System.Collections;
+﻿using System.Diagnostics.CodeAnalysis;
+using System.Collections;
 using System.Globalization;
 using System.Text;
 
 namespace Jyuno.Execution;
 
 /// <summary>값을 문자열로 바꾸기와 연산 도우미. 두 실행 엔진(Interpret, JIT)이 똑같이 부릅니다.</summary>
+[Experimental("JYUNO002")]
 public static class Values
 {
     /// <summary>
@@ -362,13 +364,13 @@ static class DefaultFactory
 }
 
 /// <summary>스크립트 함수로 만든 델리게이트의 대상</summary>
-public interface IScriptFunction
+internal interface IScriptFunction
 {
     string Name { get; }
 }
 
 /// <summary>전역 변수 하나의 저장소</summary>
-public abstract class Cell
+internal abstract class Cell
 {
     public abstract object? Get();
     public abstract void Set(object? value);
@@ -392,7 +394,7 @@ public abstract class Cell
     }
 }
 
-public sealed class Cell<T> : Cell
+internal sealed class Cell<T> : Cell
 {
     public T Value = default!;
     public override object? Get() => Value;

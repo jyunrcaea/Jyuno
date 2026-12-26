@@ -10,7 +10,7 @@ namespace Jyuno.Library;
 /// String.Format과 숫자 서식. .NET의 ToString(format)을 쓰지 않고 정확한 십진수로 직접 계산해서
 /// Native JS 런타임과 결과가 같습니다. 서식: D, X, F, N, E, P, G (뒤에 자릿수), 0 # , . % 로 만든 사용자 지정 서식, 날짜는 날짜 서식.
 /// </summary>
-public static class TextFormat
+internal static class TextFormat
 {
     /// <summary>|값| = Digits × 10^Exp</summary>
     struct Num

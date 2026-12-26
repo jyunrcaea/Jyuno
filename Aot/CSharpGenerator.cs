@@ -102,6 +102,8 @@ sealed class CSharpGenerator
         file.Line($"// Jyuno {version()}가 만든 코드입니다. (AOT, Native C#) 고치지 마세요.");
         file.Line("#nullable disable");
         file.Line("#pragma warning disable");
+        // 만든 코드만 쓰는 public (이 Jyuno로 만든 코드는 이 Jyuno와 함께 씀)
+        file.Line("#pragma warning disable JYUNO002");
         if (options.Namespace is string ns)
         {
             file.Line($"namespace {ns}");
@@ -280,7 +282,7 @@ sealed class CSharpGenerator
         c.Close();
     }
 
-    const string contextType = "global::Jyuno.Execution.ExecContext";
+    const string contextType = "global::Jyuno.ExecContext";
 
     /// <summary>지금 스레드의 실행 문맥. 스레드를 만들수 없는 프로그램은 문맥이 하나뿐이라서 찾지 않음</summary>
     string current => program.HasThreads ? contextType + ".Of(__key)" : "__main";
@@ -542,7 +544,7 @@ sealed class CSharpGenerator
                 break;
             case BThrow th:
                 if (th.Rethrow)
-                    c.Line($"throw global::Jyuno.Execution.ExecContext.Rethrow({root(th.Value! , body)});");
+                    c.Line($"throw global::Jyuno.ExecContext.Rethrow({root(th.Value! , body)});");
                 else
                     c.Line($"throw {body.Ctx}.Throw({root(th.Value! , body , true)});");
                 break;
@@ -558,7 +560,7 @@ sealed class CSharpGenerator
                 c.Open();
                 c.Line("try");
                 nested(c , t.Body , body);
-                c.Line($"catch (global::System.Exception {ex}) when (global::Jyuno.Execution.ExecContext.IsTtlOf({ex}, {frame})) {{ {body.Ctx}.Depth = {body.DepthVar}; }}");
+                c.Line($"catch (global::System.Exception {ex}) when (global::Jyuno.ExecContext.IsTtlOf({ex}, {frame})) {{ {body.Ctx}.Depth = {body.DepthVar}; }}");
                 c.Line($"finally {{ {body.Ctx}.PopTtl({frame}); }}");
                 c.Close();
                 c.Close();
@@ -697,7 +699,7 @@ sealed class CSharpGenerator
         }
     }
 
-    const string objectType = "global::Jyuno.Execution.ScriptObject";
+    const string objectType = "global::Jyuno.ScriptObject";
     const string classType = "global::Jyuno.Execution.ScriptClass";
 
     /// <summary>타입의 실행 정보를 담은 필드 (생성자에서 부모와 인터페이스 다음에 만듦)</summary>

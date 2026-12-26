@@ -1,4 +1,5 @@
-﻿using System.Collections;
+﻿using System.Diagnostics.CodeAnalysis;
+using System.Collections;
 using System.Globalization;
 using System.Numerics;
 using System.Reflection;
@@ -9,6 +10,7 @@ using Jyuno.Semantics;
 namespace Jyuno.Library;
 
 /// <summary><see cref="TypeShape"/>의 종류 (앞쪽은 기본 타입과 같은 순서)</summary>
+[Experimental("JYUNO002")]
 public enum ShapeKind
 {
     SByte, Byte, Short, UShort, Int, UInt, Long, ULong, Float, Double, Decimal, Char, Bool, String, Object, BigInt,
@@ -19,6 +21,7 @@ public enum ShapeKind
 /// 스크립트 타입의 모양 (Json.Deserialize가 받음). .NET 타입만으로는 스크립트의 클래스를 알수 없어서
 /// 검사기가 정한 타입을 실행 엔진이 이 모양으로 넘깁니다. AOT로 만든 C# 코드가 직접 만들어 쓰므로 public입니다.
 /// </summary>
+[Experimental("JYUNO002")]
 public sealed class TypeShape
 {
     public TypeShape(ShapeKind kind , Type clr , string name , TypeShape? element = null , TypeShape? key = null , ScriptClass? cls = null)
@@ -992,6 +995,7 @@ public static class JsonLibrary
     public static string Stringify<T>(T value , int indent) => JsonWriter.Write(value , indent);
 
     /// <summary>Json 문자열 → 받는 자리의 타입 (클래스는 생성자를 부르지 않고 이름이 같은 필드를 채움, 없는 필드는 처음 값)</summary>
+    [Experimental("JYUNO002")]
     public static T Deserialize<T>(TypeShape shape , string text) => (T)JsonReader.Read(JsonParser.Parse(parsing(text)) , shape)!;
 
     // 메모리 한도: 읽은 값의 크기는 글자 하나에 8바이트로 어림
@@ -1003,6 +1007,7 @@ public static class JsonLibrary
     }
 
     /// <summary>JsonValue → 받는 자리의 타입</summary>
+    [Experimental("JYUNO002")]
     public static T Deserialize<T>(TypeShape shape , JsonValue json) => (T)JsonReader.Read(json ?? throw new NullReferenceException() , shape)!;
 }
 

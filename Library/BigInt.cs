@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Numerics;
 using System.Text;
@@ -9,6 +10,7 @@ namespace Jyuno.Library;
 /// bigint 연산 중 크기가 크게 늘어나는 것 (곱셈, 비트 이동): 결과가 <see cref="Runtime.MaxBigIntegerBits"/>를 넘으면 잡을수 없는 오류.
 /// 세 실행 방식(Interpret, JIT, AOT)이 같이 부릅니다.
 /// </summary>
+[Experimental("JYUNO002")]
 public static class BigOps
 {
     static readonly BigInteger small = int.MaxValue;

@@ -1,6 +1,7 @@
 using System.Runtime.ExceptionServices;
+using Jyuno.Execution;
 
-namespace Jyuno.Execution;
+namespace Jyuno;
 
 /// <summary>
 /// 스크립트의 스레드 (<c>Jyuno.Thread { }</c>). 같은 프로그램의 전역 변수와 붙잡은 변수를 함께 씁니다.

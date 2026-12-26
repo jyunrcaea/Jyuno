@@ -6,7 +6,7 @@ namespace Jyuno.Semantics;
 /// Jyuno의 타입. 추론이 끝나면 모두 .NET 타입(<see cref="Clr"/>) 하나에 대응합니다.
 /// 추론 중에는 아직 정해지지 않은 <see cref="TypeVar"/>가 섞여 있을수 있습니다.
 /// </summary>
-public abstract class JType
+internal abstract class JType
 {
     /// <summary>타입 변수를 따라가서 지금 정해진 타입 (변수가 아직 미정이면 그 변수)</summary>
     public virtual JType Find() => this;
@@ -16,14 +16,14 @@ public abstract class JType
     public override string ToString() => Find().Show();
 }
 
-public enum Prim
+internal enum Prim
 {
     SByte, Byte, Short, UShort, Int, UInt, Long, ULong, Float, Double, Decimal, Char, Bool, String, Object, Void,
     /// <summary>크기 제한 없는 정수 (.NET의 BigInteger)</summary>
     BigInt
 }
 
-public sealed class PrimType : JType
+internal sealed class PrimType : JType
 {
     PrimType(Prim kind , Type clr , string name)
     {
@@ -72,7 +72,7 @@ public sealed class PrimType : JType
 }
 
 /// <summary>null 가능 타입 <c>T?</c>. 값 타입이면 <see cref="Nullable{T}"/>, 참조 타입이면 .NET에서는 그 타입 그대로입니다.</summary>
-public sealed class NullableType : JType
+internal sealed class NullableType : JType
 {
     public NullableType(JType inner) => Inner = inner;
     public JType Inner { get; }
@@ -87,7 +87,7 @@ public sealed class NullableType : JType
     public override string Show() => Inner.Find().Show() + "?";
 }
 
-public sealed class ListType : JType
+internal sealed class ListType : JType
 {
     public ListType(JType element) => Element = element;
     public JType Element { get; }
@@ -95,7 +95,7 @@ public sealed class ListType : JType
     public override string Show() => $"List<{Element.Find().Show()}>";
 }
 
-public sealed class ArrayType : JType
+internal sealed class ArrayType : JType
 {
     public ArrayType(JType element) => Element = element;
     public JType Element { get; }
@@ -104,7 +104,7 @@ public sealed class ArrayType : JType
 }
 
 /// <summary>함수 값의 타입. .NET의 <c>Func&lt;...&gt;</c> 또는 (반환이 void면) <c>Action&lt;...&gt;</c></summary>
-public sealed class FuncType : JType
+internal sealed class FuncType : JType
 {
     public FuncType(IReadOnlyList<JType> parameters , JType ret)
     {
@@ -136,7 +136,7 @@ public sealed class FuncType : JType
 }
 
 /// <summary>catch의 변수가 갖는 오류 값의 타입 (<see cref="JyunoError"/>)</summary>
-public sealed class ErrorType : JType
+internal sealed class ErrorType : JType
 {
     public static readonly ErrorType Instance = new();
     public override Type Clr => typeof(JyunoError);
@@ -144,14 +144,14 @@ public sealed class ErrorType : JType
 }
 
 /// <summary>
-/// 스크립트가 선언한 클래스, 구조체, 인터페이스. .NET에서는 모두 <see cref="Execution.ScriptObject"/>입니다.
+/// 스크립트가 선언한 클래스, 구조체, 인터페이스. .NET에서는 모두 <see cref="ScriptObject"/>입니다.
 /// (구조체는 넣을 때마다 복사해서 값처럼 다룸)
 /// </summary>
-public sealed class UserType : JType
+internal sealed class UserType : JType
 {
     public UserType(TypeSymbol symbol) => Symbol = symbol;
     public TypeSymbol Symbol { get; }
-    public override Type Clr => typeof(Execution.ScriptObject);
+    public override Type Clr => typeof(ScriptObject);
     public override string Show() => Symbol.FullName;
 }
 
@@ -159,7 +159,7 @@ public sealed class UserType : JType
 /// 라이브러리나 호스트의 그 밖의 .NET 타입. 제네릭이면 <see cref="Definition"/>과 타입 인자 <see cref="Args"/>
 /// (Dictionary&lt;string, int&gt; 처럼 안에 아직 정해지지 않은 변수가 있을수 있음)
 /// </summary>
-public sealed class ClrType : JType
+internal sealed class ClrType : JType
 {
     public ClrType(Type type)
     {
@@ -200,7 +200,7 @@ public sealed class ClrType : JType
 }
 
 /// <summary>타입 변수가 받을수 있는 값의 종류</summary>
-public enum VarKind
+internal enum VarKind
 {
     /// <summary>아무 타입</summary>
     Any,
@@ -219,7 +219,7 @@ public enum VarKind
 /// <summary>
 /// 아직 정해지지 않은 타입. 처음 "타입을 정해주는 곳"에서 다른 타입과 합쳐지고(unify), 끝까지 정해지지 않으면 기본 타입이 됩니다.
 /// </summary>
-public sealed class TypeVar : JType
+internal sealed class TypeVar : JType
 {
     static int counter;
     public TypeVar(VarKind kind = VarKind.Any) => Kind = kind;

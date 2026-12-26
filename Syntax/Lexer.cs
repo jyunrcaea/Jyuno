@@ -1,4 +1,5 @@
-﻿using System.Globalization;
+﻿using System.Diagnostics.CodeAnalysis;
+using System.Globalization;
 using System.Text;
 
 namespace Jyuno.Syntax;
@@ -9,6 +10,7 @@ namespace Jyuno.Syntax;
 /// 줄이 연산자, 쉼표, 여는 괄호로 끝나면 다음 줄에 이어진 것으로 봅니다. <c>;</c>도 문장 구분입니다.
 /// <c>switch 값 [ ... ]</c>의 대괄호 안에서는 줄바꿈이 케이스를 나눕니다.
 /// </summary>
+[Experimental("JYUNO001")]
 public sealed class Lexer
 {
     /// <summary>아직 뜻이 없지만 나중에 문법이 될수 있어서 이름으로 쓰지 못하게 예약한 단어</summary>

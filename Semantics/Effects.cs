@@ -7,7 +7,7 @@ namespace Jyuno.Semantics;
 
 /// <summary>식을 계산할 때 일어날수 있는 일 (코드를 만드는 쪽이 필요 없는 일을 빼려고 봄)</summary>
 [Flags]
-public enum Effect : byte
+internal enum Effect : byte
 {
     None = 0,
     /// <summary>계산해 둠</summary>
@@ -297,7 +297,7 @@ static class Effects
 }
 
 /// <summary>함수 본문의 효과</summary>
-public readonly struct FunctionSummary
+internal readonly struct FunctionSummary
 {
     /// <summary>무엇이든 할수 있는 함수</summary>
     public static readonly FunctionSummary Any = new(true , false);

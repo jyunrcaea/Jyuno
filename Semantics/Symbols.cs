@@ -3,12 +3,12 @@ using Jyuno.Syntax;
 
 namespace Jyuno.Semantics;
 
-public abstract class Symbol
+internal abstract class Symbol
 {
     public string Name = "";
 }
 
-public sealed class NamespaceSymbol : Symbol
+internal sealed class NamespaceSymbol : Symbol
 {
     public NamespaceSymbol? Parent;
     public readonly Dictionary<string , Symbol> Members = new();
@@ -48,9 +48,9 @@ public sealed class NamespaceSymbol : Symbol
     }
 }
 
-public enum VarScope { Global, Local, Param }
+internal enum VarScope { Global, Local, Param }
 
-public sealed class VariableSymbol : Symbol
+internal sealed class VariableSymbol : Symbol
 {
     public JType Type = null!;
     public VarScope Scope;
@@ -86,7 +86,7 @@ public sealed class VariableSymbol : Symbol
 }
 
 /// <summary>스크립트가 선언한 함수</summary>
-public sealed class FunctionSymbol : Symbol
+internal sealed class FunctionSymbol : Symbol
 {
     public FuncDecl Decl = null!;
     public NamespaceSymbol Namespace = null!;
@@ -139,7 +139,7 @@ public sealed class FunctionSymbol : Symbol
 /// 클래스와 구조체의 프로퍼티 <c>int Day, get { ... }, set { x =&gt; ... }</c>와 인덱서 <c>bool this[], get { i =&gt; ... }</c>.
 /// get과 set은 메서드로 만들어서 부름 (Interpret, JIT, AOT, Native JS가 메서드 호출로 실행)
 /// </summary>
-public sealed class ScriptPropertySymbol : Symbol
+internal sealed class ScriptPropertySymbol : Symbol
 {
     public PropertyDecl Decl = null!;
     /// <summary>선언한 타입</summary>
@@ -155,7 +155,7 @@ public sealed class ScriptPropertySymbol : Symbol
 }
 
 /// <summary>스크립트가 선언한 클래스, 구조체, 인터페이스</summary>
-public sealed class TypeSymbol : Symbol
+internal sealed class TypeSymbol : Symbol
 {
     public TypeDecl Decl = null!;
     public TypeDeclKind Kind;
@@ -231,7 +231,7 @@ public sealed class TypeSymbol : Symbol
 }
 
 /// <summary>클래스와 구조체의 필드</summary>
-public sealed class FieldSymbol : Symbol
+internal sealed class FieldSymbol : Symbol
 {
     public JType Type = null!;
     /// <summary>객체의 필드 배열에서의 자리 (부모 필드가 앞)</summary>
@@ -245,7 +245,7 @@ public sealed class FieldSymbol : Symbol
 }
 
 /// <summary>함수를 인자 타입마다 따로 만든 것 (타입을 모두 적은 함수는 하나)</summary>
-public sealed class FunctionInstance
+internal sealed class FunctionInstance
 {
     public FunctionSymbol Symbol = null!;
     /// <summary>실행할 때 넘기는 매개변수의 타입 (메서드는 this가 처음, constexpr 매개변수는 빠짐)</summary>
@@ -292,7 +292,7 @@ public sealed class FunctionInstance
 }
 
 /// <summary>constexpr 매개변수에 넘긴 상수</summary>
-public sealed class ConstArg
+internal sealed class ConstArg
 {
     /// <summary>같은 상수인지 비교하는 글 (같으면 인스턴스를 같이 씀)</summary>
     public string Key = "";
@@ -301,7 +301,7 @@ public sealed class ConstArg
 }
 
 /// <summary>.NET으로 만든 함수의 오버로드 하나 (라이브러리 또는 호스트)</summary>
-public sealed class LibraryOverload
+internal sealed class LibraryOverload
 {
     public MethodInfo Method = null!;
     /// <summary>호스트가 넘긴 델리게이트 (null이면 정적 메서드)</summary>
@@ -342,13 +342,13 @@ public sealed class LibraryOverload
         or sbyte or byte or short or ushort or int or uint or long or ulong or float or double;
 }
 
-public sealed class LibraryFunctionSymbol : Symbol
+internal sealed class LibraryFunctionSymbol : Symbol
 {
     public string FullName = "";
     public readonly List<LibraryOverload> Overloads = new();
 }
 
-public sealed class PropertySymbol : Symbol
+internal sealed class PropertySymbol : Symbol
 {
     public string FullName = "";
     public JType Type = null!;
@@ -379,7 +379,7 @@ public sealed class PropertySymbol : Symbol
 }
 
 /// <summary>함수, 람다, 파일 최상위의 본문</summary>
-public sealed class BodyInfo
+internal sealed class BodyInfo
 {
     public BodyInfo? Parent;
     public FunctionInstance? Function;
@@ -396,7 +396,7 @@ public sealed class BodyInfo
 }
 
 /// <summary>파일 하나 (import한 파일 포함)</summary>
-public sealed class UnitInfo
+internal sealed class UnitInfo
 {
     public string? File;
     public CompilationUnit Syntax = null!;
@@ -408,10 +408,10 @@ public sealed class UnitInfo
     public readonly Dictionary<string , Symbol> Exports = new();
     public readonly List<NamespaceSymbol> Usings = new();
     /// <summary>아직 없는 네임스페이스의 using (같은 파일의 뒤쪽이나 import한 파일이 선언하면 그때 연결)</summary>
-    public readonly List<(IReadOnlyList<string> name, Syntax.SourcePos pos)> PendingUsings = new();
+    public readonly List<(IReadOnlyList<string> name, SourcePos pos)> PendingUsings = new();
     public readonly List<VariableSymbol> Globals = new();
     /// <summary>최상위의 블록(if, for 등) 안에서 선언한 지역 변수의 이름과 자리 (블록 밖에서 쓰면 알려줌)</summary>
-    internal readonly Dictionary<string , Syntax.SourcePos> BlockLocals = new();
+    internal readonly Dictionary<string , SourcePos> BlockLocals = new();
     public BodyInfo TopLevel = null!;
     public BBlock Block = null!;
     public bool Checking, Checked;

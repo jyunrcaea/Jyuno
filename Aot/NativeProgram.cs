@@ -1,4 +1,5 @@
-﻿using System.ComponentModel;
+﻿using System.Diagnostics.CodeAnalysis;
+using System.ComponentModel;
 using System.Reflection;
 using Jyuno.Execution;
 using Jyuno.Semantics;
@@ -11,6 +12,7 @@ namespace Jyuno.Aot;
 /// 직접 쓸 일은 없습니다. 만든 코드의 <c>Run(runtime)</c>을 부르세요.
 /// </summary>
 [EditorBrowsable(EditorBrowsableState.Never)]
+[Experimental("JYUNO002")]
 public sealed class NativeProgram
 {
     readonly ScriptProgram program;

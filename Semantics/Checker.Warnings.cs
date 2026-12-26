@@ -160,7 +160,7 @@ sealed partial class Checker
 
         void visit(Expr? e)
         {
-            Execution.ExecContext.EnsureStack();
+            ExecContext.EnsureStack();
             switch (e)
             {
                 case NameExpr n: Used.Add(n); break;

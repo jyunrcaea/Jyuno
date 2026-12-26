@@ -83,6 +83,30 @@ public class SandboxTests
         Assert.True(s.Call(s.GetFunction<Func<int>>("G")) > 0);
     }
 
+    /// <summary>오래 걸리는 호스트 함수는 첫 매개변수 ExecContext의 토큰으로 스스로 멈춤</summary>
+    [Theory]
+    [MemberData(nameof(J.ModeData) , MemberType = typeof(J))]
+    public void HostFunctionsCanWatchTheToken(ExecutionMode mode)
+    {
+        var rt = new Runtime().AddLibrary(JyunoLibrary.Default)
+            .AddFunction("Host.Sleep" , (ExecContext ctx) => { ctx.Token.WaitHandle.WaitOne(TimeSpan.FromSeconds(30)); ctx.Token.ThrowIfCancellationRequested(); });
+        rt.TimeLimit = TimeSpan.FromMilliseconds(50);
+        var s = rt.Compile("try { Host.Sleep } catch e { Jyuno.Console.WriteLine \"잡음\" }" , mode: mode);
+        timesOut(() => s.Run());
+        rt.TimeLimit = null;
+        using var stop = new CancellationTokenSource(50);
+        Assert.Throws<OperationCanceledException>(() => s.Run(stop.Token));
+    }
+
+    [Fact]
+    public void ShowWritesLikeTheConsole()
+    {
+        Assert.Equal("null" , Runtime.Show(null));
+        Assert.Equal("true" , Runtime.Show(true));
+        Assert.Equal("1.5" , Runtime.Show(1.5));
+        Assert.Equal("Point { X = 1, Name = a }" , Runtime.Show(new Runtime().Run("struct Point { int X = 1\n string Name = \"a\" }\nreturn Point!")));
+    }
+
     [Fact]
     public void TheLimitMustBePositive()
     {

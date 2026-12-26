@@ -282,6 +282,9 @@ public sealed class Runtime
     /// <summary>컴파일하고 바로 실행 (최상위의 return 값)</summary>
     public object? Run(string source , ExecutionMode? mode = null , CancellationToken token = default) => Compile(source , null , mode).Run(token);
 
+    /// <summary>값을 스크립트의 <c>Console.WriteLine</c>이 출력하는 모양의 글자로 (<c>true</c>, <c>null</c>, <c>[1, 2, 3]</c>, <c>Point { X = 1 }</c>). 문화권과 관계없이 같음</summary>
+    public static string Show(object? value) => Values.Show(value);
+
     /// <summary>
     /// AOT(Native C#): 코드를 컴파일해서 같은 일을 하는 C# 코드로 바꿈 (문법, 이름, 타입 오류는 <see cref="JyunoCompileException"/>).
     /// 만든 클래스의 <c>Run(runtime)</c>은 실행할 때 컴파일하지 않으므로 NativeAOT, IL2CPP처럼 JIT가 없는 곳에서도 빠르게 돕니다.

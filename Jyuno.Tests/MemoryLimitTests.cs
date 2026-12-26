@@ -1,4 +1,5 @@
-﻿using Jyuno.Execution;
+﻿#pragma warning disable JYUNO002 // 어림 크기 계산(Memory)을 직접 확인
+using Jyuno.Execution;
 
 namespace Jyuno.Tests;
 

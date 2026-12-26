@@ -5,7 +5,7 @@ namespace Jyuno.Semantics;
 
 // 이름과 타입이 정해진 트리 (검사기가 만들고, 마무리 단계가 타입을 확정한 뒤 두 실행 엔진이 그대로 씀)
 
-public abstract class BExpr
+internal abstract class BExpr
 {
     public JType Type = null!;
     public SourcePos Pos;
@@ -17,7 +17,7 @@ public abstract class BExpr
     internal Effect Effect;
 }
 
-public sealed class BLiteral : BExpr
+internal sealed class BLiteral : BExpr
 {
     /// <summary>검사 중: 정수는 BigInteger, 실수는 원문 문자열, 그 외는 값. 마무리 뒤: Clr 타입의 값</summary>
     public object? Value;
@@ -26,25 +26,25 @@ public sealed class BLiteral : BExpr
 }
 
 /// <summary>기본값 (<c>int x</c>처럼 값 없이 선언한 변수)</summary>
-public sealed class BDefault : BExpr { }
+internal sealed class BDefault : BExpr { }
 
 /// <summary>타입의 모양 (Json.Deserialize처럼 TypeShape를 받는 라이브러리 함수에 마무리 단계가 넣는 인자)</summary>
-public sealed class BShape : BExpr
+internal sealed class BShape : BExpr
 {
     public JType Of = null!;
 }
 
-public sealed class BVar : BExpr
+internal sealed class BVar : BExpr
 {
     public VariableSymbol Symbol = null!;
 }
 
-public sealed class BProperty : BExpr
+internal sealed class BProperty : BExpr
 {
     public PropertySymbol Symbol = null!;
 }
 
-public sealed class BUnary : BExpr
+internal sealed class BUnary : BExpr
 {
     public UnaryOp Op;
     public BExpr Operand = null!;
@@ -52,7 +52,7 @@ public sealed class BUnary : BExpr
     public bool Unchecked;
 }
 
-public sealed class BBinary : BExpr
+internal sealed class BBinary : BExpr
 {
     public BinaryOp Op;
     public BExpr Left = null!, Right = null!;
@@ -66,14 +66,14 @@ public sealed class BBinary : BExpr
     public bool Unchecked;
 }
 
-public sealed class BConditional : BExpr
+internal sealed class BConditional : BExpr
 {
     public BExpr Condition = null!, WhenTrue = null!, WhenFalse = null!;
 }
 
-public enum ConvKind { Identity, Numeric, Box, Unbox, Wrap, Unwrap, Reference, LiftedNumeric, ToInt32Checked, NonNull }
+internal enum ConvKind { Identity, Numeric, Box, Unbox, Wrap, Unwrap, Reference, LiftedNumeric, ToInt32Checked, NonNull }
 
-public sealed class BConvert : BExpr
+internal sealed class BConvert : BExpr
 {
     public BExpr Operand = null!;
     public bool Explicit;
@@ -88,9 +88,9 @@ public sealed class BConvert : BExpr
 /// Script: 스크립트 함수 (메서드면 첫 인자가 this), Library: .NET 함수, Delegate: 함수 값,
 /// Virtual: 클래스의 가상 함수 (첫 인자가 받는 객체, <see cref="BCall.Slot"/>), Interface: 인터페이스 메서드 (<see cref="BCall.Interface"/>의 Slot번째)
 /// </summary>
-public enum CallKind { Script, Library, Delegate, Virtual, Interface }
+internal enum CallKind { Script, Library, Delegate, Virtual, Interface }
 
-public sealed class BCall : BExpr
+internal sealed class BCall : BExpr
 {
     public CallKind Kind;
     public FunctionInstance? Function;
@@ -115,7 +115,7 @@ public sealed class BCall : BExpr
 }
 
 /// <summary>객체 만들기: 새 객체에 생성자를 부름 (<c>Cat "meow"</c>)</summary>
-public sealed class BNew : BExpr
+internal sealed class BNew : BExpr
 {
     public TypeSymbol Class = null!;
     /// <summary>null이면 생성자를 부르지 않음 (구조체의 처음 값)</summary>
@@ -125,7 +125,7 @@ public sealed class BNew : BExpr
 }
 
 /// <summary>필드 읽기 (대입의 대상도 됨)</summary>
-public sealed class BField : BExpr
+internal sealed class BField : BExpr
 {
     public BExpr Target = null!;
     public FieldSymbol Field = null!;
@@ -134,13 +134,13 @@ public sealed class BField : BExpr
 }
 
 /// <summary>구조체 값의 복사본 (변수, 필드, 인자, 리스트에 넣을 때)</summary>
-public sealed class BCopy : BExpr
+internal sealed class BCopy : BExpr
 {
     public BExpr Operand = null!;
 }
 
 /// <summary>메모리 한도: 만든 값의 크기를 셈 (<see cref="Execution.Memory.Track"/>, 한도를 켜고 컴파일할 때만 마무리 단계가 넣음)</summary>
-public sealed class BTrack : BExpr
+internal sealed class BTrack : BExpr
 {
     public BExpr Operand = null!;
     /// <summary><see cref="Execution.Memory"/>의 모양 번호</summary>
@@ -150,21 +150,21 @@ public sealed class BTrack : BExpr
 }
 
 /// <summary>자식 구조체 값을 부모 구조체로 (부모 필드만 복사한 새 값)</summary>
-public sealed class BSlice : BExpr
+internal sealed class BSlice : BExpr
 {
     public BExpr Operand = null!;
     public TypeSymbol Target = null!;
 }
 
 /// <summary><c>a -&gt; Cat</c>: 실행할 때 타입을 확인 (아니면 null)</summary>
-public sealed class BAs : BExpr
+internal sealed class BAs : BExpr
 {
     public BExpr Operand = null!;
     public TypeSymbol Target = null!;
 }
 
 /// <summary>함수 값 <c>:F</c></summary>
-public sealed class BFuncValue : BExpr
+internal sealed class BFuncValue : BExpr
 {
     public FunctionInstance? Function;
     public MethodInfo? Method;
@@ -173,7 +173,7 @@ public sealed class BFuncValue : BExpr
     public JType[]? TypeArgs;
 }
 
-public sealed class BLambda : BExpr
+internal sealed class BLambda : BExpr
 {
     public BodyInfo Body = null!;
     public List<VariableSymbol> Params = new();
@@ -181,7 +181,7 @@ public sealed class BLambda : BExpr
     public BBlock Block = null!;
 }
 
-public sealed class BMember : BExpr
+internal sealed class BMember : BExpr
 {
     public BExpr Target = null!;
     public string Name = "";
@@ -190,7 +190,7 @@ public sealed class BMember : BExpr
     public PropertyInfo? Property;
 }
 
-public sealed class BIndex : BExpr
+internal sealed class BIndex : BExpr
 {
     public BExpr Target = null!, Index = null!;
 }
@@ -199,7 +199,7 @@ public sealed class BIndex : BExpr
 /// 컬렉션 식 <c>[1, ...xs, 2]</c>. 타입(<see cref="BExpr.Type"/>)이 리스트면 리스트, 배열이면 배열을 만듦.
 /// <see cref="Spread"/>가 있으면 그 자리의 원소는 펼칠 리스트, 배열, 문자열
 /// </summary>
-public sealed class BList : BExpr
+internal sealed class BList : BExpr
 {
     public JType Element = null!;
     public List<BExpr> Items = new();
@@ -213,7 +213,7 @@ public sealed class BList : BExpr
 /// constexpr 컬렉션의 값. 원소는 <see cref="BLiteral"/>이거나 (컬렉션의 컬렉션이면) <see cref="BConstList"/>.
 /// 실행할 때 원소를 꺼내거나 for로 돌 때는 하나를 같이 쓰고, 값으로 읽으면 복사본을 만듦
 /// </summary>
-public sealed class ConstantList
+internal sealed class ConstantList
 {
     /// <summary>처음 담은 상수의 이름 (오류 메시지)</summary>
     public string? Name;
@@ -244,13 +244,13 @@ public sealed class ConstantList
 }
 
 /// <summary>constexpr 컬렉션을 복사하지 않고 읽음 (마무리 단계가 인덱스, for, 순수 함수의 인자에만 둠)</summary>
-public sealed class BConstList : BExpr
+internal sealed class BConstList : BExpr
 {
     public ConstantList Value = null!;
 }
 
 /// <summary>값을 임시 변수에 한번만 계산해 두고 <see cref="Body"/>를 계산 (값으로 쓰는 switch)</summary>
-public sealed class BLet : BExpr
+internal sealed class BLet : BExpr
 {
     public VariableSymbol Symbol = null!;
     public BExpr Value = null!;
@@ -258,38 +258,38 @@ public sealed class BLet : BExpr
 }
 
 /// <summary>값 자리의 throw (값으로 쓰는 switch의 케이스)</summary>
-public sealed class BThrowValue : BExpr
+internal sealed class BThrowValue : BExpr
 {
     public BExpr Value = null!;
 }
 
 /// <summary>switch의 값: 마무리 단계가 케이스의 상수를 확인한 뒤 값만 남김</summary>
-public sealed class BSwitchValue : BExpr
+internal sealed class BSwitchValue : BExpr
 {
     public BExpr Operand = null!;
     public List<BExpr> Cases = new();
 }
 
 /// <summary>오류 처리 중 다시 계산하지 않도록 둔 자리 (오류가 난 식)</summary>
-public sealed class BError : BExpr { }
+internal sealed class BError : BExpr { }
 
 // ---------- 문장 ----------
-public abstract class BStmt
+internal abstract class BStmt
 {
     public int Line;
 }
 
-public sealed class BBlock : BStmt
+internal sealed class BBlock : BStmt
 {
     public List<BStmt> Statements = new();
 }
 
-public sealed class BExprStmt : BStmt
+internal sealed class BExprStmt : BStmt
 {
     public BExpr Expr = null!;
 }
 
-public sealed class BAssign : BStmt
+internal sealed class BAssign : BStmt
 {
     public BExpr Target = null!;
     public BExpr Value = null!;
@@ -297,28 +297,28 @@ public sealed class BAssign : BStmt
     public bool Compound;
 }
 
-public sealed class BIf : BStmt
+internal sealed class BIf : BStmt
 {
     public BExpr Condition = null!;
     public BBlock Then = null!;
     public BStmt? Else;
 }
 
-public sealed class BWhile : BStmt
+internal sealed class BWhile : BStmt
 {
     public BExpr Condition = null!;
     public BBlock Body = null!;
 }
 
-public sealed class BRepeat : BStmt
+internal sealed class BRepeat : BStmt
 {
     public BExpr Count = null!;
     public BBlock Body = null!;
 }
 
-public enum ForKind { List, Array, String }
+internal enum ForKind { List, Array, String }
 
-public sealed class BFor : BStmt
+internal sealed class BFor : BStmt
 {
     public VariableSymbol Variable = null!;
     public BExpr Source = null!;
@@ -328,22 +328,22 @@ public sealed class BFor : BStmt
     public bool CopyElement;
 }
 
-public sealed class BBreak : BStmt { }
-public sealed class BContinue : BStmt { }
+internal sealed class BBreak : BStmt { }
+internal sealed class BContinue : BStmt { }
 
-public sealed class BReturn : BStmt
+internal sealed class BReturn : BStmt
 {
     public BExpr? Value;
 }
 
-public sealed class BThrow : BStmt
+internal sealed class BThrow : BStmt
 {
     public BExpr? Value;
     /// <summary>값 없는 throw: Value(catch 변수)의 오류를 그대로 다시 던짐</summary>
     public bool Rethrow;
 }
 
-public sealed class BTry : BStmt
+internal sealed class BTry : BStmt
 {
     public BBlock Body = null!;
     public VariableSymbol? CatchVariable;
@@ -351,25 +351,25 @@ public sealed class BTry : BStmt
     public BBlock? Finally;
 }
 
-public sealed class BTtl : BStmt
+internal sealed class BTtl : BStmt
 {
     public BExpr Seconds = null!;
     public BBlock Body = null!;
 }
 
-public sealed class BYield : BStmt
+internal sealed class BYield : BStmt
 {
     public BBlock Body = null!;
 }
 
-public sealed class BLock : BStmt
+internal sealed class BLock : BStmt
 {
     /// <summary>잠글 값 (null이면 프로그램 하나의 잠금)</summary>
     public BExpr? Target;
     public BBlock Body = null!;
 }
 
-public sealed class BImport : BStmt
+internal sealed class BImport : BStmt
 {
     /// <summary>컴파일할 때 불러온 파일 (경로가 상수일 때)</summary>
     public UnitInfo? Unit;

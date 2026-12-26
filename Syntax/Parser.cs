@@ -1,4 +1,6 @@
-﻿namespace Jyuno.Syntax;
+﻿using System.Diagnostics.CodeAnalysis;
+
+namespace Jyuno.Syntax;
 
 /// <summary>
 /// 토큰을 문법 트리로 바꿉니다.
@@ -8,6 +10,7 @@
 /// 앞의 이름이 인자를 받는 함수면 뒤는 모두 인자라서 <c>F -5</c>는 -5를 넘기는 호출이고, 함수가 아니면(<c>n -5</c>) 뺄셈입니다(<see cref="Expr.AsCall"/>).
 /// </para>
 /// </summary>
+[Experimental("JYUNO001")]
 public sealed class Parser
 {
     readonly List<Token> tokens;

@@ -442,7 +442,7 @@ sealed class ScriptProgram
             else if (Mode == ExecutionMode.Jit && Jit.ObjectTypes.Supported && (baseClass is null || baseClass.Layout is not null))
             {
                 var layout = (objectTypes ??= new Jit.ObjectTypes()).Create(t , (Jit.ObjectLayout?)baseClass?.Layout);
-                rc.SetLayout(layout , (Execution.ScriptObject)layout.Constructor.Invoke(new object[] { rc }));
+                rc.SetLayout(layout , (ScriptObject)layout.Constructor.Invoke(new object[] { rc }));
             }
             attach(t , rc);
             t.Runtime = rc;
@@ -454,10 +454,10 @@ sealed class ScriptProgram
     void attach(TypeSymbol t , Execution.ScriptClass rc)
     {
         rc.Own(
-            t.Equality is null ? null : delayed<Func<Execution.ScriptObject , Execution.ScriptObject , bool>>(t.Equality) is var equal ? (a , b) => equal()(a , b) : null ,
-            t.Less is null ? null : delayed<Func<Execution.ScriptObject , Execution.ScriptObject , bool>>(t.Less) is var less ? (a , b) => less()(a , b) : null ,
-            t.Hash is null ? null : delayed<Func<Execution.ScriptObject , int>>(t.Hash) is var hash ? x => hash()(x) : null ,
-            t.Text is null ? null : delayed<Func<Execution.ScriptObject , string?>>(t.Text) is var text ? x => text()(x) : null);
+            t.Equality is null ? null : delayed<Func<ScriptObject , ScriptObject , bool>>(t.Equality) is var equal ? (a , b) => equal()(a , b) : null ,
+            t.Less is null ? null : delayed<Func<ScriptObject , ScriptObject , bool>>(t.Less) is var less ? (a , b) => less()(a , b) : null ,
+            t.Hash is null ? null : delayed<Func<ScriptObject , int>>(t.Hash) is var hash ? x => hash()(x) : null ,
+            t.Text is null ? null : delayed<Func<ScriptObject , string?>>(t.Text) is var text ? x => text()(x) : null);
     }
 
     Func<D> delayed<D>(FunctionInstance inst) where D : Delegate

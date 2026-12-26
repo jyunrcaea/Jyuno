@@ -53,7 +53,7 @@ static class J
             return;
         Assert.Equal("ok" , js.Status + (js.Status == "ok" ? "" : ": " + js.Message + " (" + js.Line + ")"));
         Assert.Equal(a.output , js.Output);
-        Assert.Equal(Execution.Values.Show(a.result) , js.Text);
+        Assert.Equal(Runtime.Show(a.result) , js.Text);
     }
 
     /// <summary>네 방식의 출력과 결과가 같으면 그 출력</summary>

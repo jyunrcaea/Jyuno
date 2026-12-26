@@ -60,7 +60,7 @@ sealed class HostMembers
         string fullName = $"{display(type)}.{name}";
         foreach (var o in methods)
             if (o.Method.GetParameters() is var ps && (ps.Length >= DelegateTypes.MaxParams || o.Method.ReturnType.IsByRef || o.Method.ReturnType.IsPointer
-                || ps.Any(p => p.ParameterType.IsByRef || p.ParameterType.IsPointer || p.ParameterType == typeof(Execution.ExecContext))))
+                || ps.Any(p => p.ParameterType.IsByRef || p.ParameterType.IsPointer || p.ParameterType == typeof(ExecContext))))
                 throw new ArgumentException($"[JyunoMember]를 붙인 '{fullName}'은(는) 스크립트에서 부를수 없는 모양입니다. (ref/out, 포인터, ExecContext 매개변수는 쓸수 없고 매개변수는 {DelegateTypes.MaxParams - 1}개까지)");
         var symbol = new LibraryFunctionSymbol { Name = name , FullName = fullName };
         symbol.Overloads.AddRange(methods);

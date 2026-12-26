@@ -458,14 +458,16 @@ sealed partial class Checker
             var inside = Unifier.Underlying(t);
             bool nullable = t is NullableType;
             var host = hostMember(inside , name);
+            bool readable = memberType(inside , name) is not null || host?.Get is not null;
+            bool callable = nullable && !readable && extension(new BLiteral { Type = inside , Pos = pos } , name) is not null;
             error(c , pos , host is { Get: null , Set: not null }
                     ? $"'{host.FullName}'은(는) 쓰기만 할수 있습니다."
-                : nullable && (memberType(inside , name) is not null || host?.Get is not null)
+                : nullable && readable
                     ? $"null일수 있는 값('{t.Show()}')의 멤버는 '?.{name}'로 쓰거나 null을 먼저 확인하세요."
-                : nullable && extension(new BLiteral { Type = inside , Pos = pos } , name) is not null
+                : callable
                     ? $"null일수 있는 값('{t.Show()}')에는 '.{name}'을(를) 쓸수 없습니다. null을 먼저 확인하세요."
                 : $"'{t.Show()}'에는 '{name}'이(가) 없습니다." + listHint(t , name) + hiddenHint(inside , name) ,
-                nullable && (memberType(inside , name) is not null || host is not null) ? JyunoErrorCode.NullableValue : JyunoErrorCode.UndefinedName);
+                nullable && (readable || callable || host is not null) ? JyunoErrorCode.NullableValue : JyunoErrorCode.UndefinedName);
             return bad(new NameExpr { Name = name , Pos = pos });
         }
         return new BMember { Target = target , Name = name , Type = mt , Pos = pos };

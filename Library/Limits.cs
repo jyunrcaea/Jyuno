@@ -7,7 +7,7 @@ namespace Jyuno.Library;
 /// 라이브러리 함수가 만드는 값의 크기 상한 (<see cref="Runtime.MaxStringLength"/> 등). 넘으면 잡을수 없는 <see cref="JyunoLimitException"/>.
 /// 실행 중이 아니면 (컴파일할 때 상수 계산) 기본값을 씁니다. Native JS 런타임도 같은 상한과 메시지를 씁니다.
 /// </summary>
-public static class Limits
+internal static class Limits
 {
     public const int DefaultMaxStringLength = 1 << 26;
     public const int DefaultMaxCollectionCount = 1 << 26;

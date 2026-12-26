@@ -1,3 +1,4 @@
+#pragma warning disable JYUNO001 // 예약어 목록(Lexer.Keywords)
 namespace Jyuno.Tests;
 
 /// <summary>나중에 문법이 될수 있는 단어는 2.0부터 이름으로 쓸수 없음</summary>
