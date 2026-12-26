@@ -233,6 +233,53 @@ public class LimitTests
         J.CompileErrorContains(rt => rt.MemoryLimit = 1 << 20 , code , "메모리 한도를 넘었습니다");
     }
 
+    // ---------- 긴 정수 상수 ----------
+
+    [Theory]
+    [InlineData("0x" , 'F' , "")]
+    [InlineData("0x" , '1' , "n")]
+    [InlineData("0b" , '1' , "")]
+    [InlineData("0b" , '1' , "n")]
+    [InlineData("" , '9' , "")]
+    [InlineData("" , '9' , "n")]
+    public void HugeIntegerConstantsAreCompileErrors(string prefix , char digit , string suffix)
+    {
+        // 값을 계산하기 전에 자리 수로 거르므로 길이에 비례하는 시간만 걸림 (전에는 40만 자리에 20초가 넘음)
+        var watch = Stopwatch.StartNew();
+        var e = J.CompileError("x = " + prefix + new string(digit , 3_000_000) + suffix);
+        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(10) , watch.Elapsed.ToString());
+        var error = Assert.Single(e.Errors);
+        Assert.Contains("너무 큽니다" , error.Message);
+        Assert.Equal(JyunoErrorCode.ConstantOutOfRange , error.Code);
+        // 상수를 통째로 메시지에 넣지 않음
+        Assert.True(error.Message.Length < 200 , error.Message.Length.ToString());
+    }
+
+    [Fact]
+    public void IntegerConstantsAtTheEdge()
+    {
+        J.Lines("using Jyuno\nConsole.WriteLine 0xFFFF_FFFF_FFFF_FFFF\nConsole.WriteLine 0b" + repeat("1" , 64) + "\nConsole.WriteLine 18446744073709551615\nConsole.WriteLine 0x" + repeat("0" , 100000) + "2a\nConsole.WriteLine 0b0\nConsole.WriteLine 0b10_1101n" ,
+            "18446744073709551615" , "18446744073709551615" , "18446744073709551615" , "42" , "0" , "45");
+        J.CompileErrorContains("x = 0x1_0000_0000_0000_0000" , "정수 상수 0x1_0000_0000_0000_0000이(가) 너무 큽니다. (bigint는 0x1_0000_0000_0000_0000n처럼 n을 붙이세요)");
+        J.CompileErrorContains("x = 0b1" + repeat("0" , 64) , "정수 상수 0b10000000000000000000000000000000000000…이(가) 너무 큽니다. (bigint는 n을 붙이세요)");
+        J.CompileErrorContains("x = 18446744073709551616" , "정수 상수 18446744073709551616이(가) 너무 큽니다. (bigint는 18446744073709551616n처럼 n을 붙이세요)");
+    }
+
+    [Fact]
+    public void BigIntConstantsFollowMaxBigIntegerBits()
+    {
+        string bits(int n) => "using Jyuno\nreturn BigInt.BitLength 0b" + repeat("1" , n) + "n";
+        Assert.Equal(262144L , J.Result(bits(262144)));
+        J.CompileErrorContains(bits(262145) , "너무 큽니다. (최대 262144비트)");
+        Action<Runtime> small = rt => rt.MaxBigIntegerBits = 100 , large = rt => rt.MaxBigIntegerBits = 300000;
+        Assert.Equal(100L , J.Result(bits(100) , small));
+        J.CompileErrorContains(small , bits(101) , "너무 큽니다. (최대 100비트)");
+        J.CompileErrorContains(small , "x = 0x1F" + repeat("0" , 24) + "n" , "너무 큽니다. (최대 100비트)");
+        J.CompileErrorContains(small , "x = 1267650600228229401496703205376n" , "너무 큽니다. (최대 100비트)");
+        Assert.Equal(100L , J.Result("using Jyuno\nreturn BigInt.BitLength 1267650600228229401496703205375n" , small));
+        Assert.Equal(300000L , J.Result(bits(300000) , large));
+    }
+
     // ---------- 호스트 ----------
 
     [Theory , MemberData(nameof(Modes))]

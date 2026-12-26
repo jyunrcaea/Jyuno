@@ -155,7 +155,7 @@ sealed class ScriptProgram
                 declared.Usings.UnionWith(previous.Types.Usings);
             }
             addImportedTypes(declared , file);
-        });
+        } , Runtime.MaxBigIntegerBits);
         var unit = new UnitInfo { File = file , Syntax = syntax , Previous = previous , Types = types };
         AddPositions(unit , source.Count(c => c is '\n' or '\r') + 2);
         return unit;
@@ -188,7 +188,7 @@ sealed class ScriptProgram
             return done.Types;
         if (scanned.TryGetValue(req.FullPath , out var types))
             return types;
-        types = DeclaredTypes.Collect(Lexer.Tokenize(load(req) , req.FullPath , new List<Diagnostic>()));
+        types = DeclaredTypes.Collect(Lexer.Tokenize(load(req) , req.FullPath , new List<Diagnostic>() , Runtime.MaxBigIntegerBits));
         scanned[req.FullPath] = types;
         addImportedTypes(types , req.FullPath);
         return types;
