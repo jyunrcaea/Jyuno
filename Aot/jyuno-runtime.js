@@ -16,9 +16,11 @@ const $ = (() => {
     // ---------- 오류 ----------
     // kind: error(잡을수 있음), thrown(throw 값, 잡을수 있음), limit, ttl, host, cancel (잡을수 없음)
     class JyunoFailure extends Error {
-        constructor(message, kind, value, deep) {
+        constructor(message, kind, value, deep, code) {
             super(message);
             this.kind = kind || 'error';
+            /** 오류의 종류 (.NET의 JyunoErrorCode의 이름) */
+            this.code = code || 'Runtime';
             this.value = value;
             /** 호출 깊이나 스택의 한도 (스크립트의 finally도 건너뜀) */
             this.deep = deep === true;
@@ -32,15 +34,15 @@ const $ = (() => {
             if (pos >= base) found = { file, line: pos - base };
         return found;
     }
-    const err = (message) => new JyunoFailure(message, 'error');
-    const div0 = () => err('0으로 나눌수 없습니다.');
-    const overflow = () => err('값이 타입의 범위를 벗어났습니다.');
-    const index = () => err('인덱스가 범위를 벗어났습니다.');
-    const nullRef = () => err('null을 처리할수 없습니다.');
-    const format = () => err('문자열의 형식이 올바르지 않습니다.');
-    const empty = () => err('빈 리스트입니다.');
+    const err = (message, code) => new JyunoFailure(message, 'error', undefined, false, code);
+    const div0 = () => err('0으로 나눌수 없습니다.', 'DivideByZero');
+    const overflow = () => err('값이 타입의 범위를 벗어났습니다.', 'Overflow');
+    const index = () => err('인덱스가 범위를 벗어났습니다.', 'IndexOutOfRange');
+    const nullRef = () => err('null을 처리할수 없습니다.', 'NullValue');
+    const format = () => err('문자열의 형식이 올바르지 않습니다.', 'InvalidFormat');
+    const empty = () => err('빈 리스트입니다.', 'EmptyCollection');
 
-    /** catch 변수 (.NET의 JyunoError): Message, Value, Line. throw로 던진 값의 메시지는 처음 읽을 때 만듦 (text: 이미 만든 메시지나 null) */
+    /** catch 변수 (.NET의 JyunoError): Message, Value, Line, Code. throw로 던진 값의 메시지는 처음 읽을 때 만듦 (text: 이미 만든 메시지나 null) */
     class ErrorValue {
         constructor(message, value, line, source) {
             this.text = message;
@@ -49,6 +51,7 @@ const $ = (() => {
             this.$src = source;
         }
         get Message() { return this.text ??= show(this.Value); }
+        get Code() { return this.$src.code; }
         toString() { return this.Message; }
     }
 
@@ -57,10 +60,10 @@ const $ = (() => {
         if (e instanceof JyunoFailure)
             return e;
         if (e instanceof RangeError && /call stack/i.test(e.message))
-            return new JyunoFailure('스택이 부족합니다. (함수 호출이나 식이 너무 깊음)', 'limit', undefined, true);
+            return new JyunoFailure('스택이 부족합니다. (함수 호출이나 식이 너무 깊음)', 'limit', undefined, true, 'Stack');
         // JS가 만들수 있는 문자열보다 김 (상한을 그보다 크게 정했을 때)
         if (e instanceof RangeError && /string length/i.test(e.message))
-            return new JyunoFailure(`문자열이 너무 깁니다. (최대 ${c.maxString}자)`, 'limit');
+            return new JyunoFailure(`문자열이 너무 깁니다. (최대 ${c.maxString}자)`, 'limit', undefined, false, 'StringLength');
         // 만든 코드가 알린 오류 (JavaScriptGenerator.fail): 까닭은 $why, 0과 -1은 나누는 수
         if (e instanceof ReferenceError && $why !== undefined) {
             const why = $why;
@@ -81,13 +84,13 @@ const $ = (() => {
     }
 
     // 메시지는 잡지 않았을 때 run이 만듦
-    const thrown = (value) => new JyunoFailure('', 'thrown', value);
+    const thrown = (value) => new JyunoFailure('', 'thrown', value, false, 'Thrown');
     /** 값 자리의 throw */
     const raise = (value) => { throw thrown(value); };
 
     // ---------- 함수 호출과 확인 지점 ----------
     // 호출 깊이는 함수의 마지막 인자로 넘김. 라이브러리가 부르는 함수 값은 c.depth에서 받음 (부르기 전에 씀)
-    const tooDeepCall = () => new JyunoFailure(`함수 호출이 너무 깊습니다. (최대 ${c.limit})`, 'limit', undefined, true);
+    const tooDeepCall = () => new JyunoFailure(`함수 호출이 너무 깊습니다. (최대 ${c.limit})`, 'limit', undefined, true, 'CallDepth');
     /** 함수 값에 들어갈 때 깊이가 한도를 넘었거나 ttl이 있음 */
     function enter(depth) {
         if (depth > c.limit)
@@ -115,7 +118,7 @@ const $ = (() => {
         quiet = interval;
         for (const frame of ttls)
             if (t >= frame.deadline)
-                throw new JyunoFailure('ttl의 시간이 지났습니다.', 'ttl', frame);
+                throw new JyunoFailure('ttl의 시간이 지났습니다.', 'ttl', frame, false, 'Ttl');
     }
 
     function pushTtl(seconds) {
@@ -156,7 +159,7 @@ const $ = (() => {
     function wait(ms) {
         ms = Number(ms);
         if (ms < 0)
-            throw err('기다릴 시간은 0 이상이어야 합니다.');
+            throw err('기다릴 시간은 0 이상이어야 합니다.', 'InvalidArgument');
         if (c.checks)
             look();
         const end = now() + ms;
@@ -289,8 +292,8 @@ const $ = (() => {
 
     /** object끼리의 == (.NET의 Equals: 값 타입은 같은 타입의 같은 값, 문자열은 내용, 그 외는 참조) */
     function objectEquals(a, b) {
-        if (a === b) return true;
         if (a instanceof JObj) return a.equals(b);
+        if (a === b) return true;
         if (a instanceof JVal) return a.equals(b);
         if (a instanceof JBox) {
             if (b instanceof JBox) return a.t === b.t && a.t.eq(a.v, b.v);
@@ -326,6 +329,21 @@ const $ = (() => {
             this.interfaces = new Set(interfaces);
             this.make = make;
             this.copy = copy;
+            this.eq = this.less = this.hash = this.text = null;
+        }
+        /** 스크립트가 선언한 ==, <, GetHashCode, ToString (없으면 null) */
+        own(eq, less, hash, text) { this.eq = eq; this.less = less; this.hash = hash; this.text = text; }
+        is(t) {
+            if (t.kind === 2) return this.interfaces.has(t);
+            for (let c = this; c !== null; c = c.base) if (c === t) return true;
+            return false;
+        }
+        /** 두 타입이 모두 해당하는 가장 가까운 타입의 연산자 (.NET의 ScriptClass.EqualityOf, LessOf) */
+        common(o, op) {
+            if (this[op] === null || this === o) return this[op];
+            for (let c = this; c !== null; c = c.base) if (o.is(c)) return c[op];
+            for (const i of this.interfaces) if (i[op] !== null && o.is(i)) return i[op];
+            return null;
         }
     }
 
@@ -333,6 +351,10 @@ const $ = (() => {
     /** 스크립트의 객체. 타입마다 만든 생성자 함수가 필드를 채움 ($c: 타입 정보, prototype에 있음) */
     class JObj {
         equals(o) {
+            if (this.$c.eq !== null && o instanceof JObj) {
+                const eq = this.$c.common(o.$c, 'eq');
+                if (eq !== null) return eq(this, o);
+            }
             if (this.$c.kind !== 1) return this === o;
             if (!(o instanceof JObj) || o.$c !== this.$c) return false;
             for (const k of this.$c.keys)
@@ -346,6 +368,7 @@ const $ = (() => {
             if (seen.has(this)) return cls.name + ' { ... }';
             seen.add(this);
             try {
+                if (cls.text !== null) return shown(show(cls.text(this)));
                 let s = cls.name + ' {';
                 for (let i = 0; i < keys.length; i++) {
                     const v = this[keys[i]];
@@ -367,7 +390,7 @@ const $ = (() => {
     // 구조체의 필드 비교 (ScriptObject.FieldEquals): 실수는 ==, object 필드는 Equals
     function fieldEquals(a, b) {
         if (a === null || a === undefined) return b === null || b === undefined;
-        if (a instanceof JObj) return a.$c.kind === 1 ? a.equals(b) : a === b;
+        if (a instanceof JObj) return a.$c.kind === 1 || a.$c.eq !== null ? a.equals(b) : a === b;
         if (a instanceof JBox) return objectEquals(a, b);
         return a === b;
     }
@@ -380,6 +403,9 @@ const $ = (() => {
     const lnorm = (b) => b >= MINB && b <= MAXB ? Number(b) : b;
     const unorm = (b) => b <= MAXB ? Number(b) : b;
     const isZero = (x) => x === 0 || x === 0n;
+    // 계산한 BigInt를 long, ulong으로 (넘치면 오류)
+    const lfit = (b) => { if (b < I64_MIN || b > I64_MAX) throw overflow(); return lnorm(b); };
+    const ufit = (b) => { if (b < 0n || b > 0xFFFFFFFFFFFFFFFFn) throw overflow(); return unorm(b); };
 
     const i32 = {
         div(a, b) { if (b === 0) throw div0(); if (a === -2147483648 && b === -1) throw overflow(); return (a / b) | 0; },
@@ -417,6 +443,20 @@ const $ = (() => {
             return lnorm(x % y);
         },
         neg(a) { return typeof a === 'number' ? 0 - a : lnorm(BigInt.asIntN(64, -a)); },
+        // 넘치면 오류 (위의 것은 unchecked { } 안)
+        addc(a, b) {
+            if (typeof a === 'number' && typeof b === 'number') { const r = a + b; if (Math.abs(r) <= MAX) return r; }
+            return lfit(big(a) + big(b));
+        },
+        subc(a, b) {
+            if (typeof a === 'number' && typeof b === 'number') { const r = a - b; if (Math.abs(r) <= MAX) return r; }
+            return lfit(big(a) - big(b));
+        },
+        mulc(a, b) {
+            if (typeof a === 'number' && typeof b === 'number') { const r = a * b; if (Math.abs(r) <= MAX) return r + 0; }
+            return lfit(big(a) * big(b));
+        },
+        negc(a) { return typeof a === 'number' ? 0 - a : lfit(-a); },
         not(a) { return typeof a === 'number' && a > -MAX ? -a - 1 : lnorm(BigInt.asIntN(64, ~big(a))); },
         and(a, b) { return typeof a === 'number' && typeof b === 'number' && (a | 0) === a && (b | 0) === b ? a & b : lnorm(BigInt.asIntN(64, big(a) & big(b))); },
         or(a, b) { return typeof a === 'number' && typeof b === 'number' && (a | 0) === a && (b | 0) === b ? a | b : lnorm(BigInt.asIntN(64, big(a) | big(b))); },
@@ -455,6 +495,18 @@ const $ = (() => {
             if (typeof a === 'number' && typeof b === 'number') return a % b;
             return unorm(big(a) % big(b));
         },
+        addc(a, b) {
+            if (typeof a === 'number' && typeof b === 'number') { const r = a + b; if (r <= MAX) return r; }
+            return ufit(big(a) + big(b));
+        },
+        subc(a, b) {
+            if (typeof a === 'number' && typeof b === 'number') { const r = a - b; if (r >= 0) return r; throw overflow(); }
+            return ufit(big(a) - big(b));
+        },
+        mulc(a, b) {
+            if (typeof a === 'number' && typeof b === 'number') { const r = a * b; if (r <= MAX) return r; }
+            return ufit(big(a) * big(b));
+        },
         not(a) { return unorm(BigInt.asUintN(64, ~big(a))); },
         and(a, b) { return unorm(big(a) & big(b)); },
         or(a, b) { return unorm(big(a) | big(b)); },
@@ -470,7 +522,7 @@ const $ = (() => {
     // ---------- bigint ----------
     const bitLength = (x) => x === 0n ? 0 : (x < 0n ? -x : x).toString(2).length;
     const SMALL = 2147483647n;
-    const tooBig = () => limitFail(`bigint가 너무 큽니다. (최대 ${c.maxBits}비트)`);
+    const tooBig = () => limitFail(`bigint가 너무 큽니다. (최대 ${c.maxBits}비트)`, 'BigIntSize');
     const ranges = {
         sbyte: [-128n, 127n], byte: [0n, 255n], short: [-32768n, 32767n], ushort: [0n, 65535n],
         int: [-2147483648n, 2147483647n], uint: [0n, 4294967295n],
@@ -513,7 +565,7 @@ const $ = (() => {
     }
     const BigIntLibrary = {
         Pow_2: (x, e) => {
-            if (e < 0) throw err('지수는 0 이상이어야 합니다.');
+            if (e < 0) throw err('지수는 0 이상이어야 합니다.', 'InvalidArgument');
             if (e === 0) return 1n;
             const bits = bitLength(x);
             if (bits > 1) {
@@ -525,7 +577,7 @@ const $ = (() => {
             return x ** BigInt(e);
         },
         ModPow_3: (x, e, m) => {
-            if (e < 0n) throw err('지수는 0 이상이어야 합니다.');
+            if (e < 0n) throw err('지수는 0 이상이어야 합니다.', 'InvalidArgument');
             if (m === 0n) throw div0();
             let result = 1n % m, base = x % m;
             while (e > 0n) {
@@ -543,7 +595,7 @@ const $ = (() => {
             return a;
         },
         Sqrt_1: (x) => {
-            if (x < 0n) throw err('음수의 제곱근은 구할수 없습니다.');
+            if (x < 0n) throw err('음수의 제곱근은 구할수 없습니다.', 'InvalidArgument');
             if (x < 2n) return x;
             let r = 1n << BigInt(Math.floor((bitLength(x) + 1) / 2));
             while (true) {
@@ -556,7 +608,7 @@ const $ = (() => {
         Parse_1: (s) => { const v = parseBig(s); if (v === null) throw format(); return v; },
         TryParse_1: (s) => parseBig(s),
         ToString_2: (x, radix) => {
-            if (radix < 2 || radix > 36) throw err('진법은 2부터 36까지입니다.');
+            if (radix < 2 || radix > 36) throw err('진법은 2부터 36까지입니다.', 'InvalidArgument');
             return x.toString(radix);
         },
     };
@@ -605,15 +657,21 @@ const $ = (() => {
         code: (s) => s.charCodeAt(0),
     };
 
+    /** 복합 대입의 결과를 작은 정수로: 범위를 넘으면 오류 */
+    function fit(x, min, max) {
+        if (x < min || x > max) throw overflow();
+        return typeof x === 'number' ? x : max > MAX ? (min < 0 ? lnorm(x) : unorm(x)) : Number(x);
+    }
+
     function unwrap(x) {
-        if (x === null || x === undefined) throw err('null인 값을 썼습니다.');
+        if (x === null || x === undefined) throw err('null인 값을 썼습니다.', 'NullValue');
         return x;
     }
 
     const box = (v, t) => new JBox(v, t);
     const boxn = (v, t) => v === null ? null : new JBox(v, t);
     const plain = (x) => x instanceof JBox ? x.v : x;
-    const badCast = () => err('값의 타입을 바꿀수 없습니다.');
+    const badCast = () => err('값의 타입을 바꿀수 없습니다.', 'InvalidCast');
 
     /** object → 값 타입 (타입이 다르면 오류) */
     function unbox(o, t) {
@@ -677,9 +735,16 @@ const $ = (() => {
         if (a === b) return 0;
         if (a === null) return -1;
         if (b === null) return 1;
-        throw err('크기를 비교할수 없는 값입니다.');
+        throw err('크기를 비교할수 없는 값입니다.', 'InvalidArgument');
     };
-    const nanSign = () => err('NaN의 부호는 정할수 없습니다.');
+    /** 스크립트의 객체: 선언한 <로 (Comparers.Compare) */
+    const userCmp = (a, b) => {
+        if (a === b || a === null || b === null || !(a instanceof JObj && b instanceof JObj)) return notComparable(a, b);
+        const less = a.$c.common(b.$c, 'less');
+        if (less === null) throw err(`크기를 비교할수 없는 값입니다. ('${a.$c.name}'에 'bool operator<'를 정의하면 비교할수 있습니다)`, 'InvalidArgument');
+        return less(a, b) ? -1 : less(b, a) ? 1 : 0;
+    };
+    const nanSign = () => err('NaN의 부호는 정할수 없습니다.', 'InvalidArgument');
     // 원소 하나의 크기 (메모리 한도, .NET의 Memory.ElementSize와 같음)
     const intBytes = { int: 4, uint: 4, short: 2, ushort: 2, sbyte: 1, byte: 1, long: 8, ulong: 8 };
     function objectCmp(a, b) {
@@ -687,12 +752,12 @@ const $ = (() => {
         if (typeof a === 'string' && typeof b === 'string') return a < b ? -1 : a > b ? 1 : 0;
         if (typeof a === 'boolean' && typeof b === 'boolean') return a === b ? 0 : a ? 1 : -1;
         if (a instanceof JVal && b instanceof JVal && a.compare && a.constructor === b.constructor) return a.compare(b);
-        return notComparable(a, b);
+        return userCmp(a, b);
     }
     function intType(name, def, wrap, opts) {
         return Object.assign({
             name, def, bytes: intBytes[name], eq: (a, b) => a === b, cmp: numCmp, show,
-            add: (a, b) => wrap(a + b), abs: (a) => a < 0 ? wrap(-a) : a, sign: (a) => a < 0 ? -1 : a > 0 ? 1 : 0,
+            add: (a, b) => { const r = a + b; if (wrap(r) !== r) throw overflow(); return r; }, abs: (a) => a < 0 ? wrap(-a) : a, sign: (a) => a < 0 ? -1 : a > 0 ? 1 : 0,
             max: (a, b) => a >= b ? a : b, min: (a, b) => a <= b ? a : b,
             from: (i) => wrap(Number(i)), num: true,
         }, opts);
@@ -705,10 +770,10 @@ const $ = (() => {
         i8: intType('sbyte', 0, (x) => (x << 24) >> 24, { abs: (a) => { if (a === -128) throw overflow(); return a < 0 ? -a : a; } }),
         u8: intType('byte', 0, (x) => x & 0xFF, { abs: (a) => a, sign: (a) => a === 0 ? 0 : 1 }),
         i64: intType('long', 0, (x) => x, {
-            add: i64.add, from: (i) => i,
+            add: i64.addc, from: (i) => i,
             abs: (a) => { if (a === I64_MIN) throw overflow(); return a < 0 ? i64.neg(a) : a; },
         }),
-        u64: intType('ulong', 0, (x) => x, { add: u64.add, abs: (a) => a, sign: (a) => isZero(a) ? 0 : 1, from: (i) => cv.u64(i) }),
+        u64: intType('ulong', 0, (x) => x, { add: u64.addc, abs: (a) => a, sign: (a) => isZero(a) ? 0 : 1, from: (i) => cv.u64(i) }),
         f64: {
             name: 'double', def: 0, bytes: 8, eq: realEq, cmp: realCmp, show: showDouble, num: true,
             add: (a, b) => a + b, abs: Math.abs, max: (a, b) => (a !== a || b !== b) ? NaN : Math.max(a, b), min: (a, b) => (a !== a || b !== b) ? NaN : Math.min(a, b),
@@ -725,7 +790,7 @@ const $ = (() => {
         char: { name: 'char', def: '\0', bytes: 2, eq: (a, b) => a === b, cmp: (a, b) => a < b ? -1 : a > b ? 1 : 0, show },
         string: { name: 'string', def: null, eq: (a, b) => a === b, cmp: (a, b) => a === null ? (b === null ? 0 : -1) : b === null ? 1 : a < b ? -1 : a > b ? 1 : 0, show },
         ref: { name: 'object', def: null, eq: (a, b) => a === b, cmp: notComparable, show },
-        user: { name: 'object', def: null, eq: (a, b) => a === b || (a instanceof JObj && a.equals(b)), cmp: notComparable, show },
+        user: { name: 'object', def: null, eq: (a, b) => a instanceof JObj ? a.equals(b) : a === b, cmp: userCmp, show },
         obj: { name: 'object', def: null, eq: objectEquals, cmp: objectCmp, show },
         // 라이브러리의 값 타입 (KeyValuePair, DateTime 등): 내용으로 비교
         val: {
@@ -752,7 +817,7 @@ const $ = (() => {
     // ---------- 날짜와 시간 (.NET의 TimeOps와 같은 규칙과 메시지) ----------
     const TPMS = 10000n, TPS = 10000000n, TPM = 600000000n, TPH = 36000000000n, TPD = 864000000000n;
     const MAX_DATE = 3155378975999999999n, I64_MAX = 9223372036854775807n;
-    const dateRange = () => err('날짜가 범위를 벗어났습니다.');
+    const dateRange = () => err('날짜가 범위를 벗어났습니다.', 'Overflow');
     const isLeap = (y) => y % 4 === 0 && (y % 100 !== 0 || y % 400 === 0);
     const monthDays = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
     const daysIn = (y, m) => m === 2 && isLeap(y) ? 29 : monthDays[m - 1];
@@ -852,7 +917,7 @@ const $ = (() => {
     }
     function newDate(y, m, d, h, mi, s, ms) {
         if (y < 1 || y > 9999 || m < 1 || m > 12 || d < 1 || d > daysIn(y, m) || h < 0 || h > 23 || mi < 0 || mi > 59 || s < 0 || s > 59 || ms < 0 || ms > 999)
-            throw err('날짜나 시간이 올바르지 않습니다.');
+            throw err('날짜나 시간이 올바르지 않습니다.', 'InvalidArgument');
         return new JDate(BigInt(daysFrom(y, m, d)) * TPD + BigInt(h) * TPH + BigInt(mi) * TPM + BigInt(s) * TPS + BigInt(ms) * TPMS);
     }
     const newSpan = (days, h, mi, s, ms) =>
@@ -863,7 +928,7 @@ const $ = (() => {
     function formatDate(d, format) {
         if (format === null || format === undefined) throw nullRef();
         const p = d.parts(), dow = (p.days + 1) % 7;
-        const bad = () => err('날짜 형식 문자열이 올바르지 않습니다.');
+        const bad = () => err('날짜 형식 문자열이 올바르지 않습니다.', 'InvalidFormat');
         let r = '', i = 0;
         while (i < format.length) {
             const ch = format[i];
@@ -1007,7 +1072,7 @@ const $ = (() => {
         New_6: (y, m, d, h, mi, s) => newDate(y, m, d, h, mi, s, 0),
         New_7: (y, m, d, h, mi, s, ms) => newDate(y, m, d, h, mi, s, ms),
         FromTicks_1: (t) => { const b = BigInt(t); if (b < 0n || b > MAX_DATE) throw dateRange(); return new JDate(b); },
-        Parse_1: (s) => { const r = parseDate(s); if (r === null) throw err('날짜 형식이 올바르지 않습니다.'); return r; },
+        Parse_1: (s) => { const r = parseDate(s); if (r === null) throw err('날짜 형식이 올바르지 않습니다.', 'InvalidFormat'); return r; },
         TryParse_1: (s) => parseDate(s),
         IsLeapYear_1: (y) => { if (y < 1 || y > 9999) throw dateRange(); return isLeap(y); },
         DaysInMonth_2: (y, m) => { if (y < 1 || y > 9999 || m < 1 || m > 12) throw dateRange(); return daysIn(y, m); },
@@ -1052,7 +1117,7 @@ const $ = (() => {
         FromMinutes_1: (v) => spanOf(v, 600000000),
         FromSeconds_1: (v) => spanOf(v, 10000000),
         FromMilliseconds_1: (v) => spanOf(v, 10000),
-        Parse_1: (s) => { const r = parseSpan(s); if (r === null) throw err('시간 간격 형식이 올바르지 않습니다.'); return r; },
+        Parse_1: (s) => { const r = parseSpan(s); if (r === null) throw err('시간 간격 형식이 올바르지 않습니다.', 'InvalidFormat'); return r; },
         TryParse_1: (s) => parseSpan(s),
         Days_1: (t) => Number(t.t / TPD),
         Hours_1: (t) => Number(t.t / TPH % 24n),
@@ -1177,9 +1242,10 @@ const $ = (() => {
     const byFunction = (f) => (later, earlier) => f(later, earlier) < 0;
 
     function range(t, start, count) {
-        if (count < 0) throw err('개수는 0 이상이어야 합니다.');
+        if (count < 0) throw err('개수는 0 이상이어야 합니다.', 'InvalidArgument');
         limitCount(Number(count));
-        const n = Number(count), s = typeof start === 'bigint' ? start : start;
+        const n = Number(count), s = start;
+        if (n > 0) t.add(s, t.from(n - 1));
         const result = new Array(n);
         if (t === T.i64 && typeof s === 'number' && s + n <= MAX) {
             for (let i = 0; i < n; i++) result[i] = s + i;
@@ -1192,9 +1258,9 @@ const $ = (() => {
     const newList = (t, items) => t.float ? floats(items) : items;
 
     // ---------- 크기 상한 (Library.Limits와 같은 메시지, 잡을수 없음) ----------
-    const limitFail = (message) => new JyunoFailure(message, 'limit');
-    function limitLength(n) { if (n > c.maxString) throw limitFail(`문자열이 너무 깁니다. (최대 ${c.maxString}자)`); }
-    function limitCount(n) { if (n > c.maxCount) throw limitFail(`원소가 너무 많습니다. (최대 ${c.maxCount}개)`); }
+    const limitFail = (message, code) => new JyunoFailure(message, 'limit', undefined, false, code);
+    function limitLength(n) { if (n > c.maxString) throw limitFail(`문자열이 너무 깁니다. (최대 ${c.maxString}자)`, 'StringLength'); }
+    function limitCount(n) { if (n > c.maxCount) throw limitFail(`원소가 너무 많습니다. (최대 ${c.maxCount}개)`, 'ItemCount'); }
     const checkedString = (s) => { limitLength(s.length); return s; };
 
     // ---------- 메모리 한도 (Execution.Memory와 같은 계산과 메시지) ----------
@@ -1227,7 +1293,7 @@ const $ = (() => {
         if (c.maxMemory > 0 && (c.memory += bytes) > c.maxMemory)
             throw memoryFail();
     }
-    const memoryFail = () => limitFail(`메모리 한도를 넘었습니다. (한도 ${c.maxMemory}바이트)`);
+    const memoryFail = () => new JyunoFailure(`메모리 한도를 넘었습니다. (한도 ${c.maxMemory}바이트)`, 'limit', undefined, true, 'Memory');
     /** 만든 값의 크기를 셈 (그대로 돌려줌) */
     function track(x, shape, unit) {
         if (c.maxMemory > 0 && x !== null && x !== undefined) charge(sizeOf(shape, countOf(x, shape), unit));
@@ -1248,6 +1314,8 @@ const $ = (() => {
         return id;
     }
     let nanKeys = 0;
+    // encKey가 만든 글이 해시일 뿐인지 (안에 ==를 선언한 객체가 있음)
+    let loosely = false;
     /**
      * 값으로 비교하는 키의 문자열. inStruct: 구조체의 필드 (ScriptObject.FieldEquals처럼 NaN은 자신과도 다르므로
      * NaN이 든 구조체 키는 매번 다른 문자열: 같은 키로 합쳐지지 않고 다시 찾을수도 없음 (.NET과 같음))
@@ -1261,6 +1329,11 @@ const $ = (() => {
             case 'bigint': return 'b' + k;
         }
         if (k instanceof JBox) return 'x' + k.t.name + ':' + encKey(k.v, inStruct);
+        // ==를 선언한 타입: 같은 글이라고 같은 키는 아니므로 자리에서 ==로 확인
+        if (k instanceof JObj && k.$c.eq !== null) {
+            loosely = true;
+            return 'h' + (k.$c.hash === null ? 0 : k.$c.hash(k));
+        }
         if (k instanceof JObj && k.$c.kind === 1) {
             let s = 'S' + idOf(k.$c) + '(';
             for (const f of k.$c.keys) s += encKey(k[f], true) + ',';
@@ -1269,18 +1342,32 @@ const $ = (() => {
         if (k instanceof JVal && k.key) return 'v' + k.key();
         return 'o' + idOf(k);
     }
-    const byValue = (k) => k instanceof JBox || (k instanceof JObj && k.$c.kind === 1) || (k instanceof JVal && k.key);
+    const byValue = (k) => k instanceof JBox || (k instanceof JObj && (k.$c.kind === 1 || k.$c.eq !== null)) || (k instanceof JVal && k.key);
     /**
      * .NET Dictionary/HashSet의 자리: 넣은 순서로 돌고, 지운 자리는 다음에 넣는 것이 (가장 최근에 지운 자리부터) 다시 씀
      */
     class Slots {
         constructor() { this.clear(); }
-        clear() { this.k = []; this.v = []; this.live = []; this.free = []; this.count = 0; this.m = new Map(); this.e = null; }
+        clear() { this.k = []; this.v = []; this.live = []; this.free = []; this.count = 0; this.m = new Map(); this.e = null; this.h = null; }
         where(k) {
-            if (byValue(k)) { if (this.e === null) this.e = new Map(); return [this.e, encKey(k)]; }
-            return [this.m, k];
+            if (!byValue(k)) return [this.m, k];
+            const outer = loosely;
+            loosely = false;
+            const key = encKey(k), hash = loosely;
+            loosely = outer;
+            // h: 해시 → 자리들 (==로 확인)
+            if (hash) { if (this.h === null) this.h = new Map(); return [this.h, key]; }
+            if (this.e === null) this.e = new Map();
+            return [this.e, key];
         }
-        index(k) { const [m, key] = this.where(k); const i = m.get(key); return i === undefined ? -1 : i; }
+        index(k) { const [m, key] = this.where(k); return this.find(m, key, k); }
+        find(m, key, k) {
+            const i = m.get(key);
+            if (i === undefined) return -1;
+            if (m !== this.h) return i;
+            for (const j of i) if (objectEquals(this.k[j], k)) return j;
+            return -1;
+        }
         add(k, v) {
             limitCount(this.count + 1);
             let i;
@@ -1288,13 +1375,17 @@ const $ = (() => {
             else { i = this.k.length; this.k.push(undefined); this.v.push(undefined); this.live.push(false); }
             this.k[i] = k; this.v[i] = v; this.live[i] = true; this.count++;
             const [m, key] = this.where(k);
-            m.set(key, i);
+            if (m !== this.h) m.set(key, i);
+            else if (m.has(key)) m.get(key).push(i);
+            else m.set(key, [i]);
         }
         remove(k) {
             const [m, key] = this.where(k);
-            const i = m.get(key);
-            if (i === undefined) return false;
-            m.delete(key);
+            const i = this.find(m, key, k);
+            if (i < 0) return false;
+            const all = m === this.h ? m.get(key) : null;
+            if (all !== null && all.length > 1) all.splice(all.indexOf(i), 1);
+            else m.delete(key);
             this.k[i] = undefined; this.v[i] = undefined; this.live[i] = false;
             this.free.push(i);
             this.count--;
@@ -1304,8 +1395,8 @@ const $ = (() => {
         values() { const r = []; for (let i = 0; i < this.k.length; i++) if (this.live[i]) r.push(this.v[i]); return r; }
     }
     const coll = (x) => { if (x === null || x === undefined) throw nullRef(); return x; };
-    const noKey = (t, k) => err(`키 '${t.show(k)}'이(가) 없습니다.`);
-    const nk = (k) => { if (k === null || k === undefined) throw err('키는 null일수 없습니다.'); return k; };
+    const noKey = (t, k) => err(`키 '${t.show(k)}'이(가) 없습니다.`, 'NotFound');
+    const nk = (k) => { if (k === null || k === undefined) throw err('키는 null일수 없습니다.', 'NullValue'); return k; };
 
     class JDict extends JVal {
         constructor(tk, tv) { super(); this.tk = tk; this.tv = tv; this.s = new Slots(); }
@@ -1345,7 +1436,7 @@ const $ = (() => {
         items() { return this.a.slice(this.h); }
         show() { return showItems(this.t, this.items()); }
         dequeue() {
-            if (this.count === 0) throw err('큐가 비어 있습니다.');
+            if (this.count === 0) throw err('큐가 비어 있습니다.', 'EmptyCollection');
             const x = this.a[this.h];
             this.a[this.h++] = undefined;
             if (this.h > 32 && this.h * 2 > this.a.length) { this.a = this.a.slice(this.h); this.h = 0; }
@@ -1374,7 +1465,7 @@ const $ = (() => {
             }
             h[i] = n;
         }
-        top() { if (this.h.length === 0) throw err('우선순위 큐가 비어 있습니다.'); return this.h[0]; }
+        top() { if (this.h.length === 0) throw err('우선순위 큐가 비어 있습니다.', 'EmptyCollection'); return this.h[0]; }
         pop() {
             const top = this.top(), h = this.h, last = h.pop();
             if (h.length > 0) {
@@ -1410,7 +1501,7 @@ const $ = (() => {
             FromLists_2: (tk, tv, ks, vs) => { const d = new JDict(tk, tv); for (let i = 0; i < ks.length; i++) d.set(ks[i], vs[i]); return d; },
             Get_2: (tk, tv, d, k) => coll(d).get(k),
             Set_3: (tk, tv, d, k, v) => { const n = coll(d).s.count; d.set(k, v); if (c.maxMemory > 0 && d.s.count > n) charge(dictEntry(tk, tv)); },
-            Add_3: (tk, tv, d, k, v) => { if (coll(d).s.index(nk(k)) >= 0) throw err(`키 '${tk.show(k)}'이(가) 이미 있습니다.`); d.s.add(k, v); if (c.maxMemory > 0) charge(dictEntry(tk, tv)); },
+            Add_3: (tk, tv, d, k, v) => { if (coll(d).s.index(nk(k)) >= 0) throw err(`키 '${tk.show(k)}'이(가) 이미 있습니다.`, 'DuplicateKey'); d.s.add(k, v); if (c.maxMemory > 0) charge(dictEntry(tk, tv)); },
             TryAdd_3: (tk, tv, d, k, v) => { if (coll(d).s.index(nk(k)) >= 0) return false; d.s.add(k, v); if (c.maxMemory > 0) charge(dictEntry(tk, tv)); return true; },
             Remove_2: (tk, tv, d, k) => coll(d).s.remove(nk(k)),
             ContainsKey_2: (tk, tv, d, k) => coll(d).s.index(nk(k)) >= 0,
@@ -1448,7 +1539,7 @@ const $ = (() => {
             New_0: (t) => new JQueue(t),
             Enqueue_2: (t, q, x) => { limitCount(coll(q).count + 1); if (c.maxMemory > 0) charge(bytesOf(t)); q.a.push(x); },
             Dequeue_1: (t, q) => coll(q).dequeue(),
-            Peek_1: (t, q) => { if (coll(q).count === 0) throw err('큐가 비어 있습니다.'); return q.a[q.h]; },
+            Peek_1: (t, q) => { if (coll(q).count === 0) throw err('큐가 비어 있습니다.', 'EmptyCollection'); return q.a[q.h]; },
             Count_1: (t, q) => coll(q).count,
             Contains_2: (t, q, x) => includes(t, coll(q).items(), x),
             Clear_1: (t, q) => { coll(q).a = []; q.h = 0; },
@@ -1458,8 +1549,8 @@ const $ = (() => {
         StackLibrary: {
             New_0: (t) => new JStack(t),
             Push_2: (t, s, x) => { limitCount(coll(s).a.length + 1); if (c.maxMemory > 0) charge(bytesOf(t)); s.a.push(x); },
-            Pop_1: (t, s) => { if (coll(s).a.length === 0) throw err('스택이 비어 있습니다.'); return s.a.pop(); },
-            Peek_1: (t, s) => { if (coll(s).a.length === 0) throw err('스택이 비어 있습니다.'); return s.a[s.a.length - 1]; },
+            Pop_1: (t, s) => { if (coll(s).a.length === 0) throw err('스택이 비어 있습니다.', 'EmptyCollection'); return s.a.pop(); },
+            Peek_1: (t, s) => { if (coll(s).a.length === 0) throw err('스택이 비어 있습니다.', 'EmptyCollection'); return s.a[s.a.length - 1]; },
             Count_1: (t, s) => coll(s).a.length,
             Contains_2: (t, s, x) => includes(t, coll(s).a, x),
             Clear_1: (t, s) => { coll(s).a = []; },
@@ -1488,7 +1579,7 @@ const $ = (() => {
     }
     const J_NULL = new JJson(0, null), J_TRUE = new JJson(1, true), J_FALSE = new JJson(1, false);
     const jsonKinds = ['null', 'bool', 'number', 'string', 'array', 'object'];
-    const tooDeep = () => err(`Json이 너무 깊습니다. (최대 ${c.maxJsonDepth}단계)`);
+    const tooDeep = () => err(`Json이 너무 깊습니다. (최대 ${c.maxJsonDepth}단계)`, 'InvalidArgument');
 
     function jsonParse(s) {
         if (s === null || s === undefined) throw nullRef();
@@ -1500,7 +1591,7 @@ const $ = (() => {
                 if (s.charCodeAt(k) === 10) { line++; col = 1; }
                 else col++;
             }
-            return err(`Json 형식이 올바르지 않습니다: ${reason} (${line}줄 ${col}칸)`);
+            return err(`Json 형식이 올바르지 않습니다: ${reason} (${line}줄 ${col}칸)`, 'InvalidFormat');
         };
         const display = (ch) => { const x = ch.charCodeAt(0); return x < 0x20 ? '\\u' + x.toString(16).toUpperCase().padStart(4, '0') : ch; };
         const unexpected = (at) => at >= n ? fail('Json이 중간에 끝났습니다', at) : fail(`'${display(s[at])}'을(를) 예상하지 못했습니다`, at);
@@ -1650,10 +1741,10 @@ const $ = (() => {
 
     /** 값 → Json 문자열 (JSON.stringify의 모양, 숫자는 출력과 같은 모양). t: 값의 타입 (float인지) */
     function jsonWrite(value, indent, t) {
-        if (indent < 0 || indent > 10) throw err('들여쓰기는 0부터 10까지입니다.');
+        if (indent < 0 || indent > 10) throw err('들여쓰기는 0부터 10까지입니다.', 'InvalidArgument');
         const max = c.maxJsonDepth;
         let out = '', count = 0;
-        const tooLong = () => limitFail(`문자열이 너무 깁니다. (최대 ${c.maxString}자)`);
+        const tooLong = () => limitFail(`문자열이 너무 깁니다. (최대 ${c.maxString}자)`, 'StringLength');
         const nl = (depth) => '\n' + ' '.repeat(depth * indent);
         const open = (ch, depth) => { if (depth + 1 > max) throw tooDeep(); out += ch; };
         const close = (ch, n, depth) => { if (n > 0 && indent > 0) out += nl(depth); out += ch; };
@@ -1722,10 +1813,10 @@ const $ = (() => {
                 case 'string': quote(v); return;
                 case 'bigint': out += v.toString(); return;
                 case 'number':
-                    if (!Number.isFinite(v)) throw err('Json에는 NaN과 Infinity를 쓸수 없습니다.');
+                    if (!Number.isFinite(v)) throw err('Json에는 NaN과 Infinity를 쓸수 없습니다.', 'InvalidArgument');
                     out += f ? showFloat(v) : showDouble(v);
                     return;
-                case 'function': throw err('함수는 Json으로 바꿀수 없습니다.');
+                case 'function': throw err('함수는 Json으로 바꿀수 없습니다.', 'InvalidArgument');
             }
             if (v instanceof JBox) { count--; write(v.v, depth, !!v.t.float); return; }
             if (v instanceof JJson) { json(v, depth); return; }
@@ -1758,7 +1849,7 @@ const $ = (() => {
             if (v instanceof JSet) { items(v.s.keys(), depth, !!v.t.float); return; }
             if (v instanceof JQueue || v instanceof JStack || v instanceof JPQueue) { items(v.items(), depth, !!v.t.float); return; }
             if (v instanceof ErrorValue) { quote(v.Message); return; }
-            throw err('이 값은 Json으로 바꿀수 없습니다.');
+            throw err('이 값은 Json으로 바꿀수 없습니다.', 'InvalidArgument');
         }
         write(value, 0, !!(t && t.float));
         return out;
@@ -1820,7 +1911,7 @@ const $ = (() => {
     }
     /** 모양을 따라 읽음. path: 지금 읽는 자리 ($.Items[2]처럼 오류 메시지에 넣음) */
     function jsonRead(j, s, path) {
-        const fail = (message) => err(path.length === 0 ? message : '$' + path.join('') + ': ' + message);
+        const fail = (message) => err(path.length === 0 ? message : '$' + path.join('') + ': ' + message, 'InvalidFormat');
         const mismatch = () => fail(`Json의 ${jsonDescribe(j)}을(를) '${s.n}'(으)로 바꿀수 없습니다.`);
         const at = (part, x, shape) => { path.push(part); const v = jsonRead(x, shape, path); path.pop(); return v; };
         switch (s.k) {
@@ -1886,8 +1977,8 @@ const $ = (() => {
         throw fail(`'${s.n}'은(는) Json에서 읽을수 없습니다.`);
     }
     const jnn = (j) => { if (j === null || j === undefined) throw nullRef(); return j; };
-    const jobj = (j) => { if (jnn(j).k !== 5) throw err('Json 값이 객체가 아닙니다.'); return j; };
-    const jitems = (j) => { if (jnn(j).k !== 4 && j.k !== 5) throw err('Json 값이 배열이나 객체가 아닙니다.'); return j.v; };
+    const jobj = (j) => { if (jnn(j).k !== 5) throw err('Json 값이 객체가 아닙니다.', 'InvalidCast'); return j; };
+    const jitems = (j) => { if (jnn(j).k !== 4 && j.k !== 5) throw err('Json 값이 배열이나 객체가 아닙니다.', 'InvalidCast'); return j.v; };
     // 메모리 한도: 읽은 값의 크기는 글자 하나에 8바이트로 어림 (.NET과 같음)
     const jsonCharge = (s) => { if (c.maxMemory > 0 && typeof s === 'string') charge(8 * s.length + 32); return s; };
     const JsonLibrary = {
@@ -1901,12 +1992,12 @@ const $ = (() => {
         IsNull_1: (j) => jnn(j).k === 0,
         Item_2: (j, x) => {
             if (typeof x === 'number') {
-                if (jnn(j).k !== 4) throw err('Json 값이 배열이 아닙니다.');
+                if (jnn(j).k !== 4) throw err('Json 값이 배열이 아닙니다.', 'InvalidCast');
                 if (x < 0 || x >= j.v.length) throw index();
                 return j.v[x];
             }
             const at = jobj(j).index.get(nk(x));
-            if (at === undefined) throw err(`키 '${x}'이(가) 없습니다.`);
+            if (at === undefined) throw err(`키 '${x}'이(가) 없습니다.`, 'NotFound');
             return j.v[at];
         },
         Get_2: (j, key) => { const at = jobj(j).index.get(nk(key)); return at === undefined ? null : j.v[at]; },
@@ -1923,7 +2014,7 @@ const $ = (() => {
     };
 
     // ---------- 서식 (TextFormat과 같은 규칙: 정확한 십진수로 계산) ----------
-    const badFmt = () => err('서식 문자열이 올바르지 않습니다.');
+    const badFmt = () => err('서식 문자열이 올바르지 않습니다.', 'InvalidFormat');
     const f64v = new DataView(new ArrayBuffer(8));
     const p10 = (k) => 10n ** BigInt(k);
     /** 숫자 → { neg, digits(BigInt), exp, integral, bits } (|값| = digits × 10^exp), 숫자가 아니면 null */
@@ -2114,7 +2205,7 @@ const $ = (() => {
                 j = end;
             }
             if (j >= format.length || format[j] !== '}') throw badFmt();
-            if (index >= args.length) throw err(`서식의 인자 번호 ${index}이(가) 범위를 벗어났습니다.`);
+            if (index >= args.length) throw err(`서식의 인자 번호 ${index}이(가) 범위를 벗어났습니다.`, 'IndexOutOfRange');
             let text = formatValue(args[index][0], args[index][1], spec);
             const width = Math.abs(align);
             limitLength(sb.length + Math.max(width, text.length));
@@ -2173,7 +2264,7 @@ const $ = (() => {
     }
     /** UTF-8 → 문자열 (틀린 바이트가 있으면 오류) */
     function utf8Decode(b) {
-        const bad = () => err('UTF-8 형식이 올바르지 않습니다.');
+        const bad = () => err('UTF-8 형식이 올바르지 않습니다.', 'InvalidFormat');
         const units = [], parts = [];
         for (let i = 0; i < b.length;) {
             const x = b[i];
@@ -2213,7 +2304,7 @@ const $ = (() => {
             return parts.join('');
         },
         Decode_1: (text) => {
-            const s = str(text), bad = () => err('Base64 형식이 올바르지 않습니다.');
+            const s = str(text), bad = () => err('Base64 형식이 올바르지 않습니다.', 'InvalidFormat');
             if (s.length % 4 !== 0) throw bad();
             const pad = s.endsWith('==') ? 2 : s.endsWith('=') ? 1 : 0;
             const out = new Uint8Array(s.length / 4 * 3 - pad);
@@ -2418,7 +2509,7 @@ const $ = (() => {
     }
 
     // ---------- Convert 보강 ----------
-    const checkRadix = (radix) => { if (radix < 2 || radix > 36) throw err('진법은 2부터 36까지입니다.'); };
+    const checkRadix = (radix) => { if (radix < 2 || radix > 36) throw err('진법은 2부터 36까지입니다.', 'InvalidArgument'); };
     function parseRadix(s, radix) {
         checkRadix(radix);
         const t = trimEnd(trimStart(str(s)));
@@ -2445,10 +2536,10 @@ const $ = (() => {
     }
 
     // ---------- F#의 Array 모듈 (Library/ArrayModule.cs와 같은 규칙, 순서, 메시지) ----------
-    const emptyArray = () => err('빈 배열입니다.');
-    const notFound = () => err('조건에 맞는 원소가 없습니다.');
-    const negativeCount = () => err('개수는 0 이상이어야 합니다.');
-    function sameLength(a, b) { if (a !== b) throw err('배열의 길이가 다릅니다.'); }
+    const emptyArray = () => err('빈 배열입니다.', 'EmptyCollection');
+    const notFound = () => err('조건에 맞는 원소가 없습니다.', 'NotFound');
+    const negativeCount = () => err('개수는 0 이상이어야 합니다.', 'InvalidArgument');
+    function sameLength(a, b) { if (a !== b) throw err('배열의 길이가 다릅니다.', 'InvalidArgument'); }
     function alloc(t, n, v) {
         if (n < 0) throw negativeCount();
         limitCount(n);
@@ -2498,7 +2589,7 @@ const $ = (() => {
     // 난수 (next n은 0 이상 n 미만)
     const byRandom = (rf) => (n) => {
         const r = rf();
-        if (!(r >= 0 && r < 1)) throw err('난수 함수는 0 이상 1 미만의 값을 돌려줘야 합니다.');
+        if (!(r >= 0 && r < 1)) throw err('난수 함수는 0 이상 1 미만의 값을 돌려줘야 합니다.', 'InvalidArgument');
         return Math.floor(r * n);
     };
     const withRandom = (r) => { nn(r); return (n) => r.next(n); };
@@ -2514,7 +2605,7 @@ const $ = (() => {
     }
     function randomSample(t, a, n, next) {
         if (n < 0) throw negativeCount();
-        if (n > list(a).length) throw err('개수가 배열의 길이보다 큽니다.');
+        if (n > list(a).length) throw err('개수가 배열의 길이보다 큽니다.', 'InvalidArgument');
         const pool = a.slice();
         for (let i = 0; i < n; i++) {
             const j = i + next(pool.length - i), x = pool[i];
@@ -2561,7 +2652,7 @@ const $ = (() => {
         Set_3: (t, a, i, v) => set(a, i, v),
         Head_1: (t, a) => { if (list(a).length === 0) throw emptyArray(); return a[0]; },
         Last_1: (t, a) => { if (list(a).length === 0) throw emptyArray(); return a[a.length - 1]; },
-        ExactlyOne_1: (t, a) => { if (list(a).length !== 1) throw err('배열의 원소가 하나가 아닙니다.'); return a[0]; },
+        ExactlyOne_1: (t, a) => { if (list(a).length !== 1) throw err('배열의 원소가 하나가 아닙니다.', 'InvalidArgument'); return a[0]; },
         ...ArrayOptions,
         Tail_1: (t, a) => { if (list(a).length === 0) throw emptyArray(); return newList(t, a.slice(1)); },
         Append_2: (t, a, b) => { limitCount(list(a).length + list(b).length); return newList(t, a.concat(b)); },
@@ -2592,13 +2683,13 @@ const $ = (() => {
             return tup([T.ref, T.ref], newList(t, a.slice(0, i)), newList(t, a.slice(i)));
         },
         ChunkBySize_2: (t, a, size) => {
-            if (size <= 0) throw err('크기는 1 이상이어야 합니다.');
+            if (size <= 0) throw err('크기는 1 이상이어야 합니다.', 'InvalidArgument');
             const r = [];
             for (let i = 0; i < list(a).length; i += size) r.push(newList(t, a.slice(i, i + size)));
             return r;
         },
         SplitInto_2: (t, a, count) => {
-            if (count <= 0) throw err('개수는 1 이상이어야 합니다.');
+            if (count <= 0) throw err('개수는 1 이상이어야 합니다.', 'InvalidArgument');
             const n = list(a).length, parts = Math.min(count, n), r = [];
             if (parts === 0) return r;
             const size = Math.floor(n / parts), extra = n % parts;
@@ -2611,7 +2702,7 @@ const $ = (() => {
             return r;
         },
         Windowed_2: (t, a, size) => {
-            if (size <= 0) throw err('크기는 1 이상이어야 합니다.');
+            if (size <= 0) throw err('크기는 1 이상이어야 합니다.', 'InvalidArgument');
             const n = list(a).length;
             if (size > n) return [];
             limitCount((n - size + 1) * size);
@@ -2659,7 +2750,7 @@ const $ = (() => {
             const n = list(a).length, r = new Array(n), seen = new Array(n).fill(false);
             for (let i = 0; i < n; i++) {
                 const j = f(i);
-                if (j < 0 || j >= n || seen[j]) throw err('순열이 아닙니다.');
+                if (j < 0 || j >= n || seen[j]) throw err('순열이 아닙니다.', 'InvalidArgument');
                 seen[j] = true;
                 r[j] = a[i];
             }
@@ -2938,13 +3029,13 @@ const $ = (() => {
                 for (let i = 0; i < n; i++) s = shown(s + (i > 0 && sep !== null ? sep : '') + t.show(items[i]));
                 return s;
             },
-            Repeat_2: (s, n) => { if (n < 0) throw err('반복 횟수는 0 이상이어야 합니다.'); limitLength(str(s).length * n); return s.repeat(n); },
+            Repeat_2: (s, n) => { if (n < 0) throw err('반복 횟수는 0 이상이어야 합니다.', 'InvalidArgument'); limitLength(str(s).length * n); return s.repeat(n); },
             Contains_2: (s, v) => str(s).indexOf(str(v)) >= 0,
             StartsWith_2: (s, v) => str(s).startsWith(str(v)),
             EndsWith_2: (s, v) => str(s).endsWith(str(v)),
             IndexOf_2: (s, v) => str(s).indexOf(str(v)),
             LastIndexOf_2: (s, v) => str(s).lastIndexOf(str(v)),
-            Replace_3: (s, a, b) => { if (str(a) === '') throw err('바꿀 문자열이 비어 있습니다.'); return str(s).split(a).join(b === null ? '' : b); },
+            Replace_3: (s, a, b) => { if (str(a) === '') throw err('바꿀 문자열이 비어 있습니다.', 'InvalidArgument'); return str(s).split(a).join(b === null ? '' : b); },
             Substring_2: (s, start) => { if (start < 0 || start > str(s).length) throw index(); return s.slice(start); },
             Substring_3: (s, start, n) => { if (start < 0 || n < 0 || start + n > str(s).length) throw index(); return s.substr(start, n); },
             ToUpper_1: (s) => mapChars(str(s), upperChar),
@@ -3074,13 +3165,13 @@ const $ = (() => {
                 const d = new JDict(k, v);
                 for (const x of l) {
                     const key = nk(fk(x)), value = fv(x);
-                    if (d.s.index(key) >= 0) throw err(`키 '${k.show(key)}'이(가) 이미 있습니다.`);
+                    if (d.s.index(key) >= 0) throw err(`키 '${k.show(key)}'이(가) 이미 있습니다.`, 'DuplicateKey');
                     d.s.add(key, value);
                 }
                 return d;
             },
             ToHashSet_1: (t, l) => { list(l); const s = new JSet(t); for (const x of l) s.add(x); return s; },
-            Find_2: (t, l, f) => { list(l); for (let i = 0; i < l.length; i++) if (f(l[i])) return l[i]; throw err('조건에 맞는 원소가 없습니다.'); },
+            Find_2: (t, l, f) => { list(l); for (let i = 0; i < l.length; i++) if (f(l[i])) return l[i]; throw err('조건에 맞는 원소가 없습니다.', 'NotFound'); },
             RemoveAll_2: (t, l, f) => {
                 list(l);
                 const keep = [];
@@ -3217,7 +3308,8 @@ const $ = (() => {
     // ---------- 실행 ----------
     /**
      * 프로그램을 실행. io: { write(text), readLine() → string|null, host: { '이름': 함수 }, callDepthLimit, memoryLimit }.
-     * 결과: { status: 'ok', value, text, memory } 또는 { status: 'error'|'throw'|'limit', message, line, file, value, memory } (memory: 만든 값의 어림 크기, 바이트)
+     * 결과: { status: 'ok', value, text, memory } 또는 { status: 'error'|'throw'|'limit'|'host', code, message, line, file, value, memory }
+     * (code: 오류의 종류, .NET의 JyunoErrorCode의 이름. memory: 만든 값의 어림 크기, 바이트)
      */
     function run(io, files, program, limit, limits) {
         c.io = io;
@@ -3249,12 +3341,12 @@ const $ = (() => {
                 catch (e2) { f = failure(e2); }
             }
             const status = f.kind === 'thrown' ? 'throw' : f.kind === 'limit' ? 'limit' : f.kind === 'host' ? 'host' : 'error';
-            return { status, message: f.message, line, file, value: plain(f.value), error: f.native || f, memory: c.memory };
+            return { status, code: f.code, message: f.message, line, file, value: plain(f.value), error: f.native || f, memory: c.memory };
         }
     }
 
     return {
-        c, L, T, show, showFloat, concat, concatStrings, objectEquals, i32, u32, i64, u64, cv, unwrap, unbox, unboxn, cast, toIndex,
+        c, L, T, show, showFloat, concat, concatStrings, objectEquals, i32, u32, i64, u64, cv, fit, unwrap, unbox, unboxn, cast, toIndex,
         floats, enter, slowTick, tick, back, deep, pushTtl, popTtl, isTtlOf, thrown, raise, failure, catchValue, box, boxn, plain, err, div0,
         importUnit, host, run, nullRef, JClass, define, nn, copyValue, JVal, bi, S, track,
     };

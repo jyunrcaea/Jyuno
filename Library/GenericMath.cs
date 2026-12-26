@@ -5,7 +5,7 @@ namespace Jyuno.Library;
 /// netstandard2.1 빌드에는 System.Numerics의 그 인터페이스가 없어서 Jyuno가 대신 이름과 규칙을 가집니다 (polyfill).
 /// 어느 빌드에서든 같은 타입이 같은 제약을 만족합니다 (.NET 7+의 기본 숫자 타입이 구현하는 인터페이스와 같음).
 /// </summary>
-public static class GenericMath
+internal static class GenericMath
 {
     /// <summary>제약으로 쓸수 있는 이름 (<c>INumber</c>나 <c>INumber&lt;T&gt;</c>로 씀)</summary>
     public static readonly IReadOnlyList<string> Names = new[] {

@@ -1,4 +1,5 @@
-﻿using Jyuno.Execution;
+﻿#pragma warning disable JYUNO002 // 어림 크기 계산(Memory)을 직접 확인
+using Jyuno.Execution;
 
 namespace Jyuno.Tests;
 
@@ -157,6 +158,38 @@ public class MemoryLimitTests
             return 1
             """ , rt => { rt.MemoryLimit = 100000; rt.AddLibrary(JyunoLibrary.Thread); });
         Assert.Equal(message , e.Message);
+    }
+
+    /// <summary>finally가 값을 또 만들어서 한도가 소용없어지지 않게 (호출 깊이의 한도와 같음). 메인이 알려주길 기다리던 스레드도 끝남</summary>
+    [Fact]
+    public void FinallyIsSkipped()
+    {
+        const string code = """
+            using Jyuno
+            List<string> all
+            try { while true { all.Add (String.Repeat "a" 1000) } } catch { Console.WriteLine "catch" } finally { Console.WriteLine "finally" }
+            """;
+        void check(Func<Runtime , object?> run , Runtime rt)
+        {
+            var output = new StringWriter();
+            rt.Out = output;
+            rt.MemoryLimit = 100000;
+            Assert.Equal(message , Assert.Throws<JyunoLimitException>(() => run(rt)).Message);
+            Assert.Equal("" , output.ToString());
+        }
+        foreach (var mode in J.Modes)
+            check(rt => rt.Run(code , mode) , J.NewRuntime());
+        check(rt => AotCompiler.Run(rt , code) , J.NewRuntime());
+        if (J.RunJs(code , limit(100000)) is { } js)
+            Assert.Equal(("limit", "") , (js.Status, js.Output));
+        J.Throws<JyunoLimitException>("""
+            using Jyuno
+            go = false
+            t = Thread { while !go { Wait 5 } }
+            t.Run
+            List<string> all
+            try { while true { all.Add (String.Repeat "a" 1000) } } finally { go = true }
+            """ , rt => { rt.MemoryLimit = 100000; rt.AddLibrary(JyunoLibrary.Thread); });
     }
 
     [Fact]

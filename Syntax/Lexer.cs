@@ -1,4 +1,5 @@
-﻿using System.Globalization;
+﻿using System.Diagnostics.CodeAnalysis;
+using System.Globalization;
 using System.Text;
 
 namespace Jyuno.Syntax;
@@ -9,13 +10,21 @@ namespace Jyuno.Syntax;
 /// 줄이 연산자, 쉼표, 여는 괄호로 끝나면 다음 줄에 이어진 것으로 봅니다. <c>;</c>도 문장 구분입니다.
 /// <c>switch 값 [ ... ]</c>의 대괄호 안에서는 줄바꿈이 케이스를 나눕니다.
 /// </summary>
+[Experimental("JYUNO001")]
 public sealed class Lexer
 {
-    public static readonly HashSet<string> Keywords = new() {
+    /// <summary>아직 뜻이 없지만 나중에 문법이 될수 있어서 이름으로 쓰지 못하게 예약한 단어</summary>
+    public static readonly HashSet<string> Reserved = new() {
+        "is", "as", "static", "abstract", "async", "await", "do", "when", "where",
+        "public", "protected", "override", "params", "ref", "out", "record", "event",
+    };
+
+    /// <summary>이름으로 쓸수 없는 단어 (<see cref="Reserved"/> 포함)</summary>
+    public static readonly HashSet<string> Keywords = new(Reserved) {
         "if", "else", "while", "repeat", "for", "in", "break", "continue", "return", "throw",
         "try", "catch", "finally", "ttl", "yield", "lock", "using", "import", "namespace", "const", "constexpr",
         "auto", "void", "true", "false", "null",
-        "class", "struct", "interface", "base", "this", "operator", "private", "enum", "switch",
+        "class", "struct", "interface", "base", "this", "operator", "private", "enum", "switch", "unchecked",
         "sbyte", "byte", "short", "ushort", "int", "uint", "long", "ulong",
         "float", "double", "decimal", "char", "bool", "string", "object", "bigint",
     };
@@ -57,7 +66,7 @@ public sealed class Lexer
         pos++;
     }
 
-    void error(SourcePos at , string message) => diagnostics.Add(new Diagnostic(file , at , message));
+    void error(SourcePos at , string message) => diagnostics.Add(new Diagnostic(file , at , message , JyunoErrorCode.Syntax));
 
     void run()
     {

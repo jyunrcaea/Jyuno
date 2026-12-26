@@ -3,12 +3,12 @@ using Jyuno.Syntax;
 
 namespace Jyuno.Semantics;
 
-public abstract class Symbol
+internal abstract class Symbol
 {
     public string Name = "";
 }
 
-public sealed class NamespaceSymbol : Symbol
+internal sealed class NamespaceSymbol : Symbol
 {
     public NamespaceSymbol? Parent;
     public readonly Dictionary<string , Symbol> Members = new();
@@ -48,9 +48,9 @@ public sealed class NamespaceSymbol : Symbol
     }
 }
 
-public enum VarScope { Global, Local, Param }
+internal enum VarScope { Global, Local, Param }
 
-public sealed class VariableSymbol : Symbol
+internal sealed class VariableSymbol : Symbol
 {
     public JType Type = null!;
     public VarScope Scope;
@@ -81,13 +81,12 @@ public sealed class VariableSymbol : Symbol
     public SourcePos Pos;
     public UnitInfo? Unit;
     /// <summary>전역 변수의 저장소 (실행 준비 때 만듦)</summary>
-    public Execution.Cell? Cell;
-    /// <summary>실행 엔진이 쓰는 자리 번호</summary>
+    /// <summary>전역 변수의 자리 (<see cref="ScriptProgram.SlotOf"/>), 아직 안 정했으면 -1</summary>
     public int Slot = -1;
 }
 
 /// <summary>스크립트가 선언한 함수</summary>
-public sealed class FunctionSymbol : Symbol
+internal sealed class FunctionSymbol : Symbol
 {
     public FuncDecl Decl = null!;
     public NamespaceSymbol Namespace = null!;
@@ -125,10 +124,8 @@ public sealed class FunctionSymbol : Symbol
     public TypeSymbol? AccessType;
     /// <summary>제네릭 함수의 타입 매개변수 <c>T Max&lt;T&gt;</c> (없으면 null)</summary>
     public IReadOnlyList<TypeParamDecl>? TypeParams;
-    /// <summary>제네릭 타입의 메서드: 타입 매개변수의 값 (닫힌 타입 <c>Box&lt;int&gt;</c>의 T = int)</summary>
-    public Dictionary<string , JType>? TypeEnv;
-    /// <summary>타입 이름을 찾을 때 쓰는 타입 매개변수의 값 (자기 것, 없으면 속한 타입의 것)</summary>
-    public Dictionary<string , JType>? Env => TypeEnv ?? Owner?.TypeEnv ?? AccessType?.TypeEnv;
+    /// <summary>타입 이름을 찾을 때 쓰는 타입 매개변수의 값 (속한 타입의 것, 닫힌 타입 <c>Box&lt;int&gt;</c>의 T = int)</summary>
+    public Dictionary<string , JType>? Env => Owner?.TypeEnv ?? AccessType?.TypeEnv;
 
     /// <summary>오류 메시지에 쓰는 이름 (<c>'Date.Day'의 get</c>, <c>'BitSet'의 인덱서</c>, <c>'Cat.Play'</c>)</summary>
     public string Title => Property is ScriptPropertySymbol p
@@ -140,7 +137,7 @@ public sealed class FunctionSymbol : Symbol
 /// 클래스와 구조체의 프로퍼티 <c>int Day, get { ... }, set { x =&gt; ... }</c>와 인덱서 <c>bool this[], get { i =&gt; ... }</c>.
 /// get과 set은 메서드로 만들어서 부름 (Interpret, JIT, AOT, Native JS가 메서드 호출로 실행)
 /// </summary>
-public sealed class ScriptPropertySymbol : Symbol
+internal sealed class ScriptPropertySymbol : Symbol
 {
     public PropertyDecl Decl = null!;
     /// <summary>선언한 타입</summary>
@@ -156,7 +153,7 @@ public sealed class ScriptPropertySymbol : Symbol
 }
 
 /// <summary>스크립트가 선언한 클래스, 구조체, 인터페이스</summary>
-public sealed class TypeSymbol : Symbol
+internal sealed class TypeSymbol : Symbol
 {
     public TypeDecl Decl = null!;
     public TypeDeclKind Kind;
@@ -203,6 +200,10 @@ public sealed class TypeSymbol : Symbol
     public Dictionary<string , TypeSymbol>? Closed;
     /// <summary>인터페이스 구현 확인을 마침</summary>
     public bool Finished;
+    /// <summary>라이브러리(Contains, Sort, HashSet 등)가 쓰는 연산자: 이 타입끼리의 <c>==</c>와 <c>&lt;</c> (선언하지 않았으면 null)</summary>
+    public FunctionInstance? Equality, Less;
+    /// <summary>인자 없는 <c>int GetHashCode</c>와 <c>string ToString</c> (부모 것 포함, 없으면 null)</summary>
+    public FunctionInstance? Hash, Text;
     public bool IsTemplate => TypeParams is not null;
     public string FullName => Namespace.Parent is null ? Name : Namespace.FullName + "." + Name;
     public bool IsStruct => Kind == TypeDeclKind.Struct;
@@ -228,7 +229,7 @@ public sealed class TypeSymbol : Symbol
 }
 
 /// <summary>클래스와 구조체의 필드</summary>
-public sealed class FieldSymbol : Symbol
+internal sealed class FieldSymbol : Symbol
 {
     public JType Type = null!;
     /// <summary>객체의 필드 배열에서의 자리 (부모 필드가 앞)</summary>
@@ -242,7 +243,7 @@ public sealed class FieldSymbol : Symbol
 }
 
 /// <summary>함수를 인자 타입마다 따로 만든 것 (타입을 모두 적은 함수는 하나)</summary>
-public sealed class FunctionInstance
+internal sealed class FunctionInstance
 {
     public FunctionSymbol Symbol = null!;
     /// <summary>실행할 때 넘기는 매개변수의 타입 (메서드는 this가 처음, constexpr 매개변수는 빠짐)</summary>
@@ -280,14 +281,13 @@ public sealed class FunctionInstance
         }
     }
     internal bool CopiesElided;
-    // 실행 엔진이 쓰는 값
-    public object? InterpretCode;
-    public object? JitBox;
+    /// <summary>함수 값으로 불릴 때 받는 쪽에서 복사할 구조체 매개변수 (<see cref="CopyElision.ProtectValues"/>가 정함, 없으면 null)</summary>
+    internal bool[]? CopyParams;
     public override string ToString() => $"{Symbol.FullName}{(TypeArgs is null ? "" : "<" + string.Join(", " , TypeArgs.Select(a => a.Find().Show())) + ">")}({string.Join(", " , ParamTypes.Select(p => p.Find().Show()))})";
 }
 
 /// <summary>constexpr 매개변수에 넘긴 상수</summary>
-public sealed class ConstArg
+internal sealed class ConstArg
 {
     /// <summary>같은 상수인지 비교하는 글 (같으면 인스턴스를 같이 씀)</summary>
     public string Key = "";
@@ -296,7 +296,7 @@ public sealed class ConstArg
 }
 
 /// <summary>.NET으로 만든 함수의 오버로드 하나 (라이브러리 또는 호스트)</summary>
-public sealed class LibraryOverload
+internal sealed class LibraryOverload
 {
     public MethodInfo Method = null!;
     /// <summary>호스트가 넘긴 델리게이트 (null이면 정적 메서드)</summary>
@@ -311,7 +311,11 @@ public sealed class LibraryOverload
     /// <summary>(실행 문맥 다음) 매개변수가 첫 타입 인자의 모양(TypeShape): 마무리 단계가 넣음</summary>
     public bool Shape;
     /// <summary>스크립트가 넣는 매개변수 (실행 문맥과 타입 모양은 뺌)</summary>
-    public ParameterInfo[] Parameters => Method.GetParameters().Skip(Hidden).ToArray();
+    public ParameterInfo[] Parameters => AllParameters(Method).Skip(Hidden).ToArray();
+    /// <summary>호스트 클래스의 인스턴스 메서드 (<see cref="Library.JyunoMemberAttribute"/>): 받는 객체가 첫 매개변수</summary>
+    public bool Instance => Target is null && !Method.IsStatic;
+    /// <summary>받는 객체와 숨은 매개변수까지 (<paramref name="m"/>: <see cref="Method"/>이거나 그 타입 인자를 정한 것)</summary>
+    public ParameterInfo[] AllParameters(MethodInfo m) => Instance ? m.GetParameters().Prepend(new Library.ReceiverParameter(m)).ToArray() : m.GetParameters();
     public int Hidden => (NeedsContext ? 1 : 0) + (Shape ? 1 : 0);
     /// <summary>꼭 넣어야 하는 인자의 개수 (끝에 이어진, C#의 기본값이 있는 매개변수는 뺄수 있음)</summary>
     public int Required
@@ -333,13 +337,13 @@ public sealed class LibraryOverload
         or sbyte or byte or short or ushort or int or uint or long or ulong or float or double;
 }
 
-public sealed class LibraryFunctionSymbol : Symbol
+internal sealed class LibraryFunctionSymbol : Symbol
 {
     public string FullName = "";
     public readonly List<LibraryOverload> Overloads = new();
 }
 
-public sealed class PropertySymbol : Symbol
+internal sealed class PropertySymbol : Symbol
 {
     public string FullName = "";
     public JType Type = null!;
@@ -370,7 +374,7 @@ public sealed class PropertySymbol : Symbol
 }
 
 /// <summary>함수, 람다, 파일 최상위의 본문</summary>
-public sealed class BodyInfo
+internal sealed class BodyInfo
 {
     public BodyInfo? Parent;
     public FunctionInstance? Function;
@@ -382,12 +386,11 @@ public sealed class BodyInfo
     /// <summary>바깥 본문에서 붙잡은 변수 (람다)</summary>
     public readonly List<VariableSymbol> Captures = new();
     public UnitInfo Unit = null!;
-    public int SlotCount;
     public string Name = "";
 }
 
 /// <summary>파일 하나 (import한 파일 포함)</summary>
-public sealed class UnitInfo
+internal sealed class UnitInfo
 {
     public string? File;
     public CompilationUnit Syntax = null!;
@@ -399,15 +402,14 @@ public sealed class UnitInfo
     public readonly Dictionary<string , Symbol> Exports = new();
     public readonly List<NamespaceSymbol> Usings = new();
     /// <summary>아직 없는 네임스페이스의 using (같은 파일의 뒤쪽이나 import한 파일이 선언하면 그때 연결)</summary>
-    public readonly List<(IReadOnlyList<string> name, Syntax.SourcePos pos)> PendingUsings = new();
+    public readonly List<(IReadOnlyList<string> name, SourcePos pos)> PendingUsings = new();
     public readonly List<VariableSymbol> Globals = new();
     /// <summary>최상위의 블록(if, for 등) 안에서 선언한 지역 변수의 이름과 자리 (블록 밖에서 쓰면 알려줌)</summary>
-    internal readonly Dictionary<string , Syntax.SourcePos> BlockLocals = new();
+    internal readonly Dictionary<string , SourcePos> BlockLocals = new();
     public BodyInfo TopLevel = null!;
     public BBlock Block = null!;
     public bool Checking, Checked;
     internal bool CopiesElided;
-    public int Index;
     /// <summary>실행 위치 하나로 파일과 줄을 함께 나타내려고 파일마다 겹치지 않게 준 범위의 시작 (위치 = Base + 줄)</summary>
     public int Base;
     /// <summary>REPL에서 줄마다 만드는 조각 (이전 조각의 이름이 보임)</summary>

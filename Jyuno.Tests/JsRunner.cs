@@ -7,7 +7,7 @@ namespace Jyuno.Tests;
 /// <summary>Native JS로 만든 코드를 Node.js로 실행하는 도우미 (Node.js가 없으면 건너뜀)</summary>
 static class JsRunner
 {
-    public sealed record Result(string Output , string Status , string? Text , string? Message , int Line , string? File , long Memory = 0);
+    public sealed record Result(string Output , string Status , string? Text , string? Message , int Line , string? File , long Memory = 0 , string? Code = null);
 
     static readonly Lazy<string?> node = new(find);
     static readonly string dir = Path.Combine(Path.GetTempPath() , "jyuno-js-tests-" + Environment.ProcessId);
@@ -58,7 +58,7 @@ static class JsRunner
             return line;
         };
         const r = P.run({ write: (t) => { out += t; }, readLine });
-        process.stdout.write(JSON.stringify({ output: out, status: r.status, text: r.text ?? null, message: r.message ?? null, line: r.line ?? 0, file: r.file ?? null, memory: r.memory ?? 0 }));
+        process.stdout.write(JSON.stringify({ output: out, status: r.status, text: r.text ?? null, message: r.message ?? null, line: r.line ?? 0, file: r.file ?? null, memory: r.memory ?? 0, code: r.code ?? null }));
         """;
 
     /// <summary>JavaScript로 만들 수 있으면 만듦 (Native JS가 지원하지 않는 기능이나 호스트 함수를 쓰면 null)</summary>
@@ -88,6 +88,32 @@ static class JsRunner
         return path;
     });
 
+    /// <summary>호스트 함수를 넣어서 실행하고 출력을 돌려줌 (Node.js가 없으면 null)</summary>
+    /// <param name="js"><see cref="JavaScriptOptions.Node"/>를 끄고 만든 코드</param>
+    /// <param name="host">host에 넣을 JavaScript 객체</param>
+    public static string? RunWithHost(string js , string host)
+    {
+        if (Node is null)
+            return null;
+        var folder = Path.Combine(Path.GetTempPath() , "jyuno-js-host-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(folder);
+        try
+        {
+            File.WriteAllText(Path.Combine(folder , "p.js") , js);
+            File.WriteAllText(Path.Combine(folder , "main.js") , "const P = require('./p.js');\nlet out = '';\nconst r = P.run({ write: (t) => { out += t; }, readLine: () => null, host: "
+                + host + " });\nprocess.stdout.write(r.status === 'ok' ? out : r.status + ': ' + r.message + '\\n' + out);\n");
+            var psi = new ProcessStartInfo(Node , "main.js") { WorkingDirectory = folder , RedirectStandardOutput = true , UseShellExecute = false , StandardOutputEncoding = Encoding.UTF8 };
+            using var p = Process.Start(psi)!;
+            string output = p.StandardOutput.ReadToEnd();
+            p.WaitForExit();
+            return output;
+        }
+        finally
+        {
+            Directory.Delete(folder , true);
+        }
+    }
+
     public static Result Run(string js , string input = "")
     {
         string driverFile = driverPath.Value;
@@ -109,7 +135,7 @@ static class JsRunner
                 throw new InvalidOperationException($"node가 실패했습니다 ({p.ExitCode}):\n{stderr.Result}\n\n{numbered(js)}");
             var doc = JsonDocument.Parse(stdout).RootElement;
             string? str(string name) => doc.GetProperty(name).ValueKind == JsonValueKind.Null ? null : doc.GetProperty(name).GetString();
-            return new Result(str("output")! , str("status")! , str("text") , str("message") , doc.GetProperty("line").GetInt32() , str("file") , doc.GetProperty("memory").GetInt64());
+            return new Result(str("output")! , str("status")! , str("text") , str("message") , doc.GetProperty("line").GetInt32() , str("file") , doc.GetProperty("memory").GetInt64() , str("code"));
         }
         finally
         {

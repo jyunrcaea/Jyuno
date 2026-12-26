@@ -75,6 +75,7 @@ sealed partial class Checker
     {
         var inner = c.Copy();
         inner.Scope = new Scope(c.Scope , c.Body);
+        inner.Unchecked |= block.Unchecked;
         if (c.Body.IsTopLevel)
             collectLater(block.Statements , inner.Scope , nested: false);
         prepare?.Invoke(inner);
@@ -169,18 +170,18 @@ sealed partial class Checker
             case TtlStmt t:
             {
                 if (c.Constexpr)
-                    error(c , t.Pos , $"{constantPlace(c)}에서는 ttl을 쓸수 없습니다.");
+                    error(c , t.Pos , $"{constantPlace(c)}에서는 ttl을 쓸수 없습니다." , JyunoErrorCode.NotConstant);
                 var secs = coerce(bindExpr(t.Seconds , c) , PrimType.Double , c , t.Seconds.Pos , "ttl의 시간(초)");
                 return new BTtl { Seconds = secs , Body = bindBlock(t.Body , c) };
             }
             case YieldStmt y:
                 if (c.Constexpr)
-                    error(c , y.Pos , $"{constantPlace(c)}에서는 yield를 쓸수 없습니다.");
+                    error(c , y.Pos , $"{constantPlace(c)}에서는 yield를 쓸수 없습니다." , JyunoErrorCode.NotConstant);
                 return new BYield { Body = bindBlock(y.Body , c) };
             case LockStmt l:
             {
                 if (c.Constexpr)
-                    error(c , l.Pos , $"{constantPlace(c)}에서는 lock을 쓸수 없습니다.");
+                    error(c , l.Pos , $"{constantPlace(c)}에서는 lock을 쓸수 없습니다." , JyunoErrorCode.NotConstant);
                 BExpr? target = null;
                 if (l.Target is not null)
                 {
@@ -188,7 +189,7 @@ sealed partial class Checker
                     settle(target.Type);
                     var tt = target.Type.Find();
                     if (tt is TypeVar || Unifier.IsValueType(Unifier.Underlying(tt)) || Unifier.StructOf(tt) is not null)
-                        error(c , l.Target.Pos , $"lock의 대상은 참조 타입(리스트, 배열, 문자열, object 등)이어야 합니다. ('{tt.Show()}')");
+                        error(c , l.Target.Pos , $"lock의 대상은 참조 타입(리스트, 배열, 문자열, object 등)이어야 합니다. ('{tt.Show()}')" , JyunoErrorCode.TypeMismatch);
                 }
                 return new BLock { Target = target , Body = bindBlock(l.Body , c) };
             }
@@ -244,11 +245,11 @@ sealed partial class Checker
         if (t is TypeVar v)
         {
             if (!Unifier.Unify(v , new TypeVar(VarKind.Integral)))
-                error(c , pos , $"{what}는 정수여야 합니다.");
+                error(c , pos , $"{what}는 정수여야 합니다." , JyunoErrorCode.TypeMismatch);
             return x;
         }
         if (!Unifier.IsIntegral(t))
-            error(c , pos , $"{what}는 정수여야 합니다. ('{t.Show()}')");
+            error(c , pos , $"{what}는 정수여야 합니다. ('{t.Show()}')" , JyunoErrorCode.TypeMismatch);
         return x;
     }
 
@@ -383,13 +384,13 @@ sealed partial class Checker
                 }
                 break;
             default:
-                error(c , f.Source.Pos , $"for의 대상은 리스트, 배열, 문자열이어야 합니다. ('{t.Show()}')");
+                error(c , f.Source.Pos , $"for의 대상은 리스트, 배열, 문자열이어야 합니다. ('{t.Show()}')" , JyunoErrorCode.TypeMismatch);
                 element = PrimType.Object;
                 kind = ForKind.List;
                 break;
         }
         if (lookupLocal(f.Variable , c) is not null)
-            error(c , f.Pos , $"'{f.Variable}'은(는) 이미 있는 변수입니다. for 변수는 새 이름이어야 합니다.");
+            error(c , f.Pos , $"'{f.Variable}'은(는) 이미 있는 변수입니다. for 변수는 새 이름이어야 합니다." , JyunoErrorCode.DuplicateName);
         VariableSymbol variable = null!;
         var loop = c.Copy();
         loop.Loops++;
@@ -420,7 +421,7 @@ sealed partial class Checker
             handler = bindBlock(t.Catch , cc , inner => {
                 string name = t.CatchVariable ?? "$error";
                 if (t.CatchVariable is not null && lookupLocal(name , c) is not null)
-                    error(c , t.Catch.Pos , $"'{name}'은(는) 이미 있는 변수입니다.");
+                    error(c , t.Catch.Pos , $"'{name}'은(는) 이미 있는 변수입니다." , JyunoErrorCode.DuplicateName);
                 catchVar = declareLocal(name , ErrorType.Instance , inner , t.Catch.Pos , blockScoped: true);
                 inner.CatchVariable = catchVar;
             });
@@ -448,20 +449,20 @@ sealed partial class Checker
             if (c.Body.IsTopLevel)
                 return new BReturn();
             if (!Unifier.Unify(c.Body.Return , PrimType.Void) && !Unifier.IsVoid(c.Body.Return))
-                error(c , ret.Pos , $"값을 반환해야 합니다. (반환 타입 {c.Body.Return.Find().Show()})");
+                error(c , ret.Pos , $"값을 반환해야 합니다. (반환 타입 {c.Body.Return.Find().Show()})" , JyunoErrorCode.MissingReturn);
             return new BReturn();
         }
         var expected = c.Body.Return.Find();
         var value = bindExpr(ret.Value , c , expected: expected is TypeVar ? null : expected);
         if (Unifier.IsVoid(value.Type))
         {
-            error(c , ret.Value.Pos , "반환값이 없는 함수의 결과는 반환할수 없습니다.");
+            error(c , ret.Value.Pos , "반환값이 없는 함수의 결과는 반환할수 없습니다." , JyunoErrorCode.TypeMismatch);
             return new BReturn();
         }
         c.HasValueReturn = true;
         if (Unifier.IsVoid(c.Body.Return))
         {
-            error(c , ret.Pos , "void 함수는 값을 반환할수 없습니다.");
+            error(c , ret.Pos , "void 함수는 값을 반환할수 없습니다." , JyunoErrorCode.TypeMismatch);
             return new BReturn();
         }
         return new BReturn { Value = coerce(value , c.Body.Return , c , ret.Value.Pos , "반환값") };
@@ -472,7 +473,7 @@ sealed partial class Checker
     {
         if (c.Constexpr)
         {
-            error(c , imp.Pos , $"{constantPlace(c)}에서는 import를 쓸수 없습니다.");
+            error(c , imp.Pos , $"{constantPlace(c)}에서는 import를 쓸수 없습니다." , JyunoErrorCode.NotConstant);
             return null;
         }
         bindingPath = true;
@@ -488,7 +489,7 @@ sealed partial class Checker
         }
         catch (JyunoException e)
         {
-            error(c , imp.Pos , e.Message);
+            error(c , imp.Pos , e.Message , JyunoErrorCode.ImportFailed);
             return null;
         }
         if (unit is null)
@@ -500,7 +501,7 @@ sealed partial class Checker
             {
                 if (existing is VariableSymbol { Unit: var u } && u == c.Unit && !c.Unit.Globals.Contains((VariableSymbol)existing))
                     continue;
-                error(c , imp.Pos , $"불러온 '{name}'이(가) 이 파일의 이름과 겹칩니다.");
+                error(c , imp.Pos , $"불러온 '{name}'이(가) 이 파일의 이름과 겹칩니다." , JyunoErrorCode.DuplicateName);
                 continue;
             }
             c.Unit.Root[name] = sym;
@@ -527,12 +528,12 @@ sealed partial class Checker
                 v = gv;
             else
             {
-                error(c , d.Pos , $"'{d.Name}'은(는) 이미 있는 이름입니다." + constructorHint(d));
+                error(c , d.Pos , $"'{d.Name}'은(는) 이미 있는 이름입니다." + constructorHint(d) , JyunoErrorCode.DuplicateName);
                 return null;
             }
             // 타입 이름이 import로 받을 타입이라 아직 정하지 못했으면 지금 정함
             if (d.Type is not null && v.Type.Find() is TypeVar pending && !Unifier.Unify(pending , resolveType(d.Type , c.Unit , c.Namespace)))
-                error(c , d.Pos , $"'{d.Name}'의 타입 '{d.Type}'이(가) 앞에서 쓰인 타입 '{pending.Show()}'와(과) 맞지 않습니다.");
+                error(c , d.Pos , $"'{d.Name}'의 타입 '{d.Type}'이(가) 앞에서 쓰인 타입 '{pending.Show()}'와(과) 맞지 않습니다." , JyunoErrorCode.TypeMismatch);
         }
         else if (c.InCtor && !d.Const && c.Owner!.FieldMap.TryGetValue(d.Name , out var fs) && fs.Decl == d)
         {
@@ -543,7 +544,7 @@ sealed partial class Checker
             var init = bindExpr(d.Init , c , expected: d.Type is null ? null : fs.Type);
             if (Unifier.IsVoid(init.Type))
             {
-                error(c , d.Init.Pos , "반환값이 없는 함수의 결과는 대입할수 없습니다.");
+                error(c , d.Init.Pos , "반환값이 없는 함수의 결과는 대입할수 없습니다." , JyunoErrorCode.TypeMismatch);
                 return null;
             }
             if (d.Auto)
@@ -558,7 +559,7 @@ sealed partial class Checker
                 string hint = constructorHint(d);
                 if (hint == "" && taken.Scope == VarScope.Local && outerHint(d.Name , c) is { Length: > 0 } outer)
                     hint = $" ({taken.Pos.Line}번째 줄에서 이미 지역 변수로 만들었습니다.{outer})";
-                error(c , d.Pos , $"'{d.Name}'은(는) 이미 있는 변수입니다." + hint);
+                error(c , d.Pos , $"'{d.Name}'은(는) 이미 있는 변수입니다." + hint , JyunoErrorCode.DuplicateName);
                 return null;
             }
             v = declareLocal(d.Name , d.Type is null ? new TypeVar() : resolveType(d.Type , c.Unit , c.Namespace) , c , d.Pos , ownScope: c.Body.IsTopLevel);
@@ -583,7 +584,7 @@ sealed partial class Checker
         initializing = around;
         if (Unifier.IsVoid(value.Type))
         {
-            error(c , d.Init.Pos , "반환값이 없는 함수의 결과는 대입할수 없습니다.");
+            error(c , d.Init.Pos , "반환값이 없는 함수의 결과는 대입할수 없습니다." , JyunoErrorCode.TypeMismatch);
             return null;
         }
         if (d.Auto)
@@ -611,7 +612,7 @@ sealed partial class Checker
                 var value0 = bindExpr(a.Value , c);
                 if (Unifier.IsVoid(value0.Type))
                 {
-                    error(c , a.Value.Pos , "반환값이 없는 함수의 결과는 대입할수 없습니다.");
+                    error(c , a.Value.Pos , "반환값이 없는 함수의 결과는 대입할수 없습니다." , JyunoErrorCode.TypeMismatch);
                     return null;
                 }
                 if (c.Constexpr && c.Body.IsTopLevel)
@@ -619,6 +620,8 @@ sealed partial class Checker
                 var type = new TypeVar();
                 value0 = keepNullable(value0 , type , a);
                 var v = declareLocal(n.Name , value0.Type , c , n.Pos);
+                if (!c.Body.IsTopLevel)
+                    created.Add((v, c));
                 return new BAssign { Target = new BVar { Symbol = v , Type = v.Type , Pos = n.Pos } , Value = value0 };
             }
             switch (sym)
@@ -626,17 +629,17 @@ sealed partial class Checker
                 case VariableSymbol v:
                     if (v.Const)
                     {
-                        error(c , a.Pos , $"상수 '{n.Name}'에는 대입할수 없습니다.");
+                        error(c , a.Pos , $"상수 '{n.Name}'에는 대입할수 없습니다." , JyunoErrorCode.ReadOnly);
                         return null;
                     }
                     if (c.Constexpr && v.Scope == VarScope.Global)
-                        error(c , a.Pos , $"{constantPlace(c)}에서는 전역 변수를 쓸수 없습니다.");
+                        error(c , a.Pos , $"{constantPlace(c)}에서는 전역 변수를 쓸수 없습니다." , JyunoErrorCode.NotConstant);
                     target = new BVar { Symbol = v , Type = v.Type , Pos = n.Pos };
                     break;
                 case PropertySymbol p:
                     if (p.Setter is null)
                     {
-                        error(c , a.Pos , $"'{p.FullName}'은(는) 읽기 전용입니다.");
+                        error(c , a.Pos , $"'{p.FullName}'은(는) 읽기 전용입니다." , JyunoErrorCode.ReadOnly);
                         return null;
                     }
                     target = new BProperty { Symbol = p , Type = p.Type , Pos = n.Pos };
@@ -653,10 +656,10 @@ sealed partial class Checker
                     return self is null ? null : assignProperty(a , self , prop , Array.Empty<Expr>() , c , n.Pos);
                 }
                 case null:
-                    error(c , n.Pos , $"'{n.Name}'이(가) 없습니다." + missingHint(n.Name , n.Global , c));
+                    error(c , n.Pos , $"'{n.Name}'이(가) 없습니다." + missingHint(n.Name , n.Global , c) , JyunoErrorCode.UndefinedName);
                     return null;
                 default:
-                    error(c , n.Pos , $"'{n.Name}'은(는) 변수가 아니라서 대입할수 없습니다.");
+                    error(c , n.Pos , $"'{n.Name}'은(는) 변수가 아니라서 대입할수 없습니다." , JyunoErrorCode.ReadOnly);
                     return null;
             }
         }
@@ -667,7 +670,7 @@ sealed partial class Checker
             {
                 error(c , head.Pos , missingHint(head.Name , false , c) is { Length: > 0 } hint
                     ? $"'{head.Name}'이(가) 정의되지 않았습니다." + hint
-                    : $"'{head.Name}'이(가) 정의되지 않았습니다. (2.0에서 점은 멤버 접근이라 '{dottedText(m)} = ...'은 변수 '{dottedText(m)}'을(를) 만들지 않습니다)");
+                    : $"'{head.Name}'이(가) 정의되지 않았습니다. (2.0에서 점은 멤버 접근이라 '{dottedText(m)} = ...'은 변수 '{dottedText(m)}'을(를) 만들지 않습니다)" , JyunoErrorCode.UndefinedName);
                 return null;
             }
             var sym = m.Target is BaseExpr ? null : tryResolveSymbol(m , c);
@@ -685,14 +688,14 @@ sealed partial class Checker
                 var fields = owner?.FieldMap;
                 if (obj.Type.Find() is NullableType)
                 {
-                    error(c , m.Pos , $"null일수 있는 값('{obj.Type.Find().Show()}')의 필드에는 대입할수 없습니다. null을 먼저 확인하세요.");
+                    error(c , m.Pos , $"null일수 있는 값('{obj.Type.Find().Show()}')의 필드에는 대입할수 없습니다. null을 먼저 확인하세요." , JyunoErrorCode.NullableValue);
                     return null;
                 }
                 if (owner is not null && owner.Properties.TryGetValue(m.Name , out var prop))
                     return assignProperty(a , obj , prop , Array.Empty<Expr>() , c , m.Pos , direct: m.Target is BaseExpr);
                 if (fields is null || !fields.TryGetValue(m.Name , out var fs))
                 {
-                    error(c , m.Pos , ut.Methods.ContainsKey(m.Name) ? $"메서드 '{m.Name}'에는 대입할수 없습니다." : $"'{ut.FullName}'에는 필드 '{m.Name}'이(가) 없습니다.");
+                    error(c , m.Pos , ut.Methods.ContainsKey(m.Name) ? $"메서드 '{m.Name}'에는 대입할수 없습니다." : $"'{ut.FullName}'에는 필드 '{m.Name}'이(가) 없습니다." , ut.Methods.ContainsKey(m.Name) ? JyunoErrorCode.ReadOnly : JyunoErrorCode.UndefinedName);
                     return null;
                 }
                 if (!checkAccess(fs , c , m.Pos))
@@ -704,11 +707,18 @@ sealed partial class Checker
             }
             else if (obj is BError)
                 return null;
+            else if (obj is not null && hostMember(Unifier.Underlying(obj.Type.Find()) , m.Name) is Library.HostMember host)
+            {
+                if (obj.Type.Find() is not NullableType)
+                    return assignHostMember(a , m , obj , host , c);
+                error(c , m.Pos , $"null일수 있는 값('{obj.Type.Find().Show()}')의 멤버에는 대입할수 없습니다. null을 먼저 확인하세요." , JyunoErrorCode.NullableValue);
+                return null;
+            }
             else if (sym is PropertySymbol p)
             {
                 if (p.Setter is null)
                 {
-                    error(c , a.Pos , $"'{p.FullName}'은(는) 읽기 전용입니다.");
+                    error(c , a.Pos , $"'{p.FullName}'은(는) 읽기 전용입니다." , JyunoErrorCode.ReadOnly);
                     return null;
                 }
                 target = new BProperty { Symbol = p , Type = p.Type , Pos = m.Pos };
@@ -717,14 +727,16 @@ sealed partial class Checker
                 target = new BVar { Symbol = v , Type = v.Type , Pos = m.Pos };
             else if (sym is VariableSymbol)
             {
-                error(c , m.Pos , $"상수 '{dottedText(m)}'에는 대입할수 없습니다.");
+                error(c , m.Pos , $"상수 '{dottedText(m)}'에는 대입할수 없습니다." , JyunoErrorCode.ReadOnly);
                 return null;
             }
             else
             {
-                error(c , m.Pos , sym is null
+                error(c , m.Pos , obj?.Type.Find() is ClrType ct && hiddenHint(ct , m.Name) is { Length: > 0 } hidden
+                    ? $"'{ct.Show()}'에는 '{m.Name}'이(가) 없습니다." + hidden
+                    : sym is null
                     ? $"'.{m.Name}'에는 대입할수 없습니다. (2.0에서 점은 멤버 접근이라 'a.b = 3'은 변수 'a.b'를 만들지 않습니다)"
-                    : $"'{m.Name}'에는 대입할수 없습니다.");
+                    : $"'{m.Name}'에는 대입할수 없습니다." , JyunoErrorCode.ReadOnly);
                 return null;
             }
         }
@@ -736,7 +748,7 @@ sealed partial class Checker
                 settle(obj.Type);
                 if (constantTarget(obj) is VariableSymbol constant)
                 {
-                    error(c , ix.Pos , $"constexpr 컬렉션 '{constant.Name}'의 원소는 바꿀수 없습니다. 변수에 넣으면 복사본이 됩니다. (xs = {constant.Name})");
+                    error(c , ix.Pos , $"constexpr 컬렉션 '{constant.Name}'의 원소는 바꿀수 없습니다. 변수에 넣으면 복사본이 됩니다. (xs = {constant.Name})" , JyunoErrorCode.ReadOnly);
                     return null;
                 }
                 // 클래스와 구조체의 인덱서: set 메서드
@@ -765,7 +777,7 @@ sealed partial class Checker
             }
             if (ix.Index is RangeExpr)
             {
-                error(c , ix.Index.Pos , "범위(a..b)에는 대입할수 없습니다. 범위는 새 배열을 만듭니다.");
+                error(c , ix.Index.Pos , "범위(a..b)에는 대입할수 없습니다. 범위는 새 배열을 만듭니다." , JyunoErrorCode.ReadOnly);
                 return null;
             }
             BExpr idx;
@@ -793,7 +805,7 @@ sealed partial class Checker
                 element = arr.Element;
             else
             {
-                error(c , ix.Pos , t is PrimType { Kind: Prim.String } ? "문자열의 글자는 바꿀수 없습니다." : $"'{t.Show()}'에는 인덱스로 대입할수 없습니다.");
+                error(c , ix.Pos , t is PrimType { Kind: Prim.String } ? "문자열의 글자는 바꿀수 없습니다." : $"'{t.Show()}'에는 인덱스로 대입할수 없습니다." , t is PrimType { Kind: Prim.String } ? JyunoErrorCode.ReadOnly : JyunoErrorCode.TypeMismatch);
                 return null;
             }
             target = new BIndex { Target = obj , Index = idx , Type = element , Pos = ix.Pos };
@@ -824,15 +836,7 @@ sealed partial class Checker
                 if (neverNull(value))
                     nonNullAssigns.Add(a);
             }
-            // 복합 대입: 결과를 대상의 타입으로 (C#처럼 명시적 변환, 단 오른쪽 값은 대상 타입으로 암시적 변환이 되어야 함)
-            var tt = target.Type.Find();
-            var vt = value.Type.Find();
-            if (!Unifier.SameType(tt , vt) && tt is not TypeVar && vt is not TypeVar && !implicitConversion(vt , tt))
-            {
-                var rt = right.Type.Find();
-                if ((rt is TypeVar || implicitConversion(rt , tt)) && Unifier.Explicit(vt , tt))
-                    value = new BConvert { Operand = value , Type = tt , Explicit = true , Pos = a.Pos };
-            }
+            value = compoundResult(op , value , right , target.Type , c , a.Pos);
         }
         else
         {
@@ -844,7 +848,7 @@ sealed partial class Checker
         }
         if (Unifier.IsVoid(value.Type))
         {
-            error(c , a.Value.Pos , "반환값이 없는 함수의 결과는 대입할수 없습니다.");
+            error(c , a.Value.Pos , "반환값이 없는 함수의 결과는 대입할수 없습니다." , JyunoErrorCode.TypeMismatch);
             return null;
         }
         value = coerce(value , target.Type , c , a.Value.Pos , "대입할 값");
@@ -854,6 +858,28 @@ sealed partial class Checker
         assign.Line = a.Pos.Line;
         prefix.Statements.Add(assign);
         return prefix;
+    }
+
+    /// <summary>
+    /// 복합 대입: 결과를 대상의 타입으로 (C#처럼 명시적 변환, 단 오른쪽 값은 대상 타입으로 암시적 변환이 되어야 함).
+    /// 정수가 대상의 범위를 넘으면 오류 (<c>byte b = 255; b += 1</c>). 비트 이동은 넘친 비트를 버림
+    /// </summary>
+    BExpr compoundResult(BinaryOp op , BExpr value , BExpr right , JType target , Ctx c , SourcePos pos)
+    {
+        var tt = target.Find();
+        var vt = value.Type.Find();
+        if (Unifier.SameType(tt , vt) || tt is TypeVar || vt is TypeVar)
+            return value;
+        if (implicitConversion(vt , tt))
+            return value;
+        bool narrows = integer(vt) && integer(tt);
+        var rt = right.Type.Find();
+        // 관대는 오른쪽 값이 더 커도 되지만 결과의 범위는 확인. 비트 이동의 오른쪽은 언제나 int (칸 수)
+        if (!(rt is TypeVar || implicitConversion(rt , tt) || lenient && narrows || op is BinaryOp.Shl or BinaryOp.Shr) || !Unifier.Explicit(vt , tt))
+            return value;
+        return new BConvert { Operand = value , Type = tt , Explicit = true , Checked = narrows && !c.Unchecked && op != BinaryOp.Shl , Pos = pos };
+
+        static bool integer(JType t) => Unifier.Underlying(t) is PrimType p && (p.IsIntegral || p.Kind == Prim.Char);
     }
 
     // d[k] = v: 라이브러리 타입의 인덱서 (쓰는 함수 호출). 복합 대입은 대상과 인덱스를 임시 변수에 한번만 계산
@@ -881,14 +907,7 @@ sealed partial class Checker
         var current = callLibrary(getter , new Expr[] { pre(to) , pre(ti) } , c , ix.Pos , null);
         var right = bindExpr(a.Value , c);
         var value = op == BinaryOp.Coalesce ? bindCoalesce(current , right , c , a.Pos) : binaryOp(op , current , right , c , a.Pos);
-        var tt = current.Type.Find();
-        var vt = value.Type.Find();
-        if (!Unifier.SameType(tt , vt) && tt is not TypeVar && vt is not TypeVar && !implicitConversion(vt , tt))
-        {
-            var rt = right.Type.Find();
-            if ((rt is TypeVar || implicitConversion(rt , tt)) && Unifier.Explicit(vt , tt))
-                value = new BConvert { Operand = value , Type = tt , Explicit = true , Pos = a.Pos };
-        }
+        value = compoundResult(op , value , right , current.Type , c , a.Pos);
         var to2 = new BVar { Symbol = ((BVar)to).Symbol , Type = to.Type , Pos = to.Pos };
         var ti2 = new BVar { Symbol = ((BVar)ti).Symbol , Type = ti.Type , Pos = ti.Pos };
         block.Statements.Add(new BExprStmt { Expr = callLibrary(setter , new Expr[] { pre(to2) , pre(ti2) , pre(value) } , c , a.Pos , null) , Line = a.Pos.Line });

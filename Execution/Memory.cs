@@ -1,4 +1,5 @@
-﻿using System.Collections.Concurrent;
+﻿using System.Diagnostics.CodeAnalysis;
+using System.Collections.Concurrent;
 using System.ComponentModel;
 using System.Numerics;
 using System.Reflection;
@@ -14,6 +15,7 @@ namespace Jyuno.Execution;
 /// 만든 크기의 합계이므로 쓰레기 수집으로 돌려받은 메모리는 빼지 않습니다.
 /// </summary>
 [EditorBrowsable(EditorBrowsableState.Never)]
+[Experimental("JYUNO002")]
 public static class Memory
 {
     /// <summary>값의 모양 (크기 계산법). AOT로 만든 코드와 Native JS 런타임이 같은 번호를 씀</summary>
@@ -274,5 +276,5 @@ internal sealed class MemoryMeter
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    internal void TooMuch() => throw new JyunoLimitException($"메모리 한도를 넘었습니다. (한도 {Limit}바이트)");
+    internal void TooMuch() => throw new JyunoLimitException(JyunoErrorCode.Memory , $"메모리 한도를 넘었습니다. (한도 {Limit}바이트)") { NoFinally = true };
 }

@@ -22,8 +22,7 @@ sealed partial class Checker
         // 'F a || b && c'에서 바깥쪽 연산자
         string op = call.Loose is BinaryExpr b ? opText(b.Op) : "?";
         string name = call.Callee switch { NameExpr n => n.Name , MemberExpr m => m.Name , _ => "F" };
-        errors[at] = new Diagnostic(errors[at].File , errors[at].Pos , errors[at].Message
-            + $" ('{op}'까지 '{name}'의 인자로 읽었습니다. 호출 결과에 연산하려면 '({name} x) {op} ...'처럼 호출을 괄호로 감싸세요)");
+        errors[at] = errors[at].With($" ('{op}'까지 '{name}'의 인자로 읽었습니다. 호출 결과에 연산하려면 '({name} x) {op} ...'처럼 호출을 괄호로 감싸세요)");
     }
 
     static string unaryKey(UnaryOp op) => op switch { UnaryOp.Negate => "-x" , UnaryOp.Complement => "~x" , UnaryOp.Not => "!x" , _ => "+x" };
@@ -60,21 +59,21 @@ sealed partial class Checker
         {
             var kind = u.Op == UnaryOp.Complement ? VarKind.Integral : VarKind.Numeric;
             if (!Unifier.Unify(v , new TypeVar(kind)))
-                error(c , u.Pos , $"'{v.Show()}'에는 이 연산자를 쓸수 없습니다.");
-            return new BUnary { Op = u.Op , Operand = x , Type = t };
+                error(c , u.Pos , $"'{v.Show()}'에는 이 연산자를 쓸수 없습니다." , JyunoErrorCode.InvalidOperator);
+            return new BUnary { Op = u.Op , Operand = x , Type = t , Unchecked = c.Unchecked };
         }
         if (inner is PrimType p && Unifier.PromoteUnary(p) is PrimType r)
         {
             if (u.Op == UnaryOp.Negate && p.Kind == Prim.ULong)
-                error(c , u.Pos , "ulong에는 단항 -를 쓸수 없습니다.");
+                error(c , u.Pos , "ulong에는 단항 -를 쓸수 없습니다." , JyunoErrorCode.InvalidOperator);
             else if (u.Op == UnaryOp.Complement && !r.IsIntegral && !r.IsBigInt)
-                error(c , u.Pos , $"'{p.Show()}'에는 ~를 쓸수 없습니다.");
+                error(c , u.Pos , $"'{p.Show()}'에는 ~를 쓸수 없습니다." , JyunoErrorCode.InvalidOperator);
             if (u.Op == UnaryOp.Negate && r.Kind == Prim.UInt)
                 r = PrimType.Long;
-            return new BUnary { Op = u.Op , Operand = x , Type = lifted ? new NullableType(r) : r };
+            return new BUnary { Op = u.Op , Operand = x , Type = lifted ? new NullableType(r) : r , Unchecked = c.Unchecked };
         }
         if (x is not BError)
-            error(c , u.Pos , $"'{t.Show()}'에는 이 연산자를 쓸수 없습니다.");
+            error(c , u.Pos , $"'{t.Show()}'에는 이 연산자를 쓸수 없습니다." , JyunoErrorCode.InvalidOperator);
         return new BUnary { Op = u.Op , Operand = x , Type = t };
     }
 
@@ -107,7 +106,7 @@ sealed partial class Checker
 
     BExpr binaryOp(BinaryOp op , BExpr l , BExpr r , Ctx c , SourcePos pos)
     {
-        var node = new BBinary { Op = op , Left = l , Right = r , Pos = pos };
+        var node = new BBinary { Op = op , Left = l , Right = r , Pos = pos , Unchecked = c.Unchecked };
         if (l is BError || r is BError)
         {
             node.Type = op is BinaryOp.Lt or BinaryOp.Gt or BinaryOp.Le or BinaryOp.Ge or BinaryOp.Eq or BinaryOp.Ne ? PrimType.Bool : new TypeVar();
@@ -117,7 +116,7 @@ sealed partial class Checker
         {
             string hint = Unifier.IsVoid(l.Type) && l is BCall && op == BinaryOp.Sub
                 ? " (음수를 인자로 넘기려면 'F -1'처럼 '-'를 숫자에 붙여 쓰세요. 'F - 1'은 뺄셈입니다)" : "";
-            error(c , pos , "반환값이 없는 함수의 결과에는 연산자를 쓸수 없습니다." + hint);
+            error(c , pos , "반환값이 없는 함수의 결과에는 연산자를 쓸수 없습니다." + hint , JyunoErrorCode.InvalidOperator);
             node.Type = new TypeVar();
             return node;
         }
@@ -192,19 +191,19 @@ sealed partial class Checker
                 if (lu is TypeVar lv)
                 {
                     if (!Unifier.Unify(lv , new TypeVar(VarKind.Integral)))
-                        error(c , pos , "비트 이동의 왼쪽은 정수여야 합니다.");
+                        error(c , pos , "비트 이동의 왼쪽은 정수여야 합니다." , JyunoErrorCode.InvalidOperator);
                     node.Type = lt;
                 }
                 else if (lu is PrimType p && (p.IsIntegral || p.IsBigInt) || lu is PrimType { Kind: Prim.Char })
                 {
                     if (lt is NullableType && ((PrimType)lu).IsBigInt)
-                        error(c , pos , "null일수 있는 bigint에는 비트 이동을 쓸수 없습니다. null을 먼저 확인하세요.");
+                        error(c , pos , "null일수 있는 bigint에는 비트 이동을 쓸수 없습니다. null을 먼저 확인하세요." , JyunoErrorCode.NullableValue);
                     var promoted = Unifier.PromoteUnary((PrimType)lu)!;
                     node.Type = lt is NullableType ? new NullableType(promoted) : promoted;
                 }
                 else
                 {
-                    error(c , pos , $"'{lt.Show()}'에는 비트 이동을 쓸수 없습니다.");
+                    error(c , pos , $"'{lt.Show()}'에는 비트 이동을 쓸수 없습니다." , JyunoErrorCode.InvalidOperator);
                     node.Type = lt;
                 }
                 node.Right = coerce(r , PrimType.Int , c , pos , "비트 이동의 칸 수");
@@ -221,11 +220,22 @@ sealed partial class Checker
     /// </summary>
     BExpr? scriptOperator(string key , BExpr[] operands , Ctx c , SourcePos pos)
     {
+        var best = pickOperator(key , operands.Select(o => o.Type.Find()).ToArray() , out bool ambiguous);
+        if (best is null)
+            return null;
+        if (ambiguous)
+            error(c , pos , $"'{best.Name}' 중 ({string.Join(", " , operands.Select(o => o.Type.Find().Show()))})에 맞는 것이 여럿입니다." , JyunoErrorCode.Ambiguous);
+        return callScript(best , operands.Select(o => (Expr)new PreboundExpr { Bound = o , Pos = o.Pos }).ToList() , c , pos , null);
+    }
+
+    /// <summary>피연산자의 타입에 가장 맞는 연산자 오버로드 (없으면 null)</summary>
+    FunctionSymbol? pickOperator(string key , JType[] operands , out bool ambiguous)
+    {
+        ambiguous = false;
         if (!program.Operators.TryGetValue(key , out var list))
             return null;
         FunctionSymbol? best = null;
         int bestScore = -1;
-        bool ambiguous = false;
         foreach (var f in list.ToList())
         {
             if (f.Decl.Params.Count != operands.Length || !validOperator(f , list))
@@ -233,7 +243,7 @@ sealed partial class Checker
             int score = 0;
             for (int i = 0 ; i < operands.Length && score >= 0 ; i++)
             {
-                var a = operands[i].Type.Find();
+                var a = operands[i];
                 var p = f.DeclaredParams[i]!;
                 score = Unifier.SameType(a , p) ? score + 2
                     : a is TypeVar tv ? (Unifier.KindAccepts(tv , p) ? score + 1 : -1)
@@ -250,11 +260,47 @@ sealed partial class Checker
             else if (score == bestScore)
                 ambiguous = true;
         }
-        if (best is null)
-            return null;
-        if (ambiguous)
-            error(c , pos , $"'{best.Name}' 중 ({string.Join(", " , operands.Select(o => o.Type.Find().Show()))})에 맞는 것이 여럿입니다.");
-        return callScript(best , operands.Select(o => (Expr)new PreboundExpr { Bound = o , Pos = o.Pos }).ToList() , c , pos , null);
+        return best;
+    }
+
+    /// <summary>
+    /// 라이브러리가 객체를 비교하고 글로 바꿀 때 쓰는 연산자와 메서드를 타입마다 찾아 둠.
+    /// 연산자는 타입보다 나중에 선언할수도 있으므로 (REPL, import) 파일을 검사할 때마다 다시 찾음
+    /// </summary>
+    void bindObjectMethods(UnitInfo unit)
+    {
+        for (int i = 0 ; i < program.Types.Count ; i++)
+        {
+            var t = program.Types[i];
+            // 이 파일을 import한 파일의 타입은 아직 정할수 없음 (그 파일을 다 검사한 뒤에)
+            if (t.IsTemplate || t.Unit != unit && !t.Unit.Checked)
+                continue;
+            ensureResolved(t);
+            t.Equality = between("==" , t);
+            t.Less = between("<" , t);
+            if (t.IsInterface)
+                continue;
+            t.Hash = own(t , "GetHashCode" , PrimType.Int);
+            t.Text = own(t , "ToString" , PrimType.String);
+        }
+
+        // 이 타입의 값 두개를 받고 bool을 돌려주는 연산자
+        FunctionInstance? between(string op , TypeSymbol t)
+        {
+            var f = pickOperator(op , new JType[] { t.Type , t.Type } , out bool ambiguous);
+            if (f is null || ambiguous || f.DeclaredReturn?.Find() is not PrimType { Kind: Prim.Bool })
+                return null;
+            return f.Instances.Count > 0 ? f.Instances[0] : getInstance(f , Array.Empty<JType>() , rootCtx(unit) , f.Decl.Pos);
+        }
+
+        // 인자가 없는 public 메서드 (부모 것이나 다시 정의한 것)
+        FunctionInstance? own(TypeSymbol t , string name , PrimType returns)
+        {
+            if (!t.Methods.TryGetValue(name , out var m) || m.Private || m.Generic || m.Slot < 0 || m.Property is not null || m.Decl.Params.Count > 0
+                || m.DeclaredReturn is null || !Unifier.SameType(m.DeclaredReturn , returns))
+                return null;
+            return m.Instances.Count > 0 ? m.Instances[0] : getInstance(m , Array.Empty<JType>() , rootCtx(unit) , m.Decl.Pos);
+        }
     }
 
     /// <summary>
@@ -352,7 +398,7 @@ sealed partial class Checker
         {
             if (!Unifier.Unify(lv , new TypeVar(want)) || !Unifier.Unify(lv , rv))
             {
-                error(c , pos , $"'{lt.Show()}'와(과) '{rt.Show()}'에는 '{opText(op)}'를 쓸수 없습니다.");
+                error(c , pos , $"'{lt.Show()}'와(과) '{rt.Show()}'에는 '{opText(op)}'를 쓸수 없습니다." , JyunoErrorCode.InvalidOperator);
                 return lt;
             }
             return lifted ? new NullableType(lv) : lv;
@@ -371,7 +417,7 @@ sealed partial class Checker
                 lu = settle(v1 , p1b);
             else
             {
-                error(c , pos , mismatch(op , lt , rt));
+                error(c , pos , mismatch(op , lt , rt) , JyunoErrorCode.InvalidOperator);
                 return ru;
             }
         }
@@ -383,7 +429,7 @@ sealed partial class Checker
                 ru = settle(v2 , p2b);
             else
             {
-                error(c , pos , mismatch(op , rt , lt));
+                error(c , pos , mismatch(op , rt , lt) , JyunoErrorCode.InvalidOperator);
                 return lu;
             }
         }
@@ -391,22 +437,22 @@ sealed partial class Checker
         {
             if (!promotable(a , b , p))
             {
-                error(c , pos , $"'{lt.Show()}'와(과) '{rt.Show()}'에는 '{opText(op)}'를 쓸수 없습니다." + promoteHint(a , b));
+                error(c , pos , $"'{lt.Show()}'와(과) '{rt.Show()}'에는 '{opText(op)}'를 쓸수 없습니다." + promoteHint(a , b) , JyunoErrorCode.InvalidOperator);
                 return lifted ? new NullableType(p) : p;
             }
             if (lifted && p.IsBigInt && op is not (BinaryOp.Lt or BinaryOp.Gt or BinaryOp.Le or BinaryOp.Ge))
             {
-                error(c , pos , $"null일수 있는 bigint에는 '{opText(op)}'를 쓸수 없습니다. null을 먼저 확인하세요.");
+                error(c , pos , $"null일수 있는 bigint에는 '{opText(op)}'를 쓸수 없습니다. null을 먼저 확인하세요." , JyunoErrorCode.NullableValue);
                 return p;
             }
             if (integral && !p.IsIntegral && !p.IsBigInt)
             {
-                error(c , pos , $"'{a.Show()}'와(과) '{b.Show()}'에는 '{opText(op)}'를 쓸수 없습니다. (정수만)");
+                error(c , pos , $"'{a.Show()}'와(과) '{b.Show()}'에는 '{opText(op)}'를 쓸수 없습니다. (정수만)" , JyunoErrorCode.InvalidOperator);
                 return p;
             }
             return lifted ? new NullableType(p) : p;
         }
-        error(c , pos , $"'{lt.Show()}'와(과) '{rt.Show()}'에는 '{opText(op)}'를 쓸수 없습니다.");
+        error(c , pos , $"'{lt.Show()}'와(과) '{rt.Show()}'에는 '{opText(op)}'를 쓸수 없습니다." , JyunoErrorCode.InvalidOperator);
         return lu;
     }
 
@@ -434,7 +480,7 @@ sealed partial class Checker
             if (lu is TypeVar lv && ru is TypeVar rv)
             {
                 if (!Unifier.Unify(lv , rv))
-                    error(c , pos , $"'{lt.Show()}'와(과) '{rt.Show()}'는 비교할수 없습니다.");
+                    error(c , pos , $"'{lt.Show()}'와(과) '{rt.Show()}'는 비교할수 없습니다." , JyunoErrorCode.InvalidOperator);
                 return;
             }
             var (v, other) = lu is TypeVar x ? (x, ru) : ((TypeVar)ru, lu);
@@ -447,10 +493,10 @@ sealed partial class Checker
             {
                 var settled = settle(v , po);
                 if (settled is PrimType sp && Unifier.Promote(sp , po) is PrimType common && !promotable(sp , po , common))
-                    error(c , pos , $"'{lt.Show()}'와(과) '{rt.Show()}'는 비교할수 없습니다." + promoteHint(sp , po));
+                    error(c , pos , $"'{lt.Show()}'와(과) '{rt.Show()}'는 비교할수 없습니다." + promoteHint(sp , po) , JyunoErrorCode.InvalidOperator);
                 return;
             }
-            error(c , pos , $"'{lt.Show()}'와(과) '{rt.Show()}'는 비교할수 없습니다.");
+            error(c , pos , $"'{lt.Show()}'와(과) '{rt.Show()}'는 비교할수 없습니다." , JyunoErrorCode.InvalidOperator);
             return;
         }
         if (Unifier.IsObject(lu) || Unifier.IsObject(ru))
@@ -463,7 +509,7 @@ sealed partial class Checker
                 ? sa == sb
                 : sa.IsA(sb) || sb.IsA(sa) || sa.IsInterface || sb.IsInterface;
             if (!ok)
-                error(c , pos , $"'{lt.Show()}'와(과) '{rt.Show()}'는 비교할수 없습니다.");
+                error(c , pos , $"'{lt.Show()}'와(과) '{rt.Show()}'는 비교할수 없습니다." , JyunoErrorCode.InvalidOperator);
             return;
         }
         if (lu is PrimType a && ru is PrimType b)
@@ -473,14 +519,14 @@ sealed partial class Checker
             if (Unifier.Promote(a , b) is PrimType common)
             {
                 if (!promotable(a , b , common))
-                    error(c , pos , $"'{lt.Show()}'와(과) '{rt.Show()}'는 비교할수 없습니다." + promoteHint(a , b));
+                    error(c , pos , $"'{lt.Show()}'와(과) '{rt.Show()}'는 비교할수 없습니다." + promoteHint(a , b) , JyunoErrorCode.InvalidOperator);
                 return;
             }
-            error(c , pos , $"'{lt.Show()}'와(과) '{rt.Show()}'는 비교할수 없습니다.");
+            error(c , pos , $"'{lt.Show()}'와(과) '{rt.Show()}'는 비교할수 없습니다." , JyunoErrorCode.InvalidOperator);
             return;
         }
         if (!Unifier.SameType(lu , ru) && !Unifier.Unify(lu , ru))
-            error(c , pos , $"'{lt.Show()}'와(과) '{rt.Show()}'는 비교할수 없습니다.");
+            error(c , pos , $"'{lt.Show()}'와(과) '{rt.Show()}'는 비교할수 없습니다." , JyunoErrorCode.InvalidOperator);
     }
 
     /// <param name="wider">오른쪽이 왼쪽의 타입이 아니면 둘을 함께 담는 타입(부모 클래스 등)으로 함 ('??='는 왼쪽의 타입 그대로)</param>
@@ -522,13 +568,13 @@ sealed partial class Checker
         }
         if (lt is TypeVar)
         {
-            error(c , pos , "'??'의 왼쪽은 null 가능 타입(T?)이어야 합니다. 타입을 적어 주세요.");
+            error(c , pos , "'??'의 왼쪽은 null 가능 타입(T?)이어야 합니다. 타입을 적어 주세요." , JyunoErrorCode.CannotInfer);
             node.Type = r.Type;
             return node;
         }
         if (Unifier.IsValueType(lt))
         {
-            error(c , pos , $"'??'의 왼쪽 '{lt.Show()}'은(는) null이 될수 없습니다.");
+            error(c , pos , $"'??'의 왼쪽 '{lt.Show()}'은(는) null이 될수 없습니다." , JyunoErrorCode.NullableValue);
             node.Type = lt;
             return node;
         }

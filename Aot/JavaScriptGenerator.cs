@@ -83,7 +83,7 @@ sealed class JavaScriptGenerator
     JyunoException unsupported(string what)
     {
         var (unit , line) = here > 0 ? program.Locate(here) : (null, -1);
-        return new($"Native JS에서는 {what} 쓸수 없습니다.") { Line = line , File = unit?.File };
+        return new(JyunoErrorCode.NotSupported , $"Native JS에서는 {what} 쓸수 없습니다.") { Line = line , File = unit?.File };
     }
 
     static string runtimeSource()
@@ -310,6 +310,14 @@ sealed class JavaScriptGenerator
         return t;
     }
 
+    // 정수 계산의 결과를 확인하는 데 쓰는 임시 변수: 넣자마자 읽으므로 함수마다 하나
+    static string checkTemp(Body body)
+    {
+        if (!body.Temps.Contains("$o"))
+            body.Temps.Add("$o");
+        return "$o";
+    }
+
     void withTemps(Code c , Body body , Action<Code> make)
     {
         var inner = new Code { Indent = c.Indent };
@@ -394,16 +402,17 @@ sealed class JavaScriptGenerator
         values[inst] = name = functions[inst] + "$v";
         var c = valueFunctions;
         string ps = string.Join("" , inst.Params.Select((_ , i) => "a" + i + ", "));
+        string passed = string.Join("" , inst.Params.Select((p , i) => (inst.CopyParams?[i] == true ? copied(Unifier.StructOf(p.Type)! , "a" + i) : "a" + i) + ", "));
         c.Line();
         open(c , $"function {name}({ps.TrimEnd(' ' , ',')})");
         c.Line("const depth = $c.depth;");
         c.Line($"if (depth >= $c.limit || $c.checks !== 0) {use("enter")}(depth + 1);");
         if (inst.Summary.Leaf && !inst.Summary.Throws)
-            c.Line($"return {functions[inst]}({ps}depth + 1);");
+            c.Line($"return {functions[inst]}({passed}depth + 1);");
         else
         {
             c.Line("const pos = $c.pos;");
-            c.Line($"const r = {functions[inst]}({ps}depth + 1);");
+            c.Line($"const r = {functions[inst]}({passed}depth + 1);");
             c.Line("$c.pos = pos; $c.depth = depth;");
             c.Line("return r;");
         }
@@ -719,7 +728,7 @@ sealed class JavaScriptGenerator
                 break;
             case BLock l:
                 if (l.Target is not null)
-                    c.Line($"if (({root(l.Target , body , true)}) === null) throw {use("err")}('lock의 대상이 null입니다.');");
+                    c.Line($"if (({root(l.Target , body , true)}) === null) throw {use("err")}('lock의 대상이 null입니다.', 'NullValue');");
                 nested(c , l.Body , body);
                 break;
             case BImport imp:
@@ -882,6 +891,7 @@ sealed class JavaScriptGenerator
         if (t.IsInterface)
         {
             prelude.Add($"var {name}$t = {info("null" , "null")};");
+            own(t , name);
             return name;
         }
         string list(Func<FieldSymbol , string> of) => string.Join(", " , fields.Select(of));
@@ -914,7 +924,16 @@ sealed class JavaScriptGenerator
         foreach (var itf in itfs.Where(i => !methods.Contains(i + ": true")))
             methods.Add($"{itf}: true");
         prelude.Add($"var {name}$t = $.define({name}, {baseName}, {info(name + "$n" , t.IsStruct ? name + "$c" : "null")}, {{ {string.Join(", " , methods)} }});");
+        own(t , name);
         return name;
+    }
+
+    /// <summary>라이브러리가 부르는 연산자와 메서드 (== < GetHashCode ToString)</summary>
+    void own(TypeSymbol t , string name)
+    {
+        string f(FunctionInstance? inst) => inst is null ? "null" : valueFunction(inst);
+        if ((t.Equality ?? t.Less ?? t.Hash ?? t.Text) is not null)
+            prelude.Add($"{name}$t.own({f(t.Equality)}, {f(t.Less)}, {f(t.Hash)}, {f(t.Text)});");
     }
 
     readonly Dictionary<string , string> shapes = new();
@@ -1286,12 +1305,14 @@ sealed class JavaScriptGenerator
         K k = kind(t);
         check(t);
         bool safe = numbers.Safe(u.Operand);
+        bool check_ = Effects.Overflows(u);
         Func<string , string> op = u.Op switch {
             UnaryOp.Not => v => $"(!{v})",
             UnaryOp.Plus => v => v,
             UnaryOp.Negate => k switch {
+                K.I32 when check_ => v => $"(({checkTemp(body)} = 0 - {v}) <= 2147483647 ? $o : {fail("1")})",
                 K.I32 => v => $"((-{v}) | 0)",
-                K.I64 => v => safe ? $"(0 - {v})" : $"{use("i64.neg")}({v})",
+                K.I64 => v => safe ? $"(0 - {v})" : $"{use(check_ ? "i64.negc" : "i64.neg")}({v})",
                 K.U32 => v => $"((-{v}) >>> 0)",
                 K.U64 => v => $"{use("u64.sub")}(0, {v})",
                 _ => v => $"(-{v})"
@@ -1317,7 +1338,9 @@ sealed class JavaScriptGenerator
             case BinaryOp.OrElse: return $"({l} || {r})";
             case BinaryOp.Coalesce: return $"({l} ?? {r})";
             case BinaryOp.Add when b.Concat:
-                return b.OpType == typeof(string) ? $"{use("concatStrings")}({l}, {r})" : $"{use("concat")}({l}, {r})";
+                if (b.OpType == typeof(string))
+                    return $"{use("concatStrings")}({l}, {r})";
+                return objects(a => $"{use("concat")}({a})");
         }
         var opType = Nullable.GetUnderlyingType(b.OpType) ?? b.OpType;
         bool lifted = b.Lifted || Nullable.GetUnderlyingType(b.OpType) is not null;
@@ -1328,7 +1351,7 @@ sealed class JavaScriptGenerator
             case BinaryOp.Eq:
             case BinaryOp.Ne:
                 if (k == K.Object)
-                    return $"{(b.Op == BinaryOp.Eq ? "" : "!")}{use("objectEquals")}({l}, {r})";
+                    return $"{(b.Op == BinaryOp.Eq ? "" : "!")}{objects(a => $"{use("objectEquals")}({a})")}";
                 return $"({l} {(b.Op == BinaryOp.Eq ? "===" : "!==")} {r})";
             case BinaryOp.Lt:
             case BinaryOp.Gt:
@@ -1355,8 +1378,12 @@ sealed class JavaScriptGenerator
             if (k is K.I64 or K.U64 && fastLong(b , l , r) is string fast)
                 return fast;
         }
-        var f = arithmetic(b.Op , k);
+        var f = Effects.Overflows(b) ? checkedArithmetic(b , k , body) : arithmetic(b.Op , k);
         return lifted ? lift2(b , l , r , f , body) : f(l , r);
+
+        // 객체의 ==나 ToString을 부를수 있으면 호출 깊이를 넘김
+        string objects(Func<string , string> call) =>
+            objectCalls && Effects.CallsObjects(b) ? withDepth(new List<string> { l , r } , new[] { b.Left , b.Right } , call) : call($"{l}, {r}");
     }
 
     /// <summary>long 계산: 두 값과 결과가 2^53보다 작다고 알면 number의 연산을 그대로 씀 (모르면 null: 런타임의 함수가 확인)</summary>
@@ -1367,6 +1394,9 @@ sealed class JavaScriptGenerator
         double? right = JavaScriptNumbers.Constant(b.Right);
         switch (b.Op)
         {
+            // ulong의 뺄셈은 0보다 작아졌는지 확인
+            case BinaryOp.Sub when kind(b.OpType) == K.U64 && Effects.Overflows(b):
+                return null;
             case BinaryOp.Add or BinaryOp.Sub or BinaryOp.Mul when numbers.Bound(b) <= JavaScriptNumbers.Max:
                 // 0에 음수를 곱하면 -0
                 return b.Op == BinaryOp.Mul ? $"({l} * {r}{(right is > 0 || JavaScriptNumbers.Constant(b.Left) is > 0 ? "" : " + 0")})" : $"({l} {(b.Op == BinaryOp.Add ? "+" : "-")} {r})";
@@ -1379,6 +1409,21 @@ sealed class JavaScriptGenerator
             default:
                 return null;
         }
+    }
+
+    /// <summary>정수의 + - *: 넘치면 오류. int와 uint의 계산은 number로 해도 정확하거나(+ -) 범위를 넘은 것을 알수 있음(*)</summary>
+    Func<string , string , string> checkedArithmetic(BBinary b , K k , Body body)
+    {
+        string sym = b.Op switch { BinaryOp.Add => "+" , BinaryOp.Sub => "-" , _ => "*" };
+        if (k is K.I64 or K.U64)
+        {
+            string name = $"{(k == K.I64 ? "i64" : "u64")}.{(b.Op switch { BinaryOp.Add => "addc" , BinaryOp.Sub => "subc" , _ => "mulc" })}";
+            return (x , y) => $"{use(name)}({x}, {y})";
+        }
+        string fix = k == K.I32 ? "| 0" : ">>> 0";
+        // 0에 음수를 곱하면 -0
+        string result = b.Op == BinaryOp.Mul && k == K.I32 ? "$o | 0" : "$o";
+        return (x , y) => $"(({checkTemp(body)} = {x} {sym} {y}) === ($o {fix}) ? {result} : {fail("1")})";
     }
 
     Func<string , string , string> arithmetic(BinaryOp op , K k)
@@ -1437,6 +1482,16 @@ sealed class JavaScriptGenerator
             return x;
         check(s);
         check(t);
+        if (Effects.Overflows(cv))
+        {
+            var (min, max) = kind(Nullable.GetUnderlyingType(t) ?? t) switch {
+                K.I8 => ("-128", "127"), K.U8 => ("0", "255"), K.I16 => ("-32768", "32767"), K.U16 or K.Char => ("0", "65535"),
+                K.I32 => ("-2147483648", "2147483647"), K.U32 => ("0", "4294967295"),
+                K.I64 => ("-9223372036854775808n", "9223372036854775807n"), _ => ("0", "18446744073709551615n")
+            };
+            string fit(string v) => kind(Nullable.GetUnderlyingType(t) ?? t) == K.Char ? $"{use("cv.char")}({use("fit")}({v}, {min}, {max}))" : $"{use("fit")}({v}, {min}, {max})";
+            return Nullable.GetUnderlyingType(s) is null ? fit(x) : lift1(cv.Operand , x , fit , body);
+        }
         switch (cv.Kind)
         {
             case ConvKind.Identity:
@@ -1639,9 +1694,18 @@ sealed class JavaScriptGenerator
                 var m = c.Method!;
                 var list = args(c.Args , body);
                 string make(string name , string types = "") =>
-                    (Effects.Of(c) & Effect.Calls) == 0 || !takesFunction(o , m) ? $"{name}({types}{string.Join(", " , list)})" : withDepth(list , c.Args , a => $"{name}({types}{a})");
+                    (Effects.Of(c) & Effect.Calls) == 0 || !(takesFunction(o , m) || objectCalls) ? $"{name}({types}{string.Join(", " , list)})" : withDepth(list , c.Args , a => $"{name}({types}{a})");
                 if (o.Variadic)
                     return $"($c.depth = $d, {hostFunction(c.Library!)}([{string.Join(", " , list)}]))";
+                if (o.Instance)
+                {
+                    // 호스트 객체의 멤버: 호스트가 준 JavaScript 객체의 같은 이름
+                    string receiver = c.NullCheck ? $"({list[0]} ?? {fail("'null'" , typeof(object))})" : list[0];
+                    list.RemoveAt(0);
+                    if (m.IsSpecialName)
+                        return m.ReturnType == typeof(void) ? $"({receiver}.{m.Name.Substring(4)} = {list[0]})" : $"{receiver}.{m.Name.Substring(4)}";
+                    return withDepth(list , c.Args.Skip(1).ToList() , a => $"{receiver}.{m.Name}({a})");
+                }
                 if (o.Host || o.Target is not null || !standard(m))
                     return make(hostFunction(c.Library!));
                 if (m.DeclaringType == typeof(ThreadLibrary) || m.DeclaringType == typeof(ThreadingLibrary))
@@ -1659,6 +1723,10 @@ sealed class JavaScriptGenerator
             }
         }
     }
+
+    // ==, <, GetHashCode, ToString을 선언한 타입이 있음: 객체를 받는 라이브러리 함수와 문자열로 바꾸기도 스크립트의 함수를 부를수 있음
+    bool objectCalls => own_ ??= program.Types.Exists(t => (t.Equality ?? t.Less ?? t.Hash ?? t.Text) is not null);
+    bool? own_;
 
     // 함수 값을 받는 라이브러리 함수 (부르는 동안 스크립트의 함수를 부를수 있음)
     static bool takesFunction(LibraryOverload o , MethodInfo m) => o.Host || m.GetParameters().Any(p => holdsFunction(p.ParameterType));

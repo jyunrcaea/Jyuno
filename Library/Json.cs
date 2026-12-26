@@ -1,4 +1,5 @@
-﻿using System.Collections;
+﻿using System.Diagnostics.CodeAnalysis;
+using System.Collections;
 using System.Globalization;
 using System.Numerics;
 using System.Reflection;
@@ -9,6 +10,7 @@ using Jyuno.Semantics;
 namespace Jyuno.Library;
 
 /// <summary><see cref="TypeShape"/>의 종류 (앞쪽은 기본 타입과 같은 순서)</summary>
+[Experimental("JYUNO002")]
 public enum ShapeKind
 {
     SByte, Byte, Short, UShort, Int, UInt, Long, ULong, Float, Double, Decimal, Char, Bool, String, Object, BigInt,
@@ -19,6 +21,7 @@ public enum ShapeKind
 /// 스크립트 타입의 모양 (Json.Deserialize가 받음). .NET 타입만으로는 스크립트의 클래스를 알수 없어서
 /// 검사기가 정한 타입을 실행 엔진이 이 모양으로 넘깁니다. AOT로 만든 C# 코드가 직접 만들어 쓰므로 public입니다.
 /// </summary>
+[Experimental("JYUNO002")]
 public sealed class TypeShape
 {
     public TypeShape(ShapeKind kind , Type clr , string name , TypeShape? element = null , TypeShape? key = null , ScriptClass? cls = null)
@@ -232,7 +235,7 @@ sealed class JsonParser
             else
                 col++;
         }
-        return new JyunoException($"Json 형식이 올바르지 않습니다: {reason} ({line}줄 {col}칸)");
+        return new JyunoException(JyunoErrorCode.InvalidFormat , $"Json 형식이 올바르지 않습니다: {reason} ({line}줄 {col}칸)");
     }
 
     JyunoException unexpected(int at) => at >= s.Length
@@ -388,7 +391,7 @@ sealed class JsonParser
     void enter()
     {
         if (++depth > maxDepth)
-            throw new JyunoException($"Json이 너무 깊습니다. (최대 {maxDepth}단계)");
+            throw new JyunoException(JyunoErrorCode.InvalidArgument , $"Json이 너무 깊습니다. (최대 {maxDepth}단계)");
         if ((depth & 15) == 0)
             Limits.Poll();
     }
@@ -491,7 +494,7 @@ sealed class JsonWriter
     public static string Write(object? value , int indent , Type? staticType = null)
     {
         if (indent < 0 || indent > 10)
-            throw new JyunoException("들여쓰기는 0부터 10까지입니다.");
+            throw new JyunoException(JyunoErrorCode.InvalidArgument , "들여쓰기는 0부터 10까지입니다.");
         var w = new JsonWriter(indent);
         w.write(value , 0);
         return w.sb.ToString();
@@ -500,12 +503,12 @@ sealed class JsonWriter
     void check()
     {
         if (sb.Length > maxLength)
-            throw new JyunoLimitException($"문자열이 너무 깁니다. (최대 {maxLength}자)");
+            throw new JyunoLimitException(JyunoErrorCode.StringLength , $"문자열이 너무 깁니다. (최대 {maxLength}자)");
         if ((++count & 255) == 0)
             Limits.Poll();
     }
 
-    static JyunoException cannot(string what) => new(what);
+    static JyunoException cannot(string what) => new(JyunoErrorCode.InvalidArgument , what);
 
     void write(object? v , int depth)
     {
@@ -616,7 +619,7 @@ sealed class JsonWriter
     void open(char c , int depth)
     {
         if (depth + 1 > maxDepth)
-            throw new JyunoException($"Json이 너무 깊습니다. (최대 {maxDepth}단계)");
+            throw new JyunoException(JyunoErrorCode.InvalidArgument , $"Json이 너무 깊습니다. (최대 {maxDepth}단계)");
         sb.Append(c);
     }
 
@@ -685,7 +688,7 @@ sealed class JsonWriter
         }
         sb.Append('"');
         if (sb.Length > maxLength)
-            throw new JyunoLimitException($"문자열이 너무 깁니다. (최대 {maxLength}자)");
+            throw new JyunoLimitException(JyunoErrorCode.StringLength , $"문자열이 너무 깁니다. (최대 {maxLength}자)");
     }
 }
 
@@ -726,7 +729,7 @@ sealed class JsonReader
 
     public static object? Read(JsonValue j , TypeShape s) => new JsonReader().read(j , s);
 
-    JyunoException fail(string message) => new(path.Count == 0 ? message : "$" + string.Concat(path) + ": " + message);
+    JyunoException fail(string message) => new(JyunoErrorCode.InvalidFormat , path.Count == 0 ? message : "$" + string.Concat(path) + ": " + message);
 
     object? at(string part , JsonValue j , TypeShape s)
     {
@@ -899,7 +902,7 @@ sealed class JsonReader
         long max = Limits.MaxBigIntegerBits;
         int digits = text.Length - (text[0] == '-' ? 1 : 0);
         if (digits > max * 30103 / 100000 + 2)
-            throw new JyunoLimitException($"bigint가 너무 큽니다. (최대 {max}비트)");
+            throw new JyunoLimitException(JyunoErrorCode.BigIntSize , $"bigint가 너무 큽니다. (최대 {max}비트)");
         return Limits.Bits(BigInteger.Parse(text , CultureInfo.InvariantCulture));
     }
 
@@ -992,6 +995,7 @@ public static class JsonLibrary
     public static string Stringify<T>(T value , int indent) => JsonWriter.Write(value , indent);
 
     /// <summary>Json 문자열 → 받는 자리의 타입 (클래스는 생성자를 부르지 않고 이름이 같은 필드를 채움, 없는 필드는 처음 값)</summary>
+    [Experimental("JYUNO002")]
     public static T Deserialize<T>(TypeShape shape , string text) => (T)JsonReader.Read(JsonParser.Parse(parsing(text)) , shape)!;
 
     // 메모리 한도: 읽은 값의 크기는 글자 하나에 8바이트로 어림
@@ -1003,6 +1007,7 @@ public static class JsonLibrary
     }
 
     /// <summary>JsonValue → 받는 자리의 타입</summary>
+    [Experimental("JYUNO002")]
     public static T Deserialize<T>(TypeShape shape , JsonValue json) => (T)JsonReader.Read(json ?? throw new NullReferenceException() , shape)!;
 }
 
@@ -1014,7 +1019,7 @@ public static class JsonValueLibrary
 {
     static JsonValue nn(JsonValue j) => j ?? throw new NullReferenceException();
 
-    static JsonValue obj(JsonValue j) => nn(j).Kind == JsonValue.Kinds.Object ? j : throw new JyunoException("Json 값이 객체가 아닙니다.");
+    static JsonValue obj(JsonValue j) => nn(j).Kind == JsonValue.Kinds.Object ? j : throw new JyunoException(JyunoErrorCode.InvalidCast , "Json 값이 객체가 아닙니다.");
 
     /// <summary>종류: "null", "bool", "number", "string", "array", "object"</summary>
     [NoTrack] public static string Kind(JsonValue j) => nn(j).KindName;
@@ -1031,7 +1036,7 @@ public static class JsonValueLibrary
     public static JsonValue Item(JsonValue j , int index)
     {
         if (nn(j).Kind != JsonValue.Kinds.Array)
-            throw new JyunoException("Json 값이 배열이 아닙니다.");
+            throw new JyunoException(JyunoErrorCode.InvalidCast , "Json 값이 배열이 아닙니다.");
         if (index < 0 || index >= j.Items!.Count)
             throw new IndexOutOfRangeException();
         return j.Items[index];
@@ -1047,7 +1052,7 @@ public static class JsonValueLibrary
     /// <summary>배열의 원소 수나 객체의 키 수</summary>
     public static int Count(JsonValue j) => nn(j).Kind switch {
         JsonValue.Kinds.Array or JsonValue.Kinds.Object => j.Items!.Count,
-        _ => throw new JyunoException("Json 값이 배열이나 객체가 아닙니다.")
+        _ => throw new JyunoException(JyunoErrorCode.InvalidCast , "Json 값이 배열이나 객체가 아닙니다.")
     };
 
     /// <summary>객체의 키 (나온 순서)</summary>
@@ -1057,7 +1062,7 @@ public static class JsonValueLibrary
     [JyunoForEach]
     public static List<JsonValue> Items(JsonValue j) => nn(j).Kind switch {
         JsonValue.Kinds.Array or JsonValue.Kinds.Object => new(j.Items!),
-        _ => throw new JyunoException("Json 값이 배열이나 객체가 아닙니다.")
+        _ => throw new JyunoException(JyunoErrorCode.InvalidCast , "Json 값이 배열이나 객체가 아닙니다.")
     };
 
     // 값 꺼내기 (j.Int 등): 종류가 다르거나 범위를 벗어나면 오류

@@ -1,6 +1,9 @@
+using System.Diagnostics.CodeAnalysis;
+
 namespace Jyuno.Syntax;
 
 /// <summary>토큰 종류 (2.0)</summary>
+[Experimental("JYUNO001")]
 public enum TokenKind
 {
     End,
@@ -36,12 +39,7 @@ public enum TokenKind
     InterpolationFormat,
 }
 
-/// <summary>소스 위치 (줄과 칸은 1부터)</summary>
-public readonly record struct SourcePos(int Line , int Column)
-{
-    public override string ToString() => $"{Line}:{Column}";
-}
-
+[Experimental("JYUNO001")]
 public sealed class Token
 {
     public Token(TokenKind kind , string text , SourcePos pos , bool spaceBefore)

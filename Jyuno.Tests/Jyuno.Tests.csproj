@@ -8,6 +8,8 @@
     <Nullable>enable</Nullable>
     <IsPackable>false</IsPackable>
     <IsTestProject>true</IsTestProject>
+    <!-- 동시에 도는 테스트가 스레드 풀의 스레드(기본값은 코어 수)를 모두 붙잡으면 취소 타이머의 콜백이 몇 초씩 늦게 돌므로 여유를 둠 -->
+    <ThreadPoolMinThreads>64</ThreadPoolMinThreads>
   </PropertyGroup>
 
   <ItemGroup>

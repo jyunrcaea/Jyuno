@@ -27,7 +27,7 @@ sealed class CSharpGenerator
     /// <summary>최상위 코드만 쓰는 전역 변수 (그 메서드의 지역 변수로 둠)</summary>
     HashSet<VariableSymbol> topLocals = new();
     // 호스트가 넣은 것 (델리게이트 필드와 감싸는 메서드)
-    readonly Dictionary<LibraryOverload , string> hostCalls = new();
+    readonly Dictionary<(LibraryOverload, MethodInfo) , string> hostCalls = new();
     readonly Dictionary<(LibraryOverload, Type) , string> hostValues = new();
     readonly Dictionary<PropertySymbol , string> getters = new();
     readonly Dictionary<PropertySymbol , string> setters = new();
@@ -60,7 +60,7 @@ sealed class CSharpGenerator
         return sb.ToString();
     }
 
-    static JyunoException unsupported(string what) => new($"AOT(Native C#)에서는 {what}을(를) 쓸수 없습니다.");
+    static JyunoException unsupported(string what) => new(JyunoErrorCode.NotSupported , $"AOT(Native C#)에서는 {what}을(를) 쓸수 없습니다.");
 
     // ================= 전체 =================
 
@@ -102,6 +102,8 @@ sealed class CSharpGenerator
         file.Line($"// Jyuno {version()}가 만든 코드입니다. (AOT, Native C#) 고치지 마세요.");
         file.Line("#nullable disable");
         file.Line("#pragma warning disable");
+        // 만든 코드만 쓰는 public (이 Jyuno로 만든 코드는 이 Jyuno와 함께 씀)
+        file.Line("#pragma warning disable JYUNO002");
         if (options.Namespace is string ns)
         {
             file.Line($"namespace {ns}");
@@ -280,7 +282,7 @@ sealed class CSharpGenerator
         c.Close();
     }
 
-    const string contextType = "global::Jyuno.Execution.ExecContext";
+    const string contextType = "global::Jyuno.ExecContext";
 
     /// <summary>지금 스레드의 실행 문맥. 스레드를 만들수 없는 프로그램은 문맥이 하나뿐이라서 찾지 않음</summary>
     string current => program.HasThreads ? contextType + ".Of(__key)" : "__main";
@@ -306,7 +308,7 @@ sealed class CSharpGenerator
         string ctx = fresh("ctx");
         bool leaf = inst.Summary.Leaf, throws = inst.Summary.Throws;
         var ps = inst.ParamTypes.Select((p , i) => (Type: type(p.Clr), Name: "a" + i)).ToList();
-        string call = $"{functions[inst]}({string.Join(", " , ps.Select(p => p.Name).Prepend(ctx))})";
+        string call = $"{functions[inst]}({string.Join(", " , ps.Select((p , i) => inst.CopyParams?[i] == true ? $"{objectType}.CopyOf({p.Name})" : p.Name).Prepend(ctx))})";
         bool hasValue = inst.ReturnType.Clr != typeof(void);
         helpers.Line();
         helpers.Line($"{type(inst.ReturnType.Clr)} {name}({string.Join(", " , ps.Select(p => p.Type + " " + p.Name))})");
@@ -542,7 +544,7 @@ sealed class CSharpGenerator
                 break;
             case BThrow th:
                 if (th.Rethrow)
-                    c.Line($"throw global::Jyuno.Execution.ExecContext.Rethrow({root(th.Value! , body)});");
+                    c.Line($"throw global::Jyuno.ExecContext.Rethrow({root(th.Value! , body)});");
                 else
                     c.Line($"throw {body.Ctx}.Throw({root(th.Value! , body , true)});");
                 break;
@@ -558,7 +560,7 @@ sealed class CSharpGenerator
                 c.Open();
                 c.Line("try");
                 nested(c , t.Body , body);
-                c.Line($"catch (global::System.Exception {ex}) when (global::Jyuno.Execution.ExecContext.IsTtlOf({ex}, {frame})) {{ {body.Ctx}.Depth = {body.DepthVar}; }}");
+                c.Line($"catch (global::System.Exception {ex}) when (global::Jyuno.ExecContext.IsTtlOf({ex}, {frame})) {{ {body.Ctx}.Depth = {body.DepthVar}; }}");
                 c.Line($"finally {{ {body.Ctx}.PopTtl({frame}); }}");
                 c.Close();
                 c.Close();
@@ -697,7 +699,7 @@ sealed class CSharpGenerator
         }
     }
 
-    const string objectType = "global::Jyuno.Execution.ScriptObject";
+    const string objectType = "global::Jyuno.ScriptObject";
     const string classType = "global::Jyuno.Execution.ScriptClass";
 
     /// <summary>타입의 실행 정보를 담은 필드 (생성자에서 부모와 인터페이스 다음에 만듦)</summary>
@@ -716,6 +718,11 @@ sealed class CSharpGenerator
             + $"new string[] {{ {string.Join(", " , t.Fields.Select(f => literal(f.Name , typeof(string))))} }}, "
             + $"(global::System.Func<{objectType}>)({create}), "
             + $"new {classType}[] {{ {string.Join(", " , itfs)} }});");
+        // 라이브러리가 부르는 연산자와 메서드
+        string own(FunctionInstance? f , string of) => f is null ? "null" : $"new global::System.Func<{of}>({valueMethod(f)})";
+        if ((t.Equality ?? t.Less ?? t.Hash ?? t.Text) is not null)
+            init.Add($"{name}.Own({own(t.Equality , $"{objectType}, {objectType}, bool")}, {own(t.Less , $"{objectType}, {objectType}, bool")}, "
+                + $"{own(t.Hash , $"{objectType}, int")}, {own(t.Text , $"{objectType}, string")});");
         objectClass(t);
         return name;
     }
@@ -1022,7 +1029,7 @@ sealed class CSharpGenerator
                 string x = expr(u.Operand , body);
                 return u.Op switch {
                     UnaryOp.Not => $"(!{x})",
-                    UnaryOp.Negate => $"unchecked(-({x}))",
+                    UnaryOp.Negate => $"{(Effects.Overflows(u) ? "checked" : "unchecked")}(-({x}))",
                     UnaryOp.Plus => $"(+({x}))",
                     _ => $"(~({x}))"
                 };
@@ -1160,7 +1167,7 @@ sealed class CSharpGenerator
                 throw new InvalidOperationException("알수 없는 연산자: " + b.Op);
         }
         // 연산 결과를 트리의 타입으로 (같은 타입끼리의 연산이므로 보통 그대로)
-        return $"unchecked(({type(b.Clr)})({l} {op} {r}))";
+        return $"{(Effects.Overflows(b) ? "checked" : "unchecked")}(({type(b.Clr)})({l} {op} {r}))";
     }
 
     string convert(BConvert cv , Body body)
@@ -1184,7 +1191,7 @@ sealed class CSharpGenerator
             default:
                 if (s == typeof(System.Numerics.BigInteger) && (t == typeof(double) || t == typeof(float)))
                     return $"global::Jyuno.Library.BigOps.{(t == typeof(double) ? "ToDouble" : "ToSingle")}({x})";
-                return $"unchecked(({type(t)})({x}))";
+                return $"{(Effects.Overflows(cv) ? "checked" : "unchecked")}(({type(t)})({x}))";
         }
     }
 
@@ -1226,8 +1233,14 @@ sealed class CSharpGenerator
                 var m = c.Method!;
                 if (o.Variadic)
                     return $"{hostCall(o , m , c.Library!)}(new object[] {{ {string.Join(", " , c.Args.Select(a => $"(object)({expr(a , body)})"))} }})";
-                var ps = o.NeedsContext ? m.GetParameters().Skip(1).ToArray() : m.GetParameters();
+                var ps = o.AllParameters(m).Skip(o.NeedsContext ? 1 : 0).ToArray();
                 string list = args(c.Args , body , ps);
+                if (c.NullCheck)
+                {
+                    list = $"global::Jyuno.Execution.Values.NotNull<{type(ps[0].ParameterType)}>({expr(c.Args[0] , body)})";
+                    if (c.Args.Count > 1)
+                        list += ", " + args(c.Args.Skip(1) , body , ps.Skip(1).ToArray());
+                }
                 if (o.NeedsContext)
                     list = list.Length == 0 ? body.Ctx : body.Ctx + ", " + list;
                 if (o.Target is not null || o.Host)
@@ -1262,11 +1275,11 @@ sealed class CSharpGenerator
     /// </summary>
     string hostCall(LibraryOverload o , MethodInfo m , LibraryFunctionSymbol f)
     {
-        if (hostCalls.TryGetValue(o , out var name))
+        if (hostCalls.TryGetValue((o, m) , out var name))
             return name;
         name = fresh("__h");
-        hostCalls[o] = name;
-        var ps = m.GetParameters();
+        hostCalls[(o, m)] = name;
+        var ps = o.AllParameters(m);
         var userParams = o.NeedsContext ? ps.Skip(1).ToArray() : ps;
         string ret = type(m.ReturnType);
         string call;
@@ -1278,6 +1291,15 @@ sealed class CSharpGenerator
             call = $"{field}(a0)";
             ps = new[] { ps[0] };
             ret = "object";
+        }
+        else if (o.Instance)
+        {
+            // 호스트 객체의 표시한 멤버 (받는 객체는 a0, 이미 멤버를 선언한 타입)
+            string member = m.IsSpecialName ? m.Name.Substring(4) : m.Name;
+            if (m.IsGenericMethod)
+                member += "<" + string.Join(", " , m.GetGenericArguments().Select(type)) + ">";
+            call = !m.IsSpecialName ? $"a0.@{member}({string.Join(", " , ps.Skip(1).Select((_ , i) => "a" + (i + 1)))})"
+                : m.ReturnType == typeof(void) ? $"a0.@{member} = a1" : $"a0.@{member}";
         }
         else if (o.Target is not null || !accessible(m))
         {

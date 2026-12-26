@@ -16,7 +16,6 @@ sealed class Interpreter : Backend
     readonly ExecContext ctx;
     readonly Dictionary<FunctionInstance , FunctionCode> codes = new();
     readonly Dictionary<UnitInfo , FunctionCode> unitCodes = new();
-    readonly Dictionary<FunctionInstance , Delegate> delegates = new();
     readonly Dictionary<MethodInfo , Delegate> methods = new();
 
     public Interpreter(ScriptProgram program , ExecContext ctx)
@@ -27,9 +26,7 @@ sealed class Interpreter : Backend
 
     // ================= 실행 =================
 
-    public override object? RunUnit(UnitInfo unit) => runUnit(ExecContext.Of(program) , unit);
-
-    object? runUnit(ExecContext ctx , UnitInfo unit)
+    public override object? RunUnit(ExecContext ctx , UnitInfo unit)
     {
         var code = UnitCode(unit);
         var frame = new Frame<object?>(code.SlotCount , ctx);
@@ -42,13 +39,13 @@ sealed class Interpreter : Backend
     /// <summary>import: 한번만 실행 (여러 스레드가 함께 import하면 한쪽이 다 실행할 때까지 기다림)</summary>
     public void RunImport(ExecContext ctx , UnitInfo unit)
     {
-        var gate = ctx.EnterLock(program.ImportLock);
+        var gate = ctx.EnterLock(ctx.Main.ImportLock);
         try
         {
             if (!ctx.Executed.Add(unit))
                 return;
             int line = ctx.Position;
-            runUnit(ctx , unit);
+            RunUnit(ctx , unit);
             ctx.Position = line;
         }
         finally
@@ -57,18 +54,15 @@ sealed class Interpreter : Backend
         }
     }
 
-    public override Delegate GetDelegate(FunctionInstance inst)
+    public override Delegate GetDelegate(FunctionInstance inst , object home)
     {
-        lock (delegates)
-        {
-            if (delegates.TryGetValue(inst , out var d))
-                return d;
-            var thunk = makeThunk(inst.FuncType , Code(inst));
-            d = thunk.Make();
-            delegates[inst] = d;
-            return d;
-        }
+        var thunk = makeThunk(inst.FuncType , Code(inst));
+        thunk.Copies = inst.CopyParams;
+        thunk.Home = home;
+        return thunk.Make();
     }
+
+    public override Delegate GetMethod(FunctionInstance inst) => throw new NotSupportedException();
 
     Thunk makeThunk(FuncType type , FunctionCode code)
     {
@@ -81,7 +75,6 @@ sealed class Interpreter : Backend
             thunkType = Arity.ThunkFunc[ps.Count].MakeGenericType(ps.Append(ret.Clr).ToArray());
         var thunk = (Thunk)Activator.CreateInstance(thunkType)!;
         thunk.Code = code;
-        thunk.Home = ctx;
         return thunk;
     }
 
@@ -333,7 +326,7 @@ sealed class Interpreter : Backend
                 var t = v.Clr;
                 var value = expr(a.Value , body);
                 if (v.Symbol.Scope == VarScope.Global)
-                    return makeS(typeof(AssignGlobal<>) , new[] { t } , globalCell(v.Symbol) , value);
+                    return makeS(typeof(AssignGlobal<>) , new[] { t } , program.SlotOf(v.Symbol) , value);
                 return makeS(typeof(AssignLocal<>) , new[] { t } , body.Slots[v.Symbol] , value);
             }
             case BProperty p:
@@ -383,12 +376,6 @@ sealed class Interpreter : Backend
         }
     }
 
-    static Cell globalCell(VariableSymbol v)
-    {
-        lock (v)
-            return v.Cell ??= Cell.Create(v.Type.Find().Clr);
-    }
-
     // ---------- 식 ----------
     Node expr(BExpr e , Body body)
     {
@@ -413,7 +400,7 @@ sealed class Interpreter : Backend
                 if (v.Symbol.Const && program.FoldInterpreter == this)
                     throw new JyunoException($"const '{v.Symbol.Name}'의 값을 아직 모릅니다. 쓰는 곳보다 위에 선언하세요.");
                 if (v.Symbol.Scope == VarScope.Global)
-                    return make(typeof(Global<>) , new[] { t } , globalCell(v.Symbol));
+                    return make(typeof(Global<>) , new[] { t } , program.SlotOf(v.Symbol));
                 return make(typeof(Local<>) , new[] { t } , body.Slots[v.Symbol]);
             case BProperty p:
                 if (p.Symbol.IsConstant)
@@ -425,8 +412,8 @@ sealed class Interpreter : Backend
                 if (u.Op == UnaryOp.Not)
                     return new Not(x);
                 if (inner(t) is Type it)
-                    return make(typeof(LiftedUnary<>) , new[] { it } , x , OpTable.Unary(u.Op , it));
-                return make(typeof(Unary<>) , new[] { t } , x , OpTable.Unary(u.Op , t));
+                    return make(typeof(LiftedUnary<>) , new[] { it } , x , OpTable.Unary(u.Op , it , Effects.Overflows(u)));
+                return make(typeof(Unary<>) , new[] { t } , x , OpTable.Unary(u.Op , t , Effects.Overflows(u)));
             }
             case BBinary b:
                 return binary(b , body);
@@ -445,9 +432,13 @@ sealed class Interpreter : Backend
             case BCall call:
                 return this.call(call , body);
             case BFuncValue fv:
-                if (fv.Function is not null)
-                    return make(typeof(ScriptFunctionValue<>) , new[] { t } , this , fv.Function);
-                return make(typeof(Const<>) , new[] { t } , libraryValue(fv , t));
+            {
+                Func<ExecContext , Delegate>? create = fv.Function is { } function ? home => GetDelegate(function , home)
+                    : fv.Overload!.NeedsContext ? home => LibraryValue(fv , home) : null;
+                return create is null
+                    ? make(typeof(Const<>) , new[] { t } , LibraryValue(fv , program))
+                    : make(typeof(FunctionValueNode<>) , new[] { t } , fv.Function , create);
+            }
             case BLambda l:
                 return lambda(l , body);
             case BMember m:
@@ -538,9 +529,10 @@ sealed class Interpreter : Backend
                     return make(typeof(LiftedCompare<>) , new[] { op } , l , r , OpTable.Binary(b.Op , op));
                 return make(typeof(Binary<,>) , new[] { op , typeof(bool) } , l , r , OpTable.Binary(b.Op , op));
             default:
-                if (b.Lifted)
-                    return make(typeof(LiftedBinary<,>) , new[] { op , op } , l , r , OpTable.Binary(b.Op , op));
-                return make(typeof(Binary<,>) , new[] { op , op } , l , r , OpTable.Binary(b.Op , op));
+            {
+                var fn = OpTable.Binary(b.Op , op , Effects.Overflows(b));
+                return make(b.Lifted ? typeof(LiftedBinary<,>) : typeof(Binary<,>) , new[] { op , op } , l , r , fn);
+            }
         }
     }
 
@@ -566,7 +558,7 @@ sealed class Interpreter : Backend
         switch (cv.Kind)
         {
             case ConvKind.Numeric:
-                return make(typeof(NumConv<,>) , new[] { s , t } , x , number(s , t));
+                return make(typeof(NumConv<,>) , new[] { s , t } , x , Effects.Overflows(cv) ? OpTable.CheckedConvert(s , t) : number(s , t));
             case ConvKind.ToInt32Checked:
                 return s.IsEnum
                     ? make(typeof(ToIndex<>) , new[] { s } , x , enumNumber(s , typeof(int) , OpTable.Index(Enum.GetUnderlyingType(s))))
@@ -579,7 +571,7 @@ sealed class Interpreter : Backend
             {
                 var si = inner(s)!;
                 var ti = inner(t)!;
-                return make(typeof(LiftedConv<,>) , new[] { si , ti } , x , number(si , ti));
+                return make(typeof(LiftedConv<,>) , new[] { si , ti } , x , Effects.Overflows(cv) ? OpTable.CheckedConvert(si , ti) : number(si , ti));
             }
             default:
                 if (t == typeof(object))
@@ -620,7 +612,9 @@ sealed class Interpreter : Backend
                 if (o.Variadic)
                     return new InvokeVariadic(o.Target! , args.ToArray());
                 var m = c.Method!;
-                var ps = m.GetParameters().Select(p => p.ParameterType).ToList();
+                var ps = o.AllParameters(m).Select(p => p.ParameterType).ToList();
+                if (c.NullCheck)
+                    args[0] = make(typeof(NotNull<>) , new[] { ps[0] } , args[0]);
                 if (o.NeedsContext)
                     args.Insert(0 , new CurrentContext());
                 var fn = o.Target ?? staticDelegate(m , ps);
@@ -660,24 +654,34 @@ sealed class Interpreter : Backend
         {
             if (!methods.TryGetValue(m , out var d))
             {
-                d = m.CreateDelegate(delegateType(ps , m.ReturnType));
+                var type = delegateType(ps , m.ReturnType);
+                d = m.IsStatic || !m.DeclaringType!.IsValueType ? m.CreateDelegate(type) : valueMember(m , ps , type);
                 methods[m] = d;
             }
             return d;
         }
     }
 
-    Delegate libraryValue(BFuncValue fv , Type delegateType)
+    // 호스트 구조체의 멤버: .NET은 구조체를 참조로 받는 델리게이트만 만들수 있어서, 값을 받아 부르는 코드를 만듦
+    static Delegate valueMember(MethodInfo m , List<Type> ps , Type type)
+    {
+        var args = ps.Select(p => System.Linq.Expressions.Expression.Parameter(p)).ToArray();
+        return System.Linq.Expressions.Expression.Lambda(type , System.Linq.Expressions.Expression.Call(args[0] , m , args.Skip(1)) , args).Compile();
+    }
+
+    /// <summary>라이브러리와 호스트 함수를 함수 값으로 (실행 문맥을 받는 함수는 <paramref name="home"/> 인스턴스의 문맥을 씀)</summary>
+    public static Delegate LibraryValue(BFuncValue fv , object home)
     {
         var o = fv.Overload!;
         var m = fv.Method!;
+        var delegateType = fv.Clr;
         if (o.Target is not null)
         {
             if (o.NeedsContext)
                 throw new NotSupportedException("실행 문맥을 받는 호스트 함수는 함수 값으로 쓸수 없습니다.");
             return o.Target.GetType() == delegateType ? o.Target : Delegate.CreateDelegate(delegateType , o.Target.Target , o.Target.Method);
         }
-        return o.NeedsContext ? ContextBound.Create(m , delegateType , program) : m.CreateDelegate(delegateType);
+        return o.NeedsContext ? ContextBound.Create(m , delegateType , home) : m.CreateDelegate(delegateType);
     }
 
     Node lambda(BLambda l , Body body)
@@ -720,6 +724,7 @@ static class MemberGetters
                 "Message" => (Func<JyunoError , string>)(e => e.Message),
                 "Value" => (Func<JyunoError , object?>)(e => e.Value),
                 "Line" => (Func<JyunoError , int>)(e => e.Line),
+                "Code" => (Func<JyunoError , string>)(e => e.Code),
                 _ => throw new InvalidOperationException(name)
             };
         if (s.IsArray && name == "Length")

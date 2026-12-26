@@ -53,7 +53,7 @@ static class J
             return;
         Assert.Equal("ok" , js.Status + (js.Status == "ok" ? "" : ": " + js.Message + " (" + js.Line + ")"));
         Assert.Equal(a.output , js.Output);
-        Assert.Equal(Execution.Values.Show(a.result) , js.Text);
+        Assert.Equal(Runtime.Show(a.result) , js.Text);
     }
 
     /// <summary>네 방식의 출력과 결과가 같으면 그 출력</summary>
@@ -145,7 +145,10 @@ static class J
             {
                 Assert.Equal(first.Message , e.Message);
                 if (first is JyunoException a && e is JyunoException b)
+                {
                     Assert.Equal(a.Line , b.Line);
+                    Assert.Equal(a.Code , b.Code);
+                }
             }
         }
         if (first is JyunoException j && RunJs(code , setup) is { } js)
@@ -153,6 +156,7 @@ static class J
             Assert.NotEqual("ok" , js.Status);
             Assert.Equal(first.Message , js.Message);
             Assert.Equal(j.Line , js.Line);
+            Assert.Equal(j.Code.ToString() , js.Code);
         }
         return first!;
     }

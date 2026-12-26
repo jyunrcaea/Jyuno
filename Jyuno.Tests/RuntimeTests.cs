@@ -367,7 +367,7 @@ public class HostTests
     public void HostFunctionTakingContextIsNotAFunctionValue()
     {
         // 실행 문맥을 받는 호스트 함수는 함수 값으로 쓸수 없음: 실행할 때가 아니라 컴파일할 때 알림. 부르는 것은 됨
-        void setup(Runtime rt) => rt.AddFunction("Twice" , new Func<Execution.ExecContext , long , long>((ctx , x) => x * 2));
+        void setup(Runtime rt) => rt.AddFunction("Twice" , new Func<ExecContext , long , long>((ctx , x) => x * 2));
         var e = J.CompileError("long Apply { f, long x => return f x }\nJyuno.Console.WriteLine (Apply :Twice 3)" , setup);
         Assert.Contains("실행 문맥" , e.Message);
         foreach (var mode in J.Modes)

@@ -10,7 +10,7 @@ namespace Jyuno.Library;
 /// String.Format과 숫자 서식. .NET의 ToString(format)을 쓰지 않고 정확한 십진수로 직접 계산해서
 /// Native JS 런타임과 결과가 같습니다. 서식: D, X, F, N, E, P, G (뒤에 자릿수), 0 # , . % 로 만든 사용자 지정 서식, 날짜는 날짜 서식.
 /// </summary>
-public static class TextFormat
+internal static class TextFormat
 {
     /// <summary>|값| = Digits × 10^Exp</summary>
     struct Num
@@ -24,7 +24,7 @@ public static class TextFormat
         public string? Special;
     }
 
-    static JyunoException badFormat() => new("서식 문자열이 올바르지 않습니다.");
+    static JyunoException badFormat() => new(JyunoErrorCode.InvalidFormat , "서식 문자열이 올바르지 않습니다.");
 
     static bool number(object? v , out Num n)
     {
@@ -367,7 +367,7 @@ public static class TextFormat
             if (j >= format.Length || format[j] != '}')
                 throw badFormat();
             if (index >= args.Length)
-                throw new JyunoException($"서식의 인자 번호 {index}이(가) 범위를 벗어났습니다.");
+                throw new JyunoException(JyunoErrorCode.IndexOutOfRange , $"서식의 인자 번호 {index}이(가) 범위를 벗어났습니다.");
             string text = FormatValue(args[index] , spec);
             int width = System.Math.Abs(align);
             Limits.Length(sb.Length + (long)System.Math.Max(width , text.Length));
@@ -450,7 +450,7 @@ public static class Base64Library
         if (text is null)
             throw new NullReferenceException();
         if (!valid(text))
-            throw new JyunoException("Base64 형식이 올바르지 않습니다.");
+            throw new JyunoException(JyunoErrorCode.InvalidFormat , "Base64 형식이 올바르지 않습니다.");
         byte[] bytes;
         try
         {
@@ -458,7 +458,7 @@ public static class Base64Library
         }
         catch (FormatException)
         {
-            throw new JyunoException("Base64 형식이 올바르지 않습니다.");
+            throw new JyunoException(JyunoErrorCode.InvalidFormat , "Base64 형식이 올바르지 않습니다.");
         }
         try
         {
@@ -466,7 +466,7 @@ public static class Base64Library
         }
         catch (DecoderFallbackException)
         {
-            throw new JyunoException("UTF-8 형식이 올바르지 않습니다.");
+            throw new JyunoException(JyunoErrorCode.InvalidFormat , "UTF-8 형식이 올바르지 않습니다.");
         }
     }
 

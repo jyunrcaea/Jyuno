@@ -29,9 +29,12 @@ sealed class ScriptProgram
         Conversion = runtime.Conversion;
         TrackMemory = runtime.MemoryLimit > 0;
         Root = runtime.Root.Clone(null);
-        Context = new ExecContext(runtime) { Program = this , Mode = mode };
+        Context = NewContext();
         HasThreads = Root.Members.TryGetValue("Jyuno" , out var jyuno) && jyuno is NamespaceSymbol ns && (ns.Members.ContainsKey("Thread") || ns.Members.ContainsKey("Threading"));
     }
+
+    /// <summary>새 인스턴스의 메인 문맥</summary>
+    public ExecContext NewContext() => new(Runtime) { Program = this , Mode = Mode };
 
     public readonly Runtime Runtime;
     public readonly ExecutionMode Mode;
@@ -44,8 +47,9 @@ sealed class ScriptProgram
     /// <summary>대화형 (조각마다 컴파일해서 앞 조각의 변수를 뒤 조각이 봄)</summary>
     public bool Interactive;
     public readonly NamespaceSymbol Root;
+    /// <summary>처음 인스턴스의 메인 문맥 (<see cref="Script.CreateInstance"/>는 새 문맥을 만듦)</summary>
     public readonly ExecContext Context;
-    /// <summary>스크립트가 스레드를 만들수 있음 (스레드 라이브러리를 넣음). 아니면 이 프로그램의 실행 문맥은 언제나 <see cref="Context"/> 하나</summary>
+    /// <summary>스크립트가 스레드를 만들수 있음 (스레드 라이브러리를 넣음). 아니면 인스턴스의 실행 문맥은 언제나 메인 문맥 하나</summary>
     public readonly bool HasThreads;
     // 검사기는 처음 컴파일할 때 만듦 (AOT로 만든 코드를 실행할 때는 만들지 않음)
     Checker? checkerInstance;
@@ -76,8 +80,6 @@ sealed class ScriptProgram
 
     /// <summary>실행 엔진 (Interpret 또는 JIT)</summary>
     public Backend Backend = null!;
-    /// <summary>실행 중이면 1 (한번에 한 실행만)</summary>
-    public int Running;
     /// <summary>constexpr 미리 계산에 쓰는 Interpret 엔진 (실행 엔진과 따로)</summary>
     public Interpret.Interpreter? FoldInterpreter;
     /// <summary>한번 컴파일하는 동안 미리 계산에 더 쓸수 있는 단계 (계산이 많은 코드의 컴파일이 끝나지 않는 것을 막음)</summary>
@@ -100,12 +102,17 @@ sealed class ScriptProgram
         }
     }
 
-    /// <summary>lock { } (대상 없음)이 쓰는 프로그램 하나의 잠금</summary>
-    public readonly object GlobalLock = new();
     /// <summary>검사와 마무리 (처음 부를 때, 실행 중 import, 호스트가 달라고 한 함수)는 한 스레드씩</summary>
     public readonly object CompileLock = new();
-    /// <summary>import한 파일의 실행은 한 스레드씩 (다른 스레드가 반쯤 실행한 파일을 보지 않게)</summary>
-    public readonly object ImportLock = new();
+
+    int slots;
+
+    /// <summary>전역 변수의 자리 (<see cref="ExecContext.Global"/>). 처음 쓸 때 정하고 다시 쓰지 않음 (REPL에서 되돌린 조각의 변수와 섞이지 않게)</summary>
+    public int SlotOf(VariableSymbol v)
+    {
+        lock (v)
+            return v.Slot >= 0 ? v.Slot : v.Slot = Interlocked.Increment(ref slots) - 1;
+    }
 
     // ---------- 컴파일 ----------
 
@@ -304,6 +311,10 @@ sealed class ScriptProgram
             }
             if (file is not null)
                 files[Path.GetFullPath(file)] = unit;
+            // 이미 쓰고 있는 타입의 연산자를 나중에 선언했을수 있음 (REPL)
+            foreach (var t in Types)
+                if (t.Runtime is not null)
+                    attach(t , t.Runtime);
             return unit;
         }
         catch (JyunoCompileException)
@@ -315,7 +326,7 @@ sealed class ScriptProgram
         {
             var errors = Errors.Skip(before).ToList();
             snapshot.Restore();
-            throw new JyunoCompileException(errors.Count > 0 ? errors : new() { new Diagnostic(file , new SourcePos(1 , 1) , e.Message) });
+            throw new JyunoCompileException(errors.Count > 0 ? errors : new() { new Diagnostic(file , new SourcePos(1 , 1) , e.Message , e.Code) });
         }
         catch
         {
@@ -369,6 +380,11 @@ sealed class ScriptProgram
             foreach (var list in p.Operators.Values)
                 list.RemoveAll(f => !alive.Contains(f));
             p.Types.RemoveRange(types , p.Types.Count - types);
+            foreach (var t in p.Types)
+            {
+                t.Equality = alive.Contains(t.Equality?.Symbol!) ? t.Equality : null;
+                t.Less = alive.Contains(t.Less?.Symbol!) ? t.Less : null;
+            }
             p.Globals.RemoveRange(globals , p.Globals.Count - globals);
             p.Consts.RemoveRange(consts , p.Consts.Count - consts);
             p.PlainReads.RemoveRange(plainReads , p.PlainReads.Count - plainReads);
@@ -426,11 +442,35 @@ sealed class ScriptProgram
             else if (Mode == ExecutionMode.Jit && Jit.ObjectTypes.Supported && (baseClass is null || baseClass.Layout is not null))
             {
                 var layout = (objectTypes ??= new Jit.ObjectTypes()).Create(t , (Jit.ObjectLayout?)baseClass?.Layout);
-                rc.SetLayout(layout , (Execution.ScriptObject)layout.Constructor.Invoke(new object[] { rc }));
+                rc.SetLayout(layout , (ScriptObject)layout.Constructor.Invoke(new object[] { rc }));
             }
+            attach(t , rc);
             t.Runtime = rc;
             return rc;
         }
+    }
+
+    /// <summary>라이브러리가 부를 연산자와 메서드를 실행 정보에 넣음 (처음 부를 때 컴파일)</summary>
+    void attach(TypeSymbol t , Execution.ScriptClass rc)
+    {
+        rc.Own(
+            t.Equality is null ? null : delayed<Func<ScriptObject , ScriptObject , bool>>(t.Equality) is var equal ? (a , b) => equal()(a , b) : null ,
+            t.Less is null ? null : delayed<Func<ScriptObject , ScriptObject , bool>>(t.Less) is var less ? (a , b) => less()(a , b) : null ,
+            t.Hash is null ? null : delayed<Func<ScriptObject , int>>(t.Hash) is var hash ? x => hash()(x) : null ,
+            t.Text is null ? null : delayed<Func<ScriptObject , string?>>(t.Text) is var text ? x => text()(x) : null);
+    }
+
+    Func<D> delayed<D>(FunctionInstance inst) where D : Delegate
+    {
+        D? found = null;
+        return () => {
+            if (found is null)
+            {
+                EnsureFinalized(inst);
+                found = (D)Backend.GetDelegate(inst , this);
+            }
+            return found;
+        };
     }
 
     /// <summary>클래스의 가상 함수 자리에 들어가는 메서드 인스턴스</summary>
@@ -449,7 +489,7 @@ sealed class ScriptProgram
     ImportRequest request(string written , string? importer)
     {
         if (string.IsNullOrWhiteSpace(written))
-            throw new JyunoException("import의 경로가 비었습니다.");
+            throw new JyunoException(JyunoErrorCode.ImportFailed , "import의 경로가 비었습니다.");
         string baseDir = importer is string f
             ? Path.GetDirectoryName(Path.GetFullPath(f)) ?? Directory.GetCurrentDirectory()
             : Runtime.ImportBase ?? Directory.GetCurrentDirectory();
@@ -460,7 +500,7 @@ sealed class ScriptProgram
         }
         catch (Exception e) when (e is ArgumentException or NotSupportedException or PathTooLongException)
         {
-            throw new JyunoException($"import의 경로 '{written}'이(가) 올바르지 않습니다.");
+            throw new JyunoException(JyunoErrorCode.ImportFailed , $"import의 경로 '{written}'이(가) 올바르지 않습니다.");
         }
         return new ImportRequest(full , importer is null ? null : Path.GetFullPath(importer) , written);
     }
@@ -472,7 +512,7 @@ sealed class ScriptProgram
         if (files.TryGetValue(req.FullPath , out var done))
             return done;
         if (importing.Contains(req.FullPath))
-            throw new JyunoException($"순환 import입니다: {string.Join(" → " , importing.Select(Path.GetFileName))} → {Path.GetFileName(req.FullPath)}");
+            throw new JyunoException(JyunoErrorCode.ImportFailed , $"순환 import입니다: {string.Join(" → " , importing.Select(Path.GetFileName))} → {Path.GetFileName(req.FullPath)}");
         string source = load(req);
         int before = Errors.Count;
         var unit = parse(source , req.FullPath);
@@ -504,7 +544,7 @@ sealed class ScriptProgram
         if (files.TryGetValue(req.FullPath , out var done))
             return done;
         if (importing.Contains(req.FullPath))
-            throw new JyunoException($"순환 import입니다: {Path.GetFileName(req.FullPath)}");
+            throw new JyunoException(JyunoErrorCode.ImportFailed , $"순환 import입니다: {Path.GetFileName(req.FullPath)}");
         string source = load(req);
         return compileUnit(source , req.FullPath , interactive: false , previous: null);
     }
@@ -558,9 +598,14 @@ sealed class ScriptProgram
 abstract class Backend
 {
     /// <summary>파일의 최상위 코드를 실행 (top-level의 return 값)</summary>
-    public abstract object? RunUnit(UnitInfo unit);
-    /// <summary>스크립트 함수를 델리게이트로 (호스트가 부를수 있음)</summary>
-    public abstract Delegate GetDelegate(FunctionInstance instance);
-    /// <summary>가상 함수 표에 넣는 델리게이트 (JIT는 첫 매개변수로 실행 문맥을 받음)</summary>
-    public virtual Delegate GetMethod(FunctionInstance instance) => GetDelegate(instance);
+    public abstract object? RunUnit(ExecContext ctx , UnitInfo unit);
+
+    /// <summary>인스턴스의 함수 값 (한 인스턴스에서는 언제나 같은 델리게이트). 호스트가 부를수 있음</summary>
+    public Delegate GetValue(FunctionInstance function , ExecContext ctx) => ctx.FunctionValue(function , home => GetDelegate(function , home));
+
+    /// <summary>스크립트 함수를 델리게이트로</summary>
+    /// <param name="home">부를 때 쓸 인스턴스 (<see cref="ExecContext.Of"/>에 넘기는 값)</param>
+    public abstract Delegate GetDelegate(FunctionInstance function , object home);
+    /// <summary>가상 함수 표에 넣는 델리게이트 (첫 매개변수로 실행 문맥을 받음). Interpret는 표를 쓰지 않음</summary>
+    public abstract Delegate GetMethod(FunctionInstance function);
 }

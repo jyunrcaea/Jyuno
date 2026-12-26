@@ -1,4 +1,6 @@
-﻿namespace Jyuno.Syntax;
+﻿using System.Diagnostics.CodeAnalysis;
+
+namespace Jyuno.Syntax;
 
 /// <summary>
 /// 토큰을 문법 트리로 바꿉니다.
@@ -8,6 +10,7 @@
 /// 앞의 이름이 인자를 받는 함수면 뒤는 모두 인자라서 <c>F -5</c>는 -5를 넘기는 호출이고, 함수가 아니면(<c>n -5</c>) 뺄셈입니다(<see cref="Expr.AsCall"/>).
 /// </para>
 /// </summary>
+[Experimental("JYUNO001")]
 public sealed class Parser
 {
     readonly List<Token> tokens;
@@ -71,7 +74,7 @@ public sealed class Parser
         if (depth >= MaxDepth || nesting > MaxNesting)
             throw tooDeep();
         if (!System.Runtime.CompilerServices.RuntimeHelpers.TryEnsureSufficientExecutionStack())
-            throw new TooDeep(new Diagnostic(file , peek().Pos , NoStack));
+            throw new TooDeep(new Diagnostic(file , peek().Pos , NoStack , JyunoErrorCode.Syntax));
         depth++;
         int siblings = height;
         height = 0;
@@ -93,7 +96,7 @@ public sealed class Parser
 
     internal const string NoStack = "컴파일할 스택이 부족합니다. (코드가 깊게 겹쳐 있거나 호출한 스레드의 스택이 작습니다. 중간 결과를 변수에 넣거나 함수로 나누세요)";
 
-    TooDeep tooDeep() => new(new Diagnostic(file , peek().Pos , $"코드가 너무 깊게 겹쳐 있습니다. (괄호와 블록은 {MaxNesting}번, 이어 쓴 연산자와 else if는 {MaxDepth}개까지. 중간 결과를 변수에 넣거나 함수로 나누세요)"));
+    TooDeep tooDeep() => new(new Diagnostic(file , peek().Pos , $"코드가 너무 깊게 겹쳐 있습니다. (괄호와 블록은 {MaxNesting}번, 이어 쓴 연산자와 else if는 {MaxDepth}개까지. 중간 결과를 변수에 넣거나 함수로 나누세요)" , JyunoErrorCode.Syntax));
 
     /// <summary>지금 읽는 문장이 클래스나 구조체 본문의 맨 바깥 문장 (private, 프로퍼티, 인덱서를 쓸수 있는 자리)</summary>
     bool typeBodyTop;
@@ -169,13 +172,25 @@ public sealed class Parser
     {
         if (at(kind))
             return next();
-        throw error(peek().Pos , $"{what}이(가) 필요한데 {peek()}이(가) 있습니다.");
+        throw error(peek().Pos , $"{what}이(가) 필요한데 {peek()}이(가) 있습니다." + reservedHint(peek()));
     }
+
+    /// <summary>예약어를 쓴 곳의 안내 (예약어가 아니면 비어 있음)</summary>
+    static string reservedHint(Token t) => t.Kind != TokenKind.Keyword || !Lexer.Reserved.Contains(t.Text) ? "" : t.Text switch {
+        "is" or "as" => $" ('{t.Text}'는 예약어입니다. 타입을 확인하고 바꾸려면 'x -> T'를 쓰세요. 아니면 null이 됩니다)",
+        "public" => " ('public'은 예약어입니다. 멤버는 적지 않으면 public입니다)",
+        "override" => " ('override'는 예약어입니다. 부모의 메서드와 같은 이름, 매개변수, 반환 타입으로 적으면 다시 정의합니다)",
+        _ => $" ('{t.Text}'은(는) 예약어라서 이름으로도 쓸수 없습니다)"
+    };
+
     string identifier(string what)
     {
         var t = peek();
         if (t.Kind == TokenKind.Identifier)
             return next().Text;
+        // 'int record': 타입 다음의 이름이 예약어
+        if (t.Kind == TokenKind.Keyword && Semantics.PrimType.FromName(t.Text) is not null && peek(1).Kind == TokenKind.Keyword)
+            t = peek(1);
         if (t.Kind == TokenKind.Keyword)
             throw error(t.Pos , $"'{t.Text}'은(는) 키워드라서 {what}으로 쓸수 없습니다.");
         throw error(t.Pos , $"{what}이(가) 필요한데 {t}이(가) 있습니다.");
@@ -191,7 +206,7 @@ public sealed class Parser
     }
     ParseError error(SourcePos pos , string message)
     {
-        diagnostics.Add(new Diagnostic(file , pos , message));
+        diagnostics.Add(new Diagnostic(file , pos , message , JyunoErrorCode.Syntax));
         return new ParseError();
     }
     void skipNewLines()
@@ -314,7 +329,7 @@ public sealed class Parser
                 if (atKeyword("switch"))
                     throw error(peek().Pos , "switch를 인자로 넘기려면 괄호로 감싸세요. (Console.WriteLine (switch x [ ... ]))");
                 if (!atTerminator())
-                    throw error(peek().Pos , $"문장이 끝난 뒤에 {peek()}이(가) 남아 있습니다.");
+                    throw error(peek().Pos , $"문장이 끝난 뒤에 {peek()}이(가) 남아 있습니다." + reservedHint(peek()));
             }
             catch (ParseError)
             {
@@ -403,6 +418,15 @@ public sealed class Parser
                 case "lock":
                     next();
                     return new LockStmt { Target = peek().Kind == TokenKind.LBrace ? null : fullExpr(noLambda: true) , Body = block() , Pos = pos };
+                case "unchecked":
+                {
+                    next();
+                    if (!at(TokenKind.LBrace))
+                        throw error(peek().Pos , "unchecked 뒤에는 블록이 필요합니다. (unchecked { hash = hash * 31 + c })");
+                    var wrapping = block();
+                    wrapping.Unchecked = true;
+                    return wrapping;
+                }
                 case "for":
                 {
                     next();
@@ -1170,7 +1194,7 @@ public sealed class Parser
                 else
                     sigs.Add(methodSignature());
                 if (!atTerminator())
-                    throw error(peek().Pos , $"문장이 끝난 뒤에 {peek()}이(가) 남아 있습니다.");
+                    throw error(peek().Pos , $"문장이 끝난 뒤에 {peek()}이(가) 남아 있습니다." + reservedHint(peek()));
             }
             catch (ParseError)
             {
@@ -1963,7 +1987,7 @@ public sealed class Parser
             case TokenKind.End:
                 throw error(t.Pos , "값이 필요합니다.");
             case TokenKind.Keyword:
-                throw error(t.Pos , $"'{t.Text}'은(는) 여기에 쓸수 없습니다.");
+                throw error(t.Pos , $"'{t.Text}'은(는) 여기에 쓸수 없습니다." + reservedHint(t));
             default:
                 throw error(t.Pos , $"{t}은(는) 값이 아닙니다.");
         }

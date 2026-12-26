@@ -1,19 +1,22 @@
 ﻿using System.Diagnostics;
+using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
 using Jyuno.Semantics;
+using Jyuno.Execution;
 
-namespace Jyuno.Execution;
+namespace Jyuno;
 
 /// <summary>
-/// 스크립트 실행 하나의 상태 (출력, 취소, ttl, 호출 깊이, 실행 위치).
-/// 라이브러리 함수가 첫 매개변수로 받을수 있습니다.
+/// 스크립트 실행 하나의 상태 (출력, 입력, 취소).
+/// 호스트 함수가 첫 매개변수로 받을수 있습니다 (스크립트는 그 매개변수를 보지 않음).
 /// </summary>
 public sealed class ExecContext
 {
     internal ExecContext(Runtime runtime)
     {
+        Main = this;
         Runtime = runtime;
         Out = runtime.Out;
         In = runtime.In;
@@ -21,10 +24,17 @@ public sealed class ExecContext
         MaxThreads = runtime.MaxThreads;
     }
 
+    /// <summary>스크립트를 컴파일한 런타임</summary>
     public Runtime Runtime { get; }
+    /// <summary>출력 (<see cref="Jyuno.Runtime.Out"/>)</summary>
     public TextWriter Out { get; internal set; }
+    /// <summary>입력 (<see cref="Jyuno.Runtime.In"/>)</summary>
     public TextReader In { get; internal set; }
-    internal CancellationToken Token;
+    /// <summary>
+    /// 실행을 멈춰야 할 때 취소됨: <see cref="Script.Run"/>에 넘긴 토큰이 취소되거나 <see cref="Jyuno.Runtime.TimeLimit"/>이 지났을 때.
+    /// 스크립트는 스스로 멈추지만 호스트 함수는 중간에 끊을수 없으므로, 오래 걸리는 호스트 함수는 이 토큰을 보거나 넘겨야 합니다
+    /// </summary>
+    public CancellationToken Token { get; internal set; }
     internal int CallDepthLimit;
     internal int MaxThreads;
     Random? rng;
@@ -32,7 +42,7 @@ public sealed class ExecContext
 
     // 실행 위치 (오류 메시지용). AOT로 만든 C# 코드가 직접 씀
     /// <summary>지금 실행중인 위치 (파일의 <see cref="UnitInfo.Base"/> + 줄). 오류가 났을 때 <see cref="ScriptProgram.Locate"/>로 파일과 줄을 찾음</summary>
-    [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
+    [Experimental("JYUNO002")]
     public int Position;
 
     // 확인할 것이 있을 때만 느린 확인을 함
@@ -51,18 +61,97 @@ public sealed class ExecContext
     internal ScriptProgram Program = null!;
     internal ExecutionMode Mode;
 
+    // ---------- 인스턴스 (한번 컴파일한 것을 따로 실행하는 상태 하나) ----------
+    // 컴파일한 코드는 프로그램에 하나이고, 전역 변수와 잠금, 함수 값은 인스턴스마다 있음 (Script.CreateInstance)
+
+    /// <summary>이 문맥이 속한 인스턴스의 메인 문맥 (메인이면 자기 자신). 인스턴스의 상태를 가짐</summary>
+    internal ExecContext Main { get; private set; }
+    /// <summary>실행 중이면 1 (한 인스턴스는 한번에 한 실행만, 메인 문맥에만)</summary>
+    internal int Running;
+    /// <summary>import한 파일의 실행은 한 스레드씩 (다른 스레드가 반쯤 실행한 파일을 보지 않게, 메인 문맥에만)</summary>
+    internal readonly object ImportLock = new();
+    readonly object globalLock = new();
+    // 이 인스턴스의 함수 값과 호스트에 준 델리게이트 (메인 문맥에만)
+    readonly Dictionary<object , Delegate> values = new();
+
+    /// <summary>이 인스턴스의 함수 값 (처음이면 만들고, 그 뒤로는 언제나 같은 델리게이트)</summary>
+    internal Delegate FunctionValue(object key , Func<ExecContext , Delegate> make)
+    {
+        var all = Main.values;
+        lock (all)
+            if (all.TryGetValue(key , out var found))
+                return found;
+        // 잠금 밖에서 만듦 (컴파일하면서 다른 잠금을 잡음)
+        var made = make(Main);
+        lock (all)
+            return all.TryGetValue(key , out var first) ? first : all[key] = made;
+    }
+
+    // 전역 변수의 저장소 (VariableSymbol.Slot 순서, 처음 쓸 때 만듦). 스레드의 문맥은 메인의 배열을 함께 보고, 늘어나면 다시 받음
+    Cell?[] globals = Array.Empty<Cell?>();
+    readonly object slotLock = new();
+
+    /// <summary>전역 변수의 저장소</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal Cell<T> Global<T>(int slot)
+    {
+        var all = globals;
+        // 한 자리의 타입은 변하지 않음 (자리는 변수 하나의 것이고 다시 쓰지 않음)
+#if NETSTANDARD2_1
+        if ((uint)slot < (uint)all.Length && all[slot] is Cell<T> cell)
+            return cell;
+#else
+        if ((uint)slot < (uint)all.Length && all[slot] is { } cell)
+            return Unsafe.As<Cell<T>>(cell);
+#endif
+        return FindGlobal<T>(slot);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    internal Cell<T> FindGlobal<T>(int slot) => (Cell<T>)GlobalCell(slot , typeof(T));
+
+    internal Cell GlobalCell(int slot , Type type)
+    {
+        lock (Main.slotLock)
+        {
+            var all = Main.globals;
+            if (slot >= all.Length)
+                Array.Resize(ref all , Math.Max(slot + 1 , all.Length * 2));
+            var cell = all[slot] ??= Cell.Create(type);
+            Main.globals = globals = all;
+            return cell;
+        }
+    }
+
+    /// <summary>전역 변수를 모두 처음 값으로</summary>
+    internal void ResetGlobals()
+    {
+        lock (Main.slotLock)
+            foreach (var cell in Main.globals)
+                cell?.Reset();
+    }
+
     // 호출 깊이는 실행 문맥(스레드)마다
     int depth;
 
     // 이 OS 스레드에서 지금 스크립트를 실행하는 문맥 (스레드마다 다른 ExecContext)
     [ThreadStatic] static ExecContext? current;
 
-    /// <summary>지금 스레드에서 이 프로그램을 실행하는 문맥 (없으면 프로그램의 기본 문맥)</summary>
+    /// <summary>지금 스레드에서 이 인스턴스를 실행하는 문맥 (없으면 그 메인 문맥)</summary>
+    /// <param name="home">인스턴스의 메인 문맥. 프로그램이면 지금 실행하는 인스턴스 (없으면 처음 인스턴스)</param>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static ExecContext Of(object program)
+    [Experimental("JYUNO002")]
+    public static ExecContext Of(object home)
     {
         var c = current;
-        return c is not null && ReferenceEquals(c.Program , program) ? c : ((ScriptProgram)program).Context;
+        return c is not null && ReferenceEquals(c.Main , home) ? c : elsewhere(home);
+    }
+
+    static ExecContext elsewhere(object home)
+    {
+        if (home is ExecContext main)
+            return main;
+        return current is { } c && ReferenceEquals(c.Program , home) ? c : ((ScriptProgram)home).Context;
     }
 
     internal static ExecContext? Current { get => current; set => current = value; }
@@ -71,6 +160,15 @@ public sealed class ExecContext
     {
         // 호스트가 부른 스크립트 함수가 시작한 스레드가 남았으면 먼저 정리
         FinishThreads();
+        caller = token;
+        // constexpr 계산은 따로 시간을 잼 (FoldDeadline)
+        if (Fuel < 0 && Runtime.TimeLimit is TimeSpan time)
+        {
+            limit = CancellationTokenSource.CreateLinkedTokenSource(token);
+            limit.CancelAfter(time);
+            deadline = Stopwatch.GetTimestamp() + (long)(time.TotalSeconds * Stopwatch.Frequency);
+            token = limit.Token;
+        }
         Token = token;
         watch(token);
         Out = Runtime.Out;
@@ -86,18 +184,61 @@ public sealed class ExecContext
         yieldDepth = lockDepth = 0;
         long memory = Runtime.MemoryLimit;
         bool wasMetered = Meter is not null;
+        lastMemory = 0;
         Meter = memory > 0 ? new MemoryMeter(memory) : null;
         if (wasMetered != Meter is not null)
             Memory.Metering(Meter is not null);
         updateChecks();
     }
 
+    /// <summary>
+    /// 실행이 끝남: 호스트가 실행 밖에서 부르는 함수가 끝난 실행의 토큰과 한도를 쓰지 않게 함
+    /// (토큰과 한도를 주려면 <see cref="Script.Call(Action, CancellationToken)"/>)
+    /// </summary>
+    internal void End()
+    {
+        watch(default);
+        Token = caller = default;
+        limit?.Dispose();
+        limit = null;
+        lastMemory = MemoryUsed;
+        if (Meter is not null)
+        {
+            Meter = null;
+            Memory.Metering(false);
+        }
+        updateChecks();
+    }
+    long lastMemory;
+
+    // 실행 시간의 한도 (Runtime.TimeLimit): 시간이 되면 취소되는 토큰을 Token으로 씀. 부르는 쪽의 토큰은 caller
+    CancellationTokenSource? limit;
+    CancellationToken caller;
+    long deadline;
+
+    /// <summary>부르는 쪽이 아니라 시간의 한도가 취소함</summary>
+    internal bool TimedOut => limit is { IsCancellationRequested: true } && !caller.IsCancellationRequested;
+
+    internal JyunoLimitException TimeError(Exception canceled) =>
+        new(JyunoErrorCode.Time , $"실행 시간이 한도({Runtime.TimeLimit?.TotalSeconds:0.###}초)를 넘었습니다.") {
+            Line = canceled.Data[LineKey] is int line ? line : -1,
+            File = canceled.Data[FileKey] as string,
+        };
+
+    void throwIfCanceled()
+    {
+        // 타이머가 없는 브라우저(스레드 하나)에서는 시계를 직접 봄
+        if (!hasTimers && limit is not null && Stopwatch.GetTimestamp() >= deadline)
+            limit.Cancel();
+        Token.ThrowIfCancellationRequested();
+    }
+
     /// <summary>마지막 실행이 지금까지 만든 값의 어림 크기 (바이트, 한도가 꺼져 있으면 0)</summary>
-    internal long MemoryUsed => Meter?.Used ?? 0;
+    internal long MemoryUsed => Meter?.Used ?? lastMemory;
 
     void updateChecks()
     {
-        if (Token.IsCancellationRequested || ttls.Count > 0 && !alarmed || Fuel >= 0)
+        if (Token.IsCancellationRequested || ttls.Count > 0 && !alarmed || Fuel >= 0 || limit is not null && !hasTimers)
             orChecks(LocalBit);
         else
             clearLocal();
@@ -107,7 +248,7 @@ public sealed class ExecContext
     void clearLocal()
     {
         andChecks(~LocalBit);
-        if (Token.IsCancellationRequested)
+        if (Token.IsCancellationRequested || Volatile.Read(ref aborted) || limit is not null && !hasTimers)
             orChecks(LocalBit);
     }
 
@@ -122,7 +263,7 @@ public sealed class ExecContext
         registration = token.CanBeCanceled ? token.Register(static c => ((ExecContext)c!).orChecks(LocalBit) , this , false) : default;
     }
 
-    /// <summary>실행이 끝남: 취소를 더 받지 않음</summary>
+    /// <summary>스레드가 끝남: 취소를 더 받지 않음</summary>
     internal void Unwatch() => watch(default);
 
     // ttl: 처음 몇 번은 시계를 직접 보고, 그래도 안 끝나면 타이머를 걸고 표시를 지움. 타이머가 없는 브라우저(스레드 하나)에서는 계속 시계를 봄
@@ -172,8 +313,17 @@ public sealed class ExecContext
     /// <summary>다른 스레드가 요청을 넣음: 다음 확인 지점에서 느린 확인을 하게 함</summary>
     internal void Poke() => orChecks(RemoteBit);
 
+    /// <summary>다른 스레드가 이 문맥을 끝냄: yield 밖이라도 다음 확인 지점마다 중지</summary>
+    internal void Abort()
+    {
+        Volatile.Write(ref aborted , true);
+        orChecks(LocalBit);
+    }
+    bool aborted;
+
     /// <summary>반복과 함수 호출마다 부름: 취소, ttl 시간, constexpr 단계 확인</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    [Experimental("JYUNO002")]
     public void Tick()
     {
         // 반복 안에 다른 쓰기가 없어도 매번 읽어야 함 (다른 스레드가 바꿈)
@@ -183,6 +333,7 @@ public sealed class ExecContext
 
     /// <summary>확인 지점. 실행 위치는 멈춰야 할 때만 씀</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    [Experimental("JYUNO002")]
     public void TickAt(int position)
     {
         if (Volatile.Read(ref checks) != 0)
@@ -200,6 +351,7 @@ public sealed class ExecContext
 
     /// <summary>값을 계산하는 동안 바뀐 실행 위치를 되돌림</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    [Experimental("JYUNO002")]
     public T At<T>(T value , int position)
     {
         Position = position;
@@ -209,7 +361,9 @@ public sealed class ExecContext
     [MethodImpl(MethodImplOptions.NoInlining)]
     void slowTick()
     {
-        Token.ThrowIfCancellationRequested();
+        throwIfCanceled();
+        if (Volatile.Read(ref aborted))
+            throw new ThreadStopException();
         if (ttls.Count > 0 && !Volatile.Read(ref alarmed))
             lookAtTtl();
         if (Fuel >= 0 && (--Fuel < 0 || (Fuel & 15) == 0 && Stopwatch.GetTimestamp() > FoldDeadline))
@@ -230,11 +384,14 @@ public sealed class ExecContext
     /// 스레드의 일시정지, 중지 요청은 받지 않으므로 라이브러리 함수 호출 하나는 쪼개지지 않음
     /// </summary>
     /// <param name="cost">그 사이에 한 일 (constexpr 계산의 단계로 셈)</param>
+    [Experimental("JYUNO002")]
     public void Poll(long cost = 0)
     {
         if ((Volatile.Read(ref checks) & LocalBit) == 0)
             return;
-        Token.ThrowIfCancellationRequested();
+        throwIfCanceled();
+        if (Volatile.Read(ref aborted))
+            throw new ThreadStopException();
         if (ttls.Count > 0 && !Volatile.Read(ref alarmed))
             lookAtTtl();
         if (cost > 0 && Fuel >= 0 && ((Fuel = Math.Max(-1 , Fuel - cost)) < 0 || Stopwatch.GetTimestamp() > FoldDeadline))
@@ -253,6 +410,7 @@ public sealed class ExecContext
     bool outSynchronized;
 
     /// <summary>yield 블록에 들어감: 여기부터 확인 지점마다 요청을 봄. 들어가는 곳도 확인 지점</summary>
+    [Experimental("JYUNO002")]
     public void EnterYield()
     {
         yieldDepth++;
@@ -261,12 +419,14 @@ public sealed class ExecContext
         Tick();
     }
 
+    [Experimental("JYUNO002")]
     public void ExitYield() => yieldDepth--;
 
     /// <summary>lock: 잠금을 기다리는 동안에도 취소, ttl의 시간, (yield 안이면) 중지를 받음</summary>
+    [Experimental("JYUNO002")]
     public object EnterLock(object? target)
     {
-        var o = target ?? throw new JyunoException("lock의 대상이 null입니다.");
+        var o = target ?? throw new JyunoException(JyunoErrorCode.NullValue , "lock의 대상이 null입니다.");
         if (!Monitor.TryEnter(o))
         {
             while (!Monitor.TryEnter(o , 20))
@@ -280,8 +440,11 @@ public sealed class ExecContext
         return o;
     }
 
-    public object GlobalLock => Program.GlobalLock;
+    /// <summary>대상 없는 <c>lock { }</c>의 잠금 (인스턴스마다 하나)</summary>
+    [Experimental("JYUNO002")]
+    public object GlobalLock => Main.globalLock;
 
+    [Experimental("JYUNO002")]
     public void ExitLock(object o)
     {
         lockDepth--;
@@ -297,7 +460,7 @@ public sealed class ExecContext
             In = TextReader.Synchronized(In);
             outSynchronized = true;
         }
-        var c = new ExecContext(Runtime) { Program = Program , Mode = Mode , Thread = thread };
+        var c = new ExecContext(Runtime) { Program = Program , Mode = Mode , Thread = thread , Main = Main , globals = Main.globals };
         c.Token = Token;
         c.Out = Out;
         c.In = In;
@@ -315,7 +478,11 @@ public sealed class ExecContext
     /// 메인 실행이 끝남: 남은 스레드에 중지를 요청하고 끝나길 기다림 (yield 밖을 실행중이면 yield에 오거나 끝날 때까지).
     /// 오류로 끝났는데 아무도 Join하지 않은 스레드가 있으면 처음 것의 오류
     /// </summary>
-    internal Exception? FinishThreads()
+    /// <param name="abort">
+    /// 메인이 한도를 넘음: yield 밖의 스레드도 다음 확인 지점에서 끝냄
+    /// (메인의 finally를 돌리지 않으므로 메인이 알려주길 기다리는 스레드는 스스로 끝나지 않음)
+    /// </param>
+    internal Exception? FinishThreads(bool abort = false)
     {
         Exception? failure = null;
         if (Threads.Count == 0)   // 스레드를 쓰지 않은 실행 (잠금 없이 빠르게)
@@ -331,7 +498,11 @@ public sealed class ExecContext
             if (list.Length == 0)
                 return failure;
             foreach (var t in list)
+            {
                 t.Stop();
+                if (abort)
+                    t.Abort();
+            }
             foreach (var t in list)
             {
                 t.WaitEnd();
@@ -347,6 +518,7 @@ public sealed class ExecContext
 
     /// <summary>함수(람다 포함)에 들어갈 때. 이 함수의 깊이를 돌려줌 (<see cref="Exit(int)"/>에 넘김)</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    [Experimental("JYUNO002")]
     public unsafe int Enter()
     {
         int d = depth + 1;
@@ -362,6 +534,7 @@ public sealed class ExecContext
 
     /// <summary>다른 함수를 부르지 않는 함수에 들어갈 때: 깊이를 세지 않고 한도만 확인</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    [Experimental("JYUNO002")]
     public void EnterLeaf()
     {
         if (depth >= CallDepthLimit)
@@ -369,7 +542,7 @@ public sealed class ExecContext
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    void throwDepth() => throw new JyunoLimitException($"함수 호출이 너무 깊습니다. (최대 {CallDepthLimit})") { Deep = true };
+    void throwDepth() => throw new JyunoLimitException(JyunoErrorCode.CallDepth , $"함수 호출이 너무 깊습니다. (최대 {CallDepthLimit})") { NoFinally = true };
 
     /// <summary>처음 오는 주소: .NET에 남은 스택을 묻고, 충분하면 확인한 범위를 넓힘</summary>
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -390,17 +563,19 @@ public sealed class ExecContext
             throw TooDeep();
     }
 
-    internal static JyunoLimitException TooDeep() => new("스택이 부족합니다. (함수 호출이나 식이 너무 깊음)") { Deep = true };
+    internal static JyunoLimitException TooDeep() => new(JyunoErrorCode.Stack , "스택이 부족합니다. (함수 호출이나 식이 너무 깊음)") { NoFinally = true };
 
     /// <summary>함수에서 나올 때 (<see cref="Enter"/>가 돌려준 깊이)</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    [Experimental("JYUNO002")]
     public void Exit(int entered) => depth = entered - 1;
 
     /// <summary>함수에서 나올 때 (finally에서)</summary>
+    [Experimental("JYUNO002")]
     public void Exit() => depth--;
 
     /// <summary>지금 호출 깊이 (AOT로 만든 코드가 오류를 잡은 뒤에 되돌림)</summary>
-    [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
+    [Experimental("JYUNO002")]
     public int Depth { get => depth; set => depth = value; }
 
     // ---------- ttl ----------
@@ -412,6 +587,7 @@ public sealed class ExecContext
     long nearest = long.MaxValue;
 
     /// <summary>ttl 블록 시작. 시간이 0 이하면 null (블록을 건너뜀)</summary>
+    [Experimental("JYUNO002")]
     public object? PushTtl(double seconds)
     {
         if (double.IsNaN(seconds) || seconds <= 0)
@@ -424,6 +600,7 @@ public sealed class ExecContext
         return frame;
     }
 
+    [Experimental("JYUNO002")]
     public void PopTtl(object frame)
     {
         ttls.Remove((TtlFrame)frame);
@@ -442,6 +619,7 @@ public sealed class ExecContext
     }
 
     /// <summary>이 ttl 블록의 시간이 지나서 난 예외인지</summary>
+    [Experimental("JYUNO002")]
     public static bool IsTtlOf(Exception e , object frame) => e is TtlExpiredException t && t.Frame == frame;
 
     // ---------- 기다리기 (Jyuno.Wait) ----------
@@ -453,7 +631,7 @@ public sealed class ExecContext
     internal void Wait(long milliseconds)
     {
         if (milliseconds < 0)
-            throw new JyunoException("기다릴 시간은 0 이상이어야 합니다.");
+            throw new JyunoException(JyunoErrorCode.InvalidArgument , "기다릴 시간은 0 이상이어야 합니다.");
         Tick();
         if (milliseconds == 0)
             return;
@@ -467,11 +645,16 @@ public sealed class ExecContext
                 return;
             // 바깥 ttl이 먼저 끝나면 그때 깨어남
             long until = Math.Min(end , nearest);
+            if (limit is not null && !hasTimers)
+                until = Math.Min(until , deadline);
             double ms = Math.Ceiling((until - now) * 1000.0 / Stopwatch.Frequency);
             int timeout = ms >= int.MaxValue ? int.MaxValue - 1 : Math.Max(1 , (int)ms);
+            // yield 밖의 스레드: 메인이 한도를 넘어 끝나면(Abort) 멈추도록 나누어 기다림
+            if (Thread is not null && yieldDepth == 0)
+                timeout = Math.Min(timeout , 100);
             if (yieldDepth > 0 && Thread is JyunoThread t)
                 t.WaitForStop(timeout , Token);
-            else if (Token.CanBeCanceled)
+            else if (Token.CanBeCanceled && hasTimers)
                 Token.WaitHandle.WaitOne(timeout);
             else
                 System.Threading.Thread.Sleep(timeout);
@@ -482,6 +665,7 @@ public sealed class ExecContext
     // ---------- 오류 ----------
 
     /// <summary>예외가 처음 지나가는 곳의 위치를 기록 (이미 있으면 그대로)</summary>
+    [Experimental("JYUNO002")]
     public void Capture(Exception e)
     {
         try
@@ -500,6 +684,7 @@ public sealed class ExecContext
     }
 
     /// <summary>스크립트의 catch가 잡는지 (위치를 먼저 기록함, 예외 필터에서 부르므로 finally보다 먼저 돎)</summary>
+    [Experimental("JYUNO002")]
     public bool CatchFilter(Exception e)
     {
         Capture(e);
@@ -507,17 +692,19 @@ public sealed class ExecContext
     }
 
     /// <summary>
-    /// 스크립트의 finally를 건너뛸지 정함 (예외 필터용, 항상 false): 호출 깊이와 스택의 한도를 넘은 오류면 <paramref name="skip"/>이 true.
-    /// 한도를 넘은 자리에서 finally가 함수를 또 부르면 부른 깊이마다 다시 한도까지 내려가서 끝나지 않고, .NET의 스택도 넘침
+    /// 스크립트의 finally를 건너뛸지 정함 (예외 필터용, 항상 false): 호출 깊이, 스택, 메모리의 한도를 넘은 오류면 <paramref name="skip"/>이 true.
+    /// 한도를 넘은 자리에서 finally가 함수를 또 부르면 부른 깊이마다 다시 한도까지 내려가서 끝나지 않고, .NET의 스택도 넘침.
+    /// 메모리도 finally가 값을 만들 때마다 다시 넘어서 한도가 소용없어짐
     /// </summary>
-    [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
+    [Experimental("JYUNO002")]
     public static bool SkipFinally(Exception e , ref bool skip)
     {
-        skip = e is JyunoLimitException { Deep: true } or InsufficientExecutionStackException;
+        skip = e is JyunoLimitException { NoFinally: true } or InsufficientExecutionStackException;
         return false;
     }
 
     /// <summary>실행 밖으로 나가는 예외의 위치 기록 (예외 필터용, 항상 true)</summary>
+    [Experimental("JYUNO002")]
     public bool CaptureFilter(Exception e)
     {
         Capture(e);
@@ -528,6 +715,7 @@ public sealed class ExecContext
     internal const string FileKey = "Jyuno.File";
 
     /// <summary>스크립트의 throw</summary>
+    [Experimental("JYUNO002")]
     public Exception Throw(object? value)
     {
         var (unit, line) = Program.Locate(Position);
@@ -537,6 +725,7 @@ public sealed class ExecContext
     }
 
     /// <summary>catch의 변수에 넣을 값</summary>
+    [Experimental("JYUNO002")]
     public JyunoError ToError(Exception e)
     {
         Capture(e);
@@ -548,6 +737,7 @@ public sealed class ExecContext
     }
 
     /// <summary>값 없는 throw: 처리중인 오류를 그대로 다시 던짐</summary>
+    [Experimental("JYUNO002")]
     public static Exception Rethrow(JyunoError error)
     {
         ExceptionDispatchInfo.Capture(error.Source).Throw();
@@ -558,12 +748,15 @@ public sealed class ExecContext
 /// <summary>ttl 블록의 시간이 지남 (스크립트의 catch로 잡을수 없음)</summary>
 internal sealed class TtlExpiredException : Exception
 {
+    [Experimental("JYUNO002")]
     public TtlExpiredException(ExecContext.TtlFrame frame) : base("ttl의 시간이 지났습니다.") => Frame = frame;
+    [Experimental("JYUNO002")]
     public ExecContext.TtlFrame Frame { get; }
 }
 
 /// <summary>호스트(C#) 함수가 던진 예외를 감쌈 (스크립트의 catch로 잡을수 없고, 실행 밖에서 원래 예외로 나옴)</summary>
 internal sealed class HostException : Exception
 {
+    [Experimental("JYUNO002")]
     public HostException(Exception inner) : base(inner.Message , inner) { }
 }
