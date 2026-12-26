@@ -107,7 +107,7 @@ public sealed class ExecContext
     void clearLocal()
     {
         andChecks(~LocalBit);
-        if (Token.IsCancellationRequested)
+        if (Token.IsCancellationRequested || Volatile.Read(ref aborted))
             orChecks(LocalBit);
     }
 
@@ -172,6 +172,14 @@ public sealed class ExecContext
     /// <summary>다른 스레드가 요청을 넣음: 다음 확인 지점에서 느린 확인을 하게 함</summary>
     internal void Poke() => orChecks(RemoteBit);
 
+    /// <summary>다른 스레드가 이 문맥을 끝냄: yield 밖이라도 다음 확인 지점마다 중지</summary>
+    internal void Abort()
+    {
+        Volatile.Write(ref aborted , true);
+        orChecks(LocalBit);
+    }
+    bool aborted;
+
     /// <summary>반복과 함수 호출마다 부름: 취소, ttl 시간, constexpr 단계 확인</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Tick()
@@ -210,6 +218,8 @@ public sealed class ExecContext
     void slowTick()
     {
         Token.ThrowIfCancellationRequested();
+        if (Volatile.Read(ref aborted))
+            throw new ThreadStopException();
         if (ttls.Count > 0 && !Volatile.Read(ref alarmed))
             lookAtTtl();
         if (Fuel >= 0 && (--Fuel < 0 || (Fuel & 15) == 0 && Stopwatch.GetTimestamp() > FoldDeadline))
@@ -235,6 +245,8 @@ public sealed class ExecContext
         if ((Volatile.Read(ref checks) & LocalBit) == 0)
             return;
         Token.ThrowIfCancellationRequested();
+        if (Volatile.Read(ref aborted))
+            throw new ThreadStopException();
         if (ttls.Count > 0 && !Volatile.Read(ref alarmed))
             lookAtTtl();
         if (cost > 0 && Fuel >= 0 && ((Fuel = Math.Max(-1 , Fuel - cost)) < 0 || Stopwatch.GetTimestamp() > FoldDeadline))
@@ -315,7 +327,11 @@ public sealed class ExecContext
     /// 메인 실행이 끝남: 남은 스레드에 중지를 요청하고 끝나길 기다림 (yield 밖을 실행중이면 yield에 오거나 끝날 때까지).
     /// 오류로 끝났는데 아무도 Join하지 않은 스레드가 있으면 처음 것의 오류
     /// </summary>
-    internal Exception? FinishThreads()
+    /// <param name="abort">
+    /// 메인이 한도를 넘음: yield 밖의 스레드도 다음 확인 지점에서 끝냄
+    /// (메인의 finally를 돌리지 않으므로 메인이 알려주길 기다리는 스레드는 스스로 끝나지 않음)
+    /// </param>
+    internal Exception? FinishThreads(bool abort = false)
     {
         Exception? failure = null;
         if (Threads.Count == 0)   // 스레드를 쓰지 않은 실행 (잠금 없이 빠르게)
@@ -331,7 +347,11 @@ public sealed class ExecContext
             if (list.Length == 0)
                 return failure;
             foreach (var t in list)
+            {
                 t.Stop();
+                if (abort)
+                    t.Abort();
+            }
             foreach (var t in list)
             {
                 t.WaitEnd();
@@ -369,7 +389,7 @@ public sealed class ExecContext
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    void throwDepth() => throw new JyunoLimitException($"함수 호출이 너무 깊습니다. (최대 {CallDepthLimit})") { Deep = true };
+    void throwDepth() => throw new JyunoLimitException($"함수 호출이 너무 깊습니다. (최대 {CallDepthLimit})") { NoFinally = true };
 
     /// <summary>처음 오는 주소: .NET에 남은 스택을 묻고, 충분하면 확인한 범위를 넓힘</summary>
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -390,7 +410,7 @@ public sealed class ExecContext
             throw TooDeep();
     }
 
-    internal static JyunoLimitException TooDeep() => new("스택이 부족합니다. (함수 호출이나 식이 너무 깊음)") { Deep = true };
+    internal static JyunoLimitException TooDeep() => new("스택이 부족합니다. (함수 호출이나 식이 너무 깊음)") { NoFinally = true };
 
     /// <summary>함수에서 나올 때 (<see cref="Enter"/>가 돌려준 깊이)</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -469,6 +489,9 @@ public sealed class ExecContext
             long until = Math.Min(end , nearest);
             double ms = Math.Ceiling((until - now) * 1000.0 / Stopwatch.Frequency);
             int timeout = ms >= int.MaxValue ? int.MaxValue - 1 : Math.Max(1 , (int)ms);
+            // yield 밖의 스레드: 메인이 한도를 넘어 끝나면(Abort) 멈추도록 나누어 기다림
+            if (Thread is not null && yieldDepth == 0)
+                timeout = Math.Min(timeout , 100);
             if (yieldDepth > 0 && Thread is JyunoThread t)
                 t.WaitForStop(timeout , Token);
             else if (Token.CanBeCanceled)
@@ -507,13 +530,14 @@ public sealed class ExecContext
     }
 
     /// <summary>
-    /// 스크립트의 finally를 건너뛸지 정함 (예외 필터용, 항상 false): 호출 깊이와 스택의 한도를 넘은 오류면 <paramref name="skip"/>이 true.
-    /// 한도를 넘은 자리에서 finally가 함수를 또 부르면 부른 깊이마다 다시 한도까지 내려가서 끝나지 않고, .NET의 스택도 넘침
+    /// 스크립트의 finally를 건너뛸지 정함 (예외 필터용, 항상 false): 호출 깊이, 스택, 메모리의 한도를 넘은 오류면 <paramref name="skip"/>이 true.
+    /// 한도를 넘은 자리에서 finally가 함수를 또 부르면 부른 깊이마다 다시 한도까지 내려가서 끝나지 않고, .NET의 스택도 넘침.
+    /// 메모리도 finally가 값을 만들 때마다 다시 넘어서 한도가 소용없어짐
     /// </summary>
     [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
     public static bool SkipFinally(Exception e , ref bool skip)
     {
-        skip = e is JyunoLimitException { Deep: true } or InsufficientExecutionStackException;
+        skip = e is JyunoLimitException { NoFinally: true } or InsufficientExecutionStackException;
         return false;
     }
 

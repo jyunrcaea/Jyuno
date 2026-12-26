@@ -119,6 +119,9 @@ public sealed class JyunoThread
         stopSignal.Set();
     }
 
+    /// <summary>메인이 한도를 넘어서 끝남: yield 밖이라도 끝냄</summary>
+    internal void Abort() => ctx?.Abort();
+
     /// <summary>
     /// 끝날 때까지 (음수면 끝없이, 아니면 밀리초까지) 기다림. 끝났으면 true.
     /// 스레드가 오류로 끝났으면 그 오류를 다시 던짐. 기다리는 동안에도 <paramref name="ctx"/>의 확인 지점을 지남 (취소, ttl, yield 안이면 일시정지와 중지)

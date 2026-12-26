@@ -274,5 +274,5 @@ internal sealed class MemoryMeter
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    internal void TooMuch() => throw new JyunoLimitException($"메모리 한도를 넘었습니다. (한도 {Limit}바이트)");
+    internal void TooMuch() => throw new JyunoLimitException($"메모리 한도를 넘었습니다. (한도 {Limit}바이트)") { NoFinally = true };
 }

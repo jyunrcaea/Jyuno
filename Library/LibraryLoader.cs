@@ -127,11 +127,12 @@ static class LibraryLoader
         var parts = fullName.Split('.');
         foreach (var p in parts)
             if (!validName(p))
-                throw new ArgumentException($"'{fullName}'은(는) 쓸수 없는 이름입니다.");
+                throw new ArgumentException($"'{fullName}'은(는) 쓸수 없는 이름입니다." + (Syntax.Lexer.Keywords.Contains(p) ? $" ('{p}'은(는) Jyuno의 예약어)" : ""));
         return (GetNamespace(root , parts.Take(parts.Length - 1)), parts[^1]);
     }
 
-    static bool validName(string s) => s.Length > 0 && (char.IsLetter(s[0]) || s[0] == '_') && s.All(c => char.IsLetterOrDigit(c) || c == '_');
+    static bool validName(string s) => s.Length > 0 && (char.IsLetter(s[0]) || s[0] == '_') && s.All(c => char.IsLetterOrDigit(c) || c == '_')
+        && !Syntax.Lexer.Keywords.Contains(s);
 
     /// <summary>정적 클래스의 public static 메서드, 상수, 프로퍼티를 넣음</summary>
     /// <param name="registry">값의 타입에 묶인 것 (멤버 호출, 타입 이름, 연산자, 인덱서, for)</param>

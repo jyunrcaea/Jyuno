@@ -31,14 +31,14 @@ public sealed class JyunoCompileException : JyunoException
 }
 
 /// <summary>
-/// 프로그램이 정한 한도(호출 깊이, 스택, constexpr 계산 단계)를 넘음.
+/// 프로그램이 정한 한도(호출 깊이, 스택, 메모리, 문자열 길이, 스레드 수 등)를 넘음.
 /// 스크립트의 catch로 잡을수 없으며 항상 실행 밖으로 나옵니다.
 /// </summary>
 public class JyunoLimitException : JyunoException
 {
     public JyunoLimitException(string message) : base(message) { }
-    /// <summary>호출 깊이나 스택의 한도 (스크립트의 finally도 건너뜀)</summary>
-    internal bool Deep;
+    /// <summary>호출 깊이, 스택, 메모리의 한도: finally가 또 쓸 것이므로 스크립트의 finally도 건너뜀</summary>
+    internal bool NoFinally;
 }
 
 /// <summary>스크립트가 <c>throw</c>로 던진 값을 아무도 잡지 않음</summary>

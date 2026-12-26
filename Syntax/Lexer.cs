@@ -11,7 +11,14 @@ namespace Jyuno.Syntax;
 /// </summary>
 public sealed class Lexer
 {
-    public static readonly HashSet<string> Keywords = new() {
+    /// <summary>아직 뜻이 없지만 나중에 문법이 될수 있어서 이름으로 쓰지 못하게 예약한 단어</summary>
+    public static readonly HashSet<string> Reserved = new() {
+        "is", "as", "static", "abstract", "async", "await", "do", "when", "where",
+        "public", "protected", "override", "params", "ref", "out", "record", "event",
+    };
+
+    /// <summary>이름으로 쓸수 없는 단어 (<see cref="Reserved"/> 포함)</summary>
+    public static readonly HashSet<string> Keywords = new(Reserved) {
         "if", "else", "while", "repeat", "for", "in", "break", "continue", "return", "throw",
         "try", "catch", "finally", "ttl", "yield", "lock", "using", "import", "namespace", "const", "constexpr",
         "auto", "void", "true", "false", "null",

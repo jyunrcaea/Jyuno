@@ -1290,7 +1290,7 @@ const $ = (() => {
         if (c.maxMemory > 0 && (c.memory += bytes) > c.maxMemory)
             throw memoryFail();
     }
-    const memoryFail = () => limitFail(`메모리 한도를 넘었습니다. (한도 ${c.maxMemory}바이트)`);
+    const memoryFail = () => new JyunoFailure(`메모리 한도를 넘었습니다. (한도 ${c.maxMemory}바이트)`, 'limit', undefined, true);
     /** 만든 값의 크기를 셈 (그대로 돌려줌) */
     function track(x, shape, unit) {
         if (c.maxMemory > 0 && x !== null && x !== undefined) charge(sizeOf(shape, countOf(x, shape), unit));

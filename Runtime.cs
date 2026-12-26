@@ -364,9 +364,9 @@ public sealed class Script
         {
             result = main();
         }
-        catch
+        catch (Exception e)
         {
-            ctx.FinishThreads();
+            ctx.FinishThreads(abort: e is JyunoLimitException);
             throw;
         }
         finally
