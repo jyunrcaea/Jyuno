@@ -104,5 +104,5 @@ Console.WriteLine (int)ch + 1
 Console.WriteLine 7 / 2
 Console.WriteLine 7.0 / 2
 byte bb = 250
-bb += 10
+unchecked { bb += 10 }
 Console.WriteLine bb

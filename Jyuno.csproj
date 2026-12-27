@@ -9,6 +9,8 @@
     <Nullable>enable</Nullable>
     <!-- 함수에 들어갈 때 남은 스택을 주소로 확인 (ExecContext.Enter) -->
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <!-- 호환을 보장하지 않는 public (README의 '호환을 보장하는 범위'): JYUNO001은 문법 트리, JYUNO002는 AOT로 만든 코드가 쓰는 것. 라이브러리 안에서는 그냥 씀 -->
+    <NoWarn>$(NoWarn);JYUNO001;JYUNO002</NoWarn>
     <!-- 테스트/벤치마크 프로젝트가 하위 폴더에 있으므로 라이브러리 빌드에서 제외 -->
     <DefaultItemExcludes>$(DefaultItemExcludes);Jyuno.Tests/**;Jyuno.Benchmarks/**;Jyuno.AotSmoke/**</DefaultItemExcludes>
   </PropertyGroup>

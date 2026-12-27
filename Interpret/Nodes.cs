@@ -85,10 +85,12 @@ sealed class FunctionCode
 abstract class Thunk : IScriptFunction
 {
     public FunctionCode Code;
-    /// <summary>만든 곳의 문맥 (부를 때는 지금 스레드의 문맥을 씀)</summary>
-    public ExecContext Home;
-    protected ExecContext Ctx => ExecContext.Of(Home.Program);
+    /// <summary>만든 인스턴스 (부를 때는 그 인스턴스에서 지금 스레드의 문맥을 씀: <see cref="ExecContext.Of"/>)</summary>
+    public object Home;
+    protected ExecContext Ctx => ExecContext.Of(Home);
     public Cell[] Captured;
+    /// <summary>받아서 복사할 구조체 매개변수 (<see cref="FunctionInstance.CopyParams"/>)</summary>
+    public bool[] Copies;
     public string Name => Code.Name;
 
     protected void Prepare(Frame f)
@@ -105,6 +107,9 @@ abstract class Thunk : IScriptFunction
         ctx.Enter();
         try
         {
+            for (int i = 0 ; Copies is not null && i < Copies.Length ; i++)
+                if (Copies[i] && f.Slots[Code.FirstParam + i] is Cell<ScriptObject> cell)
+                    cell.Value = ScriptObject.CopyOf(cell.Value);
             Code.Body.Exec(f);
         }
         finally
@@ -129,32 +134,42 @@ sealed class Const<T> : Node<T>
 
 /// <summary>
 /// 실행 문맥을 받는 라이브러리 함수(Random.Next, Wait 등)의 함수 값: 부를 때 지금 스레드의 문맥을 넘김.
-/// 함수 값을 만든 스레드가 아닌 스레드에서 불러도 그 스레드의 문맥(난수, ttl, yield)을 씀
+/// 함수 값을 만든 스레드가 아닌 스레드에서 불러도 그 스레드의 문맥(난수, ttl, yield)을 씀.
+/// JIT로 컴파일한 스크립트 함수를 인스턴스의 함수 값으로 만들 때도 씀
 /// </summary>
 abstract class ContextBound
 {
-    public object Program;
-    public abstract Delegate Make(Delegate target);
+    /// <summary>문맥을 찾는 값 (<see cref="ExecContext.Of"/>)</summary>
+    public object Home;
+    /// <summary>스레드를 만들수 없는 프로그램이면 인스턴스의 문맥은 이것 하나뿐 (찾지 않음)</summary>
+    protected ExecContext Only;
+    /// <param name="restore">부르기 전의 호출 깊이와 실행 위치를 되돌림 (스크립트 함수)</param>
+    public abstract Delegate Make(Delegate target , bool restore);
 
-    public static Delegate Create(MethodInfo m , Type delegateType , object program)
+    /// <summary>문맥 말고도 받을수 있는 매개변수의 수</summary>
+    public static int MaxParams => Arity.ContextFunc.Length - 1;
+
+    public static Delegate Create(MethodInfo m , Type delegateType , object home)
     {
         var ps = m.GetParameters().Skip(1).Select(p => p.ParameterType).ToArray();
         var withCtx = ps.Prepend(typeof(ExecContext)).ToArray();
-        Type inner, wrapper;
-        if (m.ReturnType == typeof(void))
-        {
-            inner = DelegateTypes.Action(withCtx.Length).MakeGenericType(withCtx);
-            wrapper = ps.Length == 0 ? Arity.ContextAction[0] : Arity.ContextAction[ps.Length].MakeGenericType(ps);
-        }
-        else
-        {
-            inner = DelegateTypes.Func(withCtx.Length).MakeGenericType(withCtx.Append(m.ReturnType).ToArray());
-            wrapper = Arity.ContextFunc[ps.Length].MakeGenericType(ps.Append(m.ReturnType).ToArray());
-        }
-        var bound = (ContextBound)Activator.CreateInstance(wrapper)!;
-        bound.Program = program;
-        var d = bound.Make(m.CreateDelegate(inner));
+        var inner = m.ReturnType == typeof(void)
+            ? DelegateTypes.Action(withCtx.Length).MakeGenericType(withCtx)
+            : DelegateTypes.Func(withCtx.Length).MakeGenericType(withCtx.Append(m.ReturnType).ToArray());
+        var d = Bind(m.CreateDelegate(inner) , ps , m.ReturnType , home , false);
         return d.GetType() == delegateType ? d : Delegate.CreateDelegate(delegateType , d.Target , d.Method);
+    }
+
+    /// <summary>첫 매개변수로 문맥을 받는 델리게이트 → 문맥을 스스로 찾는 델리게이트</summary>
+    public static Delegate Bind(Delegate target , Type[] ps , Type result , object home , bool restore)
+    {
+        var wrapper = result != typeof(void) ? Arity.ContextFunc[ps.Length].MakeGenericType(ps.Append(result).ToArray())
+            : ps.Length == 0 ? Arity.ContextAction[0] : Arity.ContextAction[ps.Length].MakeGenericType(ps);
+        var bound = (ContextBound)Activator.CreateInstance(wrapper)!;
+        bound.Home = home;
+        if (home is ExecContext { Program: { HasThreads: false } } main)
+            bound.Only = main;
+        return bound.Make(target , restore);
     }
 }
 
@@ -178,9 +193,9 @@ sealed class Local<T> : Node<T>
 
 sealed class Global<T> : Node<T>
 {
-    readonly Cell<T> cell;
-    public Global(Cell cell) => this.cell = (Cell<T>)cell;
-    public override T Eval(Frame f) => cell.Value;
+    readonly int slot;
+    public Global(int slot) => this.slot = slot;
+    public override T Eval(Frame f) => f.Ctx.Global<T>(slot).Value;
 }
 
 sealed class PropertyGet<T> : Node<T>
@@ -695,6 +710,7 @@ sealed class MakeLambda<D> : Node<D> where D : class
     public override D Eval(Frame f)
     {
         var t = prototype.Clone();
+        t.Home = f.Ctx.Main;
         if (captures.Length > 0)
         {
             var cells = new Cell[captures.Length];
@@ -706,20 +722,23 @@ sealed class MakeLambda<D> : Node<D> where D : class
     }
 }
 
-sealed class ScriptFunctionValue<D> : Node<D> where D : class
+/// <summary>이름으로 쓴 함수 값 (스크립트 함수, 실행 문맥을 받는 라이브러리 함수)</summary>
+sealed class FunctionValueNode<D> : Node<D> where D : Delegate
 {
-    readonly Interpreter interp;
-    readonly FunctionInstance inst;
-    D cached;
-    public ScriptFunctionValue(Interpreter interp , FunctionInstance inst)
-    {
-        this.interp = interp;
-        this.inst = inst;
-    }
-    public override D Eval(Frame f) => cached ??= (D)(object)interp.GetDelegate(inst);
+    readonly FunctionValue<D> value;
+    public FunctionValueNode(object key , Func<ExecContext , Delegate> make) => value = new FunctionValue<D>(key , make);
+    public override D Eval(Frame f) => value.Get(f.Ctx);
 }
 
 // ================= 멤버와 인덱스 =================
+
+/// <summary>호스트 객체의 메서드를 부르기 전에 받는 객체가 null인지 확인</summary>
+sealed class NotNull<T> : Node<T>
+{
+    readonly Node<T> value;
+    public NotNull(Node value) => this.value = (Node<T>)value;
+    public override T Eval(Frame f) => value.Eval(f) ?? throw new NullReferenceException();
+}
 
 sealed class Getter<S, R> : Node<R>
 {
@@ -963,16 +982,17 @@ sealed class SetTemp<T> : SNode
 
 sealed class AssignGlobal<T> : SNode
 {
-    readonly Cell<T> cell;
+    readonly int slot;
     readonly Node<T> value;
-    public AssignGlobal(Cell cell , Node value)
+    public AssignGlobal(int slot , Node value)
     {
-        this.cell = (Cell<T>)cell;
+        this.slot = slot;
         this.value = (Node<T>)value;
     }
     public override Flow Exec(Frame f)
     {
-        cell.Value = value.Eval(f);
+        var v = value.Eval(f);
+        f.Ctx.Global<T>(slot).Value = v;
         return Flow.Normal;
     }
 }

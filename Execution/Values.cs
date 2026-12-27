@@ -1,10 +1,12 @@
-﻿using System.Collections;
+﻿using System.Diagnostics.CodeAnalysis;
+using System.Collections;
 using System.Globalization;
 using System.Text;
 
 namespace Jyuno.Execution;
 
 /// <summary>값을 문자열로 바꾸기와 연산 도우미. 두 실행 엔진(Interpret, JIT)이 똑같이 부릅니다.</summary>
+[Experimental("JYUNO002")]
 public static class Values
 {
     /// <summary>
@@ -17,6 +19,9 @@ public static class Values
 #else
         System.Runtime.CompilerServices.Unsafe.As<T>(value);
 #endif
+
+    /// <summary>호스트 객체의 메서드를 부르기 전에 받는 객체가 null인지 확인</summary>
+    public static T NotNull<T>(T? value) where T : class => value ?? throw new NullReferenceException();
 
     /// <summary><see cref="Show"/>와 같음 (타입을 아는 값: 숫자를 상자에 담지 않음)</summary>
     public static string ShowOf<T>(T value)
@@ -208,6 +213,12 @@ public static class Values
     /// <summary><c>Cat { Sound = meow, Lives = 9 }</c></summary>
     static void writeObject(ShowWriter w , ScriptObject o)
     {
+        // 스크립트가 정한 모양. ToString이 자기 자신을 다시 출력하면 'Cat { ... }' (writeOther의 seen)
+        if (o.Class.Text is { } text)
+        {
+            write(w , text(o));
+            return;
+        }
         var names = o.Class.FieldNames;
         w.Append(o.Class.Name);
         w.Append(" {");
@@ -263,10 +274,10 @@ public static class Values
 
     /// <summary>T?의 값 (null이면 오류)</summary>
     public static T Unwrap<T>(T? value) where T : struct =>
-        value.HasValue ? value.GetValueOrDefault() : throw new JyunoException("null인 값을 썼습니다.");
+        value.HasValue ? value.GetValueOrDefault() : throw new JyunoException(JyunoErrorCode.NullValue , "null인 값을 썼습니다.");
 
     /// <summary>참조 타입의 <c>x!</c> (null이면 오류)</summary>
-    public static T NonNull<T>(T? value) where T : class => value ?? throw new JyunoException("null인 값을 썼습니다.");
+    public static T NonNull<T>(T? value) where T : class => value ?? throw new JyunoException(JyunoErrorCode.NullValue , "null인 값을 썼습니다.");
 
     /// <summary>값 없이 선언한 변수의 처음 값: string은 "", 리스트는 빈 리스트, 배열은 빈 배열, 그 외는 default</summary>
     public static T Default<T>() => DefaultOf<T>.Make();
@@ -353,13 +364,13 @@ static class DefaultFactory
 }
 
 /// <summary>스크립트 함수로 만든 델리게이트의 대상</summary>
-public interface IScriptFunction
+internal interface IScriptFunction
 {
     string Name { get; }
 }
 
 /// <summary>전역 변수 하나의 저장소</summary>
-public abstract class Cell
+internal abstract class Cell
 {
     public abstract object? Get();
     public abstract void Set(object? value);
@@ -383,7 +394,7 @@ public abstract class Cell
     }
 }
 
-public sealed class Cell<T> : Cell
+internal sealed class Cell<T> : Cell
 {
     public T Value = default!;
     public override object? Get() => Value;

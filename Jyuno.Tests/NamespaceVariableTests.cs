@@ -64,10 +64,11 @@ public class NamespaceVariableTests
     [Fact]
     public void InitializersRunInOrderAtTheNamespace()
     {
-        // 값은 실행이 네임스페이스 블록에 왔을 때 위에서부터 넣음 (그 전에는 기본값)
+        // 값은 실행이 네임스페이스 블록에 왔을 때 위에서부터 넣음 (함수가 그 전에 읽으면 기본값, 최상위 코드가 읽으면 컴파일 오류)
         J.Lines("""
             void Log { string s => Jyuno.Console.WriteLine s }
-            Log ("before " + Cfg.size)
+            void Before { => Log ("before " + Cfg.size) }
+            Before
             namespace Cfg {
                 int size = 4
                 int area = size * size

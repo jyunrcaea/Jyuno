@@ -1,4 +1,5 @@
-﻿using System.Globalization;
+﻿using System.Diagnostics.CodeAnalysis;
+using System.Globalization;
 using System.Text;
 
 namespace Jyuno.Syntax;
@@ -9,13 +10,21 @@ namespace Jyuno.Syntax;
 /// 줄이 연산자, 쉼표, 여는 괄호로 끝나면 다음 줄에 이어진 것으로 봅니다. <c>;</c>도 문장 구분입니다.
 /// <c>switch 값 [ ... ]</c>의 대괄호 안에서는 줄바꿈이 케이스를 나눕니다.
 /// </summary>
+[Experimental("JYUNO001")]
 public sealed class Lexer
 {
-    public static readonly HashSet<string> Keywords = new() {
+    /// <summary>아직 뜻이 없지만 나중에 문법이 될수 있어서 이름으로 쓰지 못하게 예약한 단어</summary>
+    public static readonly HashSet<string> Reserved = new() {
+        "is", "as", "static", "abstract", "async", "await", "do", "when", "where",
+        "public", "protected", "override", "params", "ref", "out", "record", "event",
+    };
+
+    /// <summary>이름으로 쓸수 없는 단어 (<see cref="Reserved"/> 포함)</summary>
+    public static readonly HashSet<string> Keywords = new(Reserved) {
         "if", "else", "while", "repeat", "for", "in", "break", "continue", "return", "throw",
         "try", "catch", "finally", "ttl", "yield", "lock", "using", "import", "namespace", "const", "constexpr",
         "auto", "void", "true", "false", "null",
-        "class", "struct", "interface", "base", "this", "operator", "private", "enum", "switch",
+        "class", "struct", "interface", "base", "this", "operator", "private", "enum", "switch", "unchecked",
         "sbyte", "byte", "short", "ushort", "int", "uint", "long", "ulong",
         "float", "double", "decimal", "char", "bool", "string", "object", "bigint",
     };
@@ -24,22 +33,26 @@ public sealed class Lexer
     readonly List<Token> tokens = new();
     readonly List<Diagnostic> diagnostics;
     readonly string? file;
+    // bigint 상수의 최대 비트 수 (Runtime.MaxBigIntegerBits)
+    readonly int maxBigIntegerBits;
     int pos, line = 1, col = 1;
     // ( [ { 중첩 (괄호 안의 줄바꿈은 무시, 중괄호 안은 문장 구분). 's'는 switch의 케이스를 여는 대괄호 (줄바꿈이 케이스를 나눔)
     readonly Stack<char> nesting = new();
     // 아직 케이스의 대괄호가 나오지 않은 switch들의 중첩 깊이
     readonly Stack<int> switches = new();
 
-    Lexer(string source , string? file , List<Diagnostic> diagnostics)
+    Lexer(string source , string? file , List<Diagnostic> diagnostics , int maxBigIntegerBits)
     {
         src = source;
         this.file = file;
         this.diagnostics = diagnostics;
+        this.maxBigIntegerBits = maxBigIntegerBits;
     }
 
-    public static List<Token> Tokenize(string source , string? file , List<Diagnostic> diagnostics)
+    /// <param name="maxBigIntegerBits">bigint 상수(<c>123n</c>)의 최대 비트 수 (<see cref="Runtime.MaxBigIntegerBits"/>)</param>
+    public static List<Token> Tokenize(string source , string? file , List<Diagnostic> diagnostics , int maxBigIntegerBits = Library.Limits.DefaultMaxBigIntegerBits)
     {
-        var lexer = new Lexer(source , file , diagnostics);
+        var lexer = new Lexer(source , file , diagnostics , maxBigIntegerBits);
         lexer.run();
         return lexer.tokens;
     }
@@ -57,7 +70,7 @@ public sealed class Lexer
         pos++;
     }
 
-    void error(SourcePos at , string message) => diagnostics.Add(new Diagnostic(file , at , message));
+    void error(SourcePos at , string message , JyunoErrorCode code = JyunoErrorCode.Syntax) => diagnostics.Add(new Diagnostic(file , at , message , code));
 
     void run()
     {
@@ -367,12 +380,8 @@ public sealed class Lexer
                 error(at , "숫자가 없습니다.");
                 body = "0";
             }
-            System.Numerics.BigInteger value = 0;
-            foreach (char d in body)
-                value = value * (hex ? 16 : 2) + Convert.ToInt32(d.ToString() , 16);
-            if (value > ulong.MaxValue && suffix != "n")
-                error(at , $"정수 상수 '{src.Substring(start , pos - start)}'가 너무 큽니다.");
-            add(TokenKind.Integer , value.ToString(CultureInfo.InvariantCulture) , at , space , suffix);
+            body = fits(body , hex ? 4 : 1 , suffix , at , src.Substring(start , pos - start - suffix.Length));
+            add(TokenKind.Integer , fromHex(hex ? body : toHex(body)).ToString(CultureInfo.InvariantCulture) , at , space , suffix);
             return;
         }
         while (pos < src.Length && (char.IsDigit(peek()) || peek() == '_'))
@@ -414,7 +423,62 @@ public sealed class Lexer
                 advance();
             error(at , $"숫자 뒤에 알수 없는 글자 '{src.Substring(bad , pos - bad)}'가 있습니다.");
         }
+        if (!real)
+            text = fits(text , 3.321928094887362 , suf , at , text);
         add(real ? TokenKind.Real : TokenKind.Integer , text , at , space , suf);
+    }
+
+    /// <summary>
+    /// 정수 상수의 자리 수가 타입에 들어가는지 (아니면 오류를 넣고 "0").
+    /// 값을 계산하기 전에 글자 수로 확인함: 아주 긴 상수의 진법을 바꾸느라 컴파일이 멈추지 않게.
+    /// 자리 수로 어림하므로 몇 비트 넘는 것은 지나가고, 값을 만든 뒤에 검사기가 다시 봄
+    /// </summary>
+    /// <param name="digits">앞에 붙은 것(0x)과 '_'를 뺀 숫자</param>
+    /// <param name="bitsPerDigit">한 자리의 비트 수</param>
+    /// <param name="written">오류 메시지에 적을 상수 (접미사 없이)</param>
+    string fits(string digits , double bitsPerDigit , string suffix , SourcePos at , string written)
+    {
+        int zeros = 0;
+        while (zeros < digits.Length - 1 && digits[zeros] == '0')
+            zeros++;
+        bool big = suffix == "n";
+        int max = big ? maxBigIntegerBits : 64;
+        // 이 자리 수로 가장 작은 값(첫 자리가 1)의 비트 수
+        if ((long)((digits.Length - zeros - 1) * bitsPerDigit) + 1 <= max)
+            return digits;
+        error(at , TooBig(written , big ? max : null) , JyunoErrorCode.ConstantOutOfRange);
+        return "0";
+    }
+
+    /// <summary>너무 큰 정수 상수의 오류 메시지 (아주 긴 상수는 앞부분만)</summary>
+    /// <param name="maxBits">bigint 상수면 최대 비트 수</param>
+    internal static string TooBig(string written , int? maxBits)
+    {
+        bool cut = written.Length > 40;
+        string shown = cut ? written.Substring(0 , 40) + "…" : written;
+        return maxBits is int max ? $"bigint 상수 {shown}이(가) 너무 큽니다. (최대 {max}비트)"
+            : $"정수 상수 {shown}이(가) 너무 큽니다. (bigint는 {(cut ? "" : written + "n처럼 ")}n을 붙이세요)";
+    }
+
+    // 16진수로 읽는 것은 자리 수에 비례함 (한 자리씩 곱해서 더하면 제곱에 비례). 맨 앞의 0은 음수로 읽지 않게
+    static System.Numerics.BigInteger fromHex(string digits) =>
+        System.Numerics.BigInteger.Parse("0" + digits , NumberStyles.AllowHexSpecifier , CultureInfo.InvariantCulture);
+
+    /// <summary>2진수 숫자를 네 자리씩 16진수로</summary>
+    static string toHex(string binary)
+    {
+        var hex = new StringBuilder(binary.Length / 4 + 1);
+        int digit = 0;
+        for (int i = 0 ; i < binary.Length ; i++)
+        {
+            digit = digit << 1 | binary[i] - '0';
+            if ((binary.Length - i - 1) % 4 == 0)
+            {
+                hex.Append("0123456789ABCDEF"[digit]);
+                digit = 0;
+            }
+        }
+        return hex.ToString();
     }
 
     string intSuffix()

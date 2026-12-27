@@ -104,11 +104,11 @@ sealed partial class Checker
         {
             error(c , sp.Pos , t is TypeVar
                 ? "타입을 모르는 값은 펼칠수 없습니다. 타입을 적어 주세요."
-                : $"'{t.Show()}'은(는) 펼칠수 없습니다. ('...' 뒤에는 리스트, 배열, 문자열, 컬렉션)");
+                : $"'{t.Show()}'은(는) 펼칠수 없습니다. ('...' 뒤에는 리스트, 배열, 문자열, 컬렉션)" , JyunoErrorCode.CannotInfer);
             return new BError { Type = new TypeVar() , Pos = sp.Pos };
         }
         if (!Unifier.Unify(element , inner))
-            error(c , sp.Pos , $"펼친 값의 원소 타입 '{inner.Find().Show()}'이(가) 컬렉션의 원소 타입 '{element.Find().Show()}'와(과) 맞지 않습니다.");
+            error(c , sp.Pos , $"펼친 값의 원소 타입 '{inner.Find().Show()}'이(가) 컬렉션의 원소 타입 '{element.Find().Show()}'와(과) 맞지 않습니다." , JyunoErrorCode.TypeMismatch);
         return x;
     }
 
@@ -255,10 +255,10 @@ sealed partial class Checker
             case ArrayType a: element = a.Element; break;
             case PrimType { Kind: Prim.String }: element = PrimType.Char; break;
             case TypeVar:
-                error(c , ix.Pos , "타입을 모르는 값에는 인덱스를 쓸수 없습니다. 타입을 적어 주세요.");
+                error(c , ix.Pos , "타입을 모르는 값에는 인덱스를 쓸수 없습니다. 타입을 적어 주세요." , JyunoErrorCode.CannotInfer);
                 return bad(ix);
             default:
-                error(c , ix.Pos , $"'{t.Show()}'에는 인덱스를 쓸수 없습니다.");
+                error(c , ix.Pos , $"'{t.Show()}'에는 인덱스를 쓸수 없습니다." , JyunoErrorCode.TypeMismatch);
                 return bad(ix);
         }
         if (item is RangeExpr r)
@@ -325,7 +325,8 @@ sealed partial class Checker
     {
         string name = target.Type.Find() is ListType ? "Count" : "Length";
         var length = new BMember { Target = reread(target) , Name = name , Type = PrimType.Int , Pos = pos };
-        return new BBinary { Op = BinaryOp.Sub , Left = length , Right = k , Type = PrimType.Int , Pos = pos };
+        // 넘쳐도 범위를 벗어난 인덱스의 오류
+        return new BBinary { Op = BinaryOp.Sub , Left = length , Right = k , Type = PrimType.Int , Pos = pos , Unchecked = true };
     }
 
     /// <summary><c>xs[a..b]</c>: 새 리스트, 배열, 문자열 (C#처럼 범위를 벗어나면 오류)</summary>

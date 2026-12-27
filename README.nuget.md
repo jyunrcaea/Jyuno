@@ -34,7 +34,9 @@ Calls are `F a b` (no parentheses or commas), a function value is `:F`, and a la
 Everything after a function name is an argument, so `F -5` passes -5 and `F x -1` passes two arguments (`F x - 1` subtracts).
 Interpolated strings are `$"{name}: {x:F2}"`, and a constant after a parameter name is its default value: `int Area { int w 1, int h 2 => w * h }`.
 A function is declared as `long Mul { int x, long y => ... }` and is hoisted; `auto f = { ... }` assigns a lambda and is not.
-Scripts can overload operators for their own types: `Vec2 operator+ { Vec2 a, Vec2 b => ... }`.
+Scripts can overload operators for their own types: `Vec2 operator+ { Vec2 a, Vec2 b => ... }`. The library uses them too: `Contains`, `IndexOf` and dictionary
+keys call a declared `==` (keys also need `int GetHashCode { => ... }`), sorting calls `<`, and printing calls `string ToString { => ... }`.
+Integer overflow is an error unless the code is inside `unchecked { }`, and reading a variable that may not have a value yet is a compile error.
 Arrays are written `int[]`: `int[10]` or `int[] n` creates one, `[1, 2, 3]` is a collection expression (an array unless the target type is a list or set),
 `xs[1..^2]` slices, `[1, ...xs]` spreads, and the `Array` module has every F# `Array` function in PascalCase (`Array.Map`, `Array.Fold`, `xs.SortBy f`).
 Library functions can be called as members: `s.Trim`, `xs.Add 4`. Scripts can start threads with `Jyuno.Thread { }`
@@ -63,7 +65,7 @@ See the [language document](https://github.com/jyunrcaea/Jyuno/blob/next/Languag
 ```cs
 using Jyuno;
 
-var runtime = new Runtime();
+var runtime = Runtime.CreateSandboxed();                  // for untrusted code: 64 MB and 5 seconds per run
 runtime.AddLibrary(JyunoLibrary.Default);                 // Console, Math, Random, Time (Jyuno.Wait)
 runtime.AddFunction("Game.Spawn" , (string name , int count) => world.Spawn(name , count));
 runtime.AddProperty("Game.Score" , () => score , v => score = v);
@@ -72,23 +74,36 @@ Script script = runtime.CompileFile("main.uno");           // JyunoCompileExcept
 object? result = script.Run(cancellationToken);
 ```
 
+- `Runtime.CreateSandboxed()` is `new Runtime()` with `MemoryLimit`, `TimeLimit` and an empty `In` already set; a plain `new Runtime()` has no memory or
+  time limit. Neither limits what your host functions do, and this is not process isolation.
 - Execution modes: `ExecutionMode.Interpret` (default; no IL generation, works where JIT is unavailable) and
   `ExecutionMode.Jit` (compiles to .NET through expression trees). Both give the same output, values, errors and line numbers.
 - Errors: `JyunoCompileException`, `JyunoException` (catchable by the script), `JyunoThrownException`,
-  `JyunoLimitException` (call depth, memory; not catchable). Exceptions thrown by host functions are not catchable by the script
+  `JyunoLimitException` (call depth, memory, time; not catchable). Exceptions thrown by host functions are not catchable by the script
   and come out unchanged. Cancellation is checked in loops and calls, including inside `finally`.
-  Script `finally` blocks are skipped only when the call depth or stack limit is exceeded.
+  Script `finally` blocks are skipped only when the call depth, stack or memory limit is exceeded.
+- Tell errors apart by `Code` (`JyunoErrorCode`, on both exceptions and `Diagnostic`; `e.Code` in scripts), not by message. The codes are stable.
+  In 2.0 the messages are in Korean and their wording may change; English messages are planned for 2.1.
 - Compilation is bounded too (nesting depth, inferred type size, compile-time evaluation), so untrusted code ends in a
-  `JyunoCompileException`. One `Script` runs one `Run` at a time; an overlapping `Run` throws `InvalidOperationException`.
+  `JyunoCompileException`.
+- One `Script` runs one `Run` at a time; an overlapping `Run` throws `InvalidOperationException`. To run the same script concurrently, give each thread
+  its own `script.CreateInstance()`: it shares the compiled code and has its own global variables.
+- After `Run`, call script functions through `script.Call(() => onTick(dt) , token)`. Each `Call` gets a fresh token, time limit and memory limit.
+  A delegate from `GetFunction` that is invoked directly has none of them.
 - Memory limit: `runtime.MemoryLimit = bytes` (default 0 = off) estimates the size of strings, arrays, collections and objects
   that one `Run` creates (64-bit .NET layout, cumulative) and stops with `JyunoLimitException` past the limit; `Script.MemoryUsed`
   reports the total. Set it before compiling. Interpret, JIT, AOT and Native JS count the same way.
+- Time limit: `runtime.TimeLimit` (default null = off) stops each `Run` or `Call` like a cancellation and throws `JyunoLimitException`.
+  A host function is not interrupted; take an `ExecContext` as its first parameter and watch `ctx.Token`. It does not apply to generated JavaScript.
 - Imports: `runtime.Import = ImportPolicy.Disabled` (default), `AllowAll`, `Directories(...)`, `Custom(...)` or `Loader(...)`.
 - `Script.GetFunction<TDelegate>`, `TryGetFunction<TDelegate>` (false when the script has no such function), `Functions` (names, parameters
   and return types), `GetGlobal`, `SetGlobal`, and `Runtime.CreateRepl()` for line-by-line execution.
 - Threads: `runtime.AddLibrary(JyunoLibrary.Thread)` and `runtime.MaxThreads` (default 16). When the main code ends, the remaining
   threads are asked to stop and `Run` waits for them; an error from a thread nobody joined is thrown from `Run`.
-- Host types can get member calls with `[JyunoExtends(typeof(Player))]` on a static class added with `AddType`.
+- Host objects: only properties and methods marked `[JyunoMember]` are visible to scripts (`player.Hp -= 3`, `player.Heal 10`). For types you cannot
+  change, put `[JyunoExtends(typeof(Player))]` on a static class added with `AddType`; its functions become member calls.
+- Compatibility: throughout 2.x the public API in the `Jyuno` and `Jyuno.Library` namespaces stays. Everything else that is public is marked `[Experimental]`:
+  `JYUNO001` (the syntax tree, for tools) and `JYUNO002` (used by generated C# code).
 
 ## AOT (Native C#) and Native JS (preview)
 Scripts can also be turned into code ahead of time. Both give the same output, values, error messages and line numbers
@@ -105,7 +120,7 @@ string js = runtime.GenerateJavaScriptFile("main.uno");   // `node main.js`, or 
 
 - AOT supports threads, ttl and cancellation. Imports work like C/C++ includes: the path must be constant and the import must be at the top level of a file
   (imports with run-time paths or inside functions/blocks are rejected when generating, so nothing is compiled at run time).
-  The generated code references the same Jyuno package version (regenerate it when you update Jyuno; code generated by preview.7 or earlier does not compile with preview.8);
+  The generated code references the same Jyuno package version (regenerate it when you update Jyuno; code generated by an earlier version may not compile);
   error file names are relative to the main file.
 - AOT builds only when every constant computation is valid: `5 / 0`, `n / 0` or `Convert.ToInt32 "abc"` is a compile error when generating
   (the other modes report it when the line runs).

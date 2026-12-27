@@ -104,10 +104,10 @@ public class InferenceTests
     }
 
     [Fact]
-    public void IntegerOverflowWraps()
+    public void IntegerOverflowWrapsInUnchecked()
     {
-        Assert.Equal(int.MinValue , J.Result("int x = 2147483647\nx += 1\nreturn x"));
-        Assert.Equal((byte)4 , J.Result("byte b = 250\nb += 10\nreturn b"));
+        Assert.Equal(int.MinValue , J.Result("int x = 2147483647\nunchecked { x += 1 }\nreturn x"));
+        Assert.Equal((byte)4 , J.Result("byte b = 250\nunchecked { b += 10 }\nreturn b"));
     }
 
     [Fact]

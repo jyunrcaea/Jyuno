@@ -1,6 +1,7 @@
 using System.Runtime.ExceptionServices;
+using Jyuno.Execution;
 
-namespace Jyuno.Execution;
+namespace Jyuno;
 
 /// <summary>
 /// 스크립트의 스레드 (<c>Jyuno.Thread { }</c>). 같은 프로그램의 전역 변수와 붙잡은 변수를 함께 씁니다.
@@ -29,7 +30,7 @@ public sealed class JyunoThread
     internal JyunoThread(ExecContext parent , Action body)
     {
         this.parent = parent;
-        this.body = body ?? throw new JyunoException("스레드가 실행할 함수가 null입니다.");
+        this.body = body ?? throw new JyunoException(JyunoErrorCode.NullValue , "스레드가 실행할 함수가 null입니다.");
     }
 
     /// <summary>Created, Running, Paused, Stopped, Finished, Failed</summary>
@@ -44,18 +45,18 @@ public sealed class JyunoThread
 
     public void Run()
     {
-        var root = parent.Program.Context;   // 메인 문맥이 모든 스레드를 기억함
+        var root = parent.Main;   // 메인 문맥이 모든 스레드를 기억함
         lock (root.Threads)
         {
             lock (gate)
             {
                 if (thread is not null)
-                    throw new JyunoException("이미 실행한 스레드입니다.");
+                    throw new JyunoException(JyunoErrorCode.InvalidOperation , "이미 실행한 스레드입니다.");
                 // 끝난 스레드는 잊음 (Join하지 않은 오류는 Run이 끝날 때 던지므로 남김)
                 root.Threads.RemoveAll(t => t.Ended && t.UnobservedError is null);
                 int alive = root.Threads.Count(t => !t.Ended);
                 if (alive >= parent.MaxThreads)
-                    throw new JyunoLimitException($"스레드는 한번에 {parent.MaxThreads}개까지 실행할수 있습니다.");
+                    throw new JyunoLimitException(JyunoErrorCode.ThreadCount , $"스레드는 한번에 {parent.MaxThreads}개까지 실행할수 있습니다.");
                 var ctx = this.ctx = parent.CreateChild(this);
                 thread = new Thread(() => main(ctx)) { IsBackground = true , Name = "Jyuno thread" };
                 state = "Running";
@@ -119,6 +120,9 @@ public sealed class JyunoThread
         stopSignal.Set();
     }
 
+    /// <summary>메인이 한도를 넘어서 끝남: yield 밖이라도 끝냄</summary>
+    internal void Abort() => ctx?.Abort();
+
     /// <summary>
     /// 끝날 때까지 (음수면 끝없이, 아니면 밀리초까지) 기다림. 끝났으면 true.
     /// 스레드가 오류로 끝났으면 그 오류를 다시 던짐. 기다리는 동안에도 <paramref name="ctx"/>의 확인 지점을 지남 (취소, ttl, yield 안이면 일시정지와 중지)
@@ -126,9 +130,9 @@ public sealed class JyunoThread
     public bool Join(ExecContext ctx , long milliseconds)
     {
         if (thread is null)
-            throw new JyunoException("실행하지 않은 스레드는 기다릴수 없습니다.");
+            throw new JyunoException(JyunoErrorCode.InvalidOperation , "실행하지 않은 스레드는 기다릴수 없습니다.");
         if (ctx.Thread == this)
-            throw new JyunoException("스레드가 자기 자신을 기다릴수 없습니다.");
+            throw new JyunoException(JyunoErrorCode.InvalidOperation , "스레드가 자기 자신을 기다릴수 없습니다.");
         var watch = System.Diagnostics.Stopwatch.StartNew();
         while (true)
         {

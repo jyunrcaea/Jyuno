@@ -292,6 +292,9 @@ static class Unifier
         // 자식 클래스 → 부모 클래스, 클래스 → 구현한 인터페이스, 자식 구조체 → 부모 구조체 (잘라낸 복사)
         if (from is UserType uf && to is UserType ut)
             return uf.Symbol.IsA(ut.Symbol);
+        // 호스트의 .NET 클래스도 자식 → 부모 클래스, 클래스 → 구현한 인터페이스
+        if (from is ClrType { Definition.IsValueType: false } cf && to is ClrType { Definition.IsValueType: false } ct && cf.Closed && ct.Closed)
+            return ct.Clr.IsAssignableFrom(cf.Clr);
         return false;
     }
 

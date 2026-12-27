@@ -30,7 +30,7 @@ static class AotCompiler
             var result = compilation.Emit(ms);
             if (!result.Success)
             {
-                var errors = result.Diagnostics.Where(d => d.Severity == DiagnosticSeverity.Error).Take(10);
+                var errors = result.Diagnostics.Where(d => d.Severity == Microsoft.CodeAnalysis.DiagnosticSeverity.Error).Take(10);
                 var numbered = string.Join("\n" , cs.Split('\n').Select((l , i) => $"{i + 1,4}: {l}"));
                 throw new InvalidOperationException("만든 C# 코드를 컴파일할수 없습니다:\n" + string.Join("\n" , errors) + "\n\n" + numbered);
             }

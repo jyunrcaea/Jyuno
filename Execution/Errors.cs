@@ -1,7 +1,9 @@
-﻿using System.Runtime.ExceptionServices;
+﻿using System.Diagnostics.CodeAnalysis;
+using System.Runtime.ExceptionServices;
 
 namespace Jyuno.Execution;
 
+[Experimental("JYUNO002")]
 public static class Errors
 {
     /// <summary>오류 메시지 (스크립트가 보는 모양, 두 실행 엔진이 같음)</summary>
@@ -19,6 +21,25 @@ public static class Errors
         InsufficientExecutionStackException => "스택이 부족합니다. (함수 호출이나 식이 너무 깊음)",
         InvalidOperationException when fromNullable(e) => "null인 값을 썼습니다.",
         _ => e.Message
+    };
+
+    /// <summary>오류의 종류 (<see cref="Describe"/>와 같은 예외를 나눔)</summary>
+    public static JyunoErrorCode CodeOf(Exception e) => e switch {
+        HostException h => CodeOf(h.InnerException!),
+        JyunoException j => j.Code,
+        DivideByZeroException => JyunoErrorCode.DivideByZero,
+        IndexOutOfRangeException or ArgumentOutOfRangeException => JyunoErrorCode.IndexOutOfRange,
+        NullReferenceException or ArgumentNullException => JyunoErrorCode.NullValue,
+        InvalidCastException => JyunoErrorCode.InvalidCast,
+        OverflowException => JyunoErrorCode.Overflow,
+        FormatException => JyunoErrorCode.InvalidFormat,
+        OutOfMemoryException => JyunoErrorCode.Memory,
+        InsufficientExecutionStackException => JyunoErrorCode.Stack,
+        TtlExpiredException => JyunoErrorCode.Ttl,
+        KeyNotFoundException => JyunoErrorCode.NotFound,
+        ArgumentException => JyunoErrorCode.InvalidArgument,
+        InvalidOperationException => fromNullable(e) ? JyunoErrorCode.NullValue : JyunoErrorCode.InvalidOperation,
+        _ => JyunoErrorCode.Runtime
     };
 
     // Nullable<T>.Value에서 난 예외인지 (Interpret, JIT. AOT로 만든 코드는 Values.Unwrap이 바로 Jyuno 오류를 냄)
@@ -75,9 +96,9 @@ public static class Errors
                 }
                 return j;
             case TtlExpiredException:
-                return new JyunoException("ttl의 시간이 지났습니다.") { Line = line , File = file };
+                return new JyunoException(JyunoErrorCode.Ttl , "ttl의 시간이 지났습니다.") { Line = line , File = file };
             default:
-                return new JyunoException(Describe(e) , e) { Line = line , File = file };
+                return new JyunoException(CodeOf(e) , Describe(e) , e) { Line = line , File = file };
         }
     }
 

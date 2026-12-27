@@ -52,10 +52,10 @@ public class ConversionModeTests
             Console.WriteLine (Twice n)
             Console.WriteLine (Half n)
             Console.WriteLine (Widen n)
-            byte b = 250
+            byte b = 240
             b += 10
             Console.WriteLine b
-            """ , "42" , "10.5" , "21" , "4");
+            """ , "42" , "10.5" , "21" , "250");
     }
 
     [Theory]
@@ -187,7 +187,7 @@ public class ConversionModeTests
     {
         // 복합 대입도 같은 규칙: 엄격이면 타입이 다른 숫자는 형변환
         J.CompileErrorContains(J.Strict , "long l = 1\nint i = 2\nl += i\nreturn l" , "형변환");
-        J.LinesWith(J.Strict , "using Jyuno\nlong l = 1\nint i = 2\nl += (long)i\nbyte b = 250\nb += 10\nConsole.WriteLine l\nConsole.WriteLine b" , "3" , "4");
+        J.LinesWith(J.Strict , "using Jyuno\nlong l = 1\nint i = 2\nl += (long)i\nbyte b = 240\nb += 10\nConsole.WriteLine l\nConsole.WriteLine b" , "3" , "250");
     }
 
     [Fact]

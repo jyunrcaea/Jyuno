@@ -1,0 +1,814 @@
+sealed class Jyuno.CSharpOptions
+  Boolean Public { get; set; }
+  ConversionMode? Conversion { get; set; }
+  String ClassName { get; set; }
+  String Namespace { get; set; }
+  new()
+enum Jyuno.ConversionMode
+  Lenient = 2
+  Strict = 0
+  Widening = 1
+sealed class Jyuno.Diagnostic
+  Boolean IsWarning { get; }
+  DiagnosticSeverity Severity { get; }
+  Int32 Column { get; }
+  Int32 Line { get; }
+  JyunoErrorCode Code { get; }
+  SourcePos Pos { get; }
+  String File { get; }
+  String Message { get; }
+  new(String file, SourcePos pos, String message, JyunoErrorCode code = Compile, DiagnosticSeverity severity = Error)
+  virtual String ToString()
+enum Jyuno.DiagnosticSeverity
+  Error = 1
+  Warning = 0
+sealed class Jyuno.ExecContext
+  CancellationToken Token { get; }
+  Runtime Runtime { get; }
+  TextReader In { get; }
+  TextWriter Out { get; }
+enum Jyuno.ExecutionMode
+  Interpret = 0
+  Jit = 1
+abstract class Jyuno.ImportPolicy
+  static ImportPolicy AllowAll { get; }
+  static ImportPolicy Custom(Func<ImportRequest, Boolean> allow)
+  static ImportPolicy Directories(params String[] directories)
+  static ImportPolicy Disabled { get; }
+  static ImportPolicy Loader(Func<ImportRequest, String> load)
+sealed class Jyuno.ImportRequest
+  String FullPath { get; }
+  String Importer { get; }
+  String Written { get; }
+sealed class Jyuno.JavaScriptOptions
+  Boolean Node { get; set; }
+  ConversionMode? Conversion { get; set; }
+  String GlobalName { get; set; }
+  new()
+sealed class Jyuno.JyunoCompileException : JyunoException, ISerializable
+  IReadOnlyList<Diagnostic> Errors { get; }
+  new(IReadOnlyList<Diagnostic> errors)
+sealed class Jyuno.JyunoError
+  Int32 Line { get; }
+  Object Value { get; }
+  String Code { get; }
+  String Message { get; }
+  virtual String ToString()
+enum Jyuno.JyunoErrorCode
+  Ambiguous = 203
+  ArgumentCount = 205
+  BigIntSize = 506
+  CallDepth = 501
+  CannotInfer = 209
+  Compile = 200
+  ConstantFailed = 215
+  ConstantOutOfRange = 214
+  DivideByZero = 402
+  DuplicateKey = 411
+  DuplicateName = 202
+  EmptyCollection = 412
+  ImportFailed = 216
+  Inaccessible = 204
+  IndexOutOfRange = 404
+  InvalidArgument = 408
+  InvalidCast = 406
+  InvalidFormat = 407
+  InvalidOperation = 409
+  InvalidOperator = 207
+  ItemCount = 505
+  Limit = 500
+  Memory = 503
+  MissingReturn = 211
+  MistypedVariable = 302
+  NotConstant = 213
+  NotFound = 410
+  NotSupported = 217
+  NullValue = 405
+  NullableValue = 208
+  Overflow = 403
+  PossibleNull = 301
+  ReadOnly = 212
+  Runtime = 400
+  Stack = 502
+  StringLength = 504
+  Syntax = 100
+  ThreadCount = 507
+  Thrown = 401
+  Time = 508
+  Ttl = 413
+  TypeMismatch = 206
+  UnassignedVariable = 210
+  UncheckedName = 303
+  UndefinedName = 201
+class Jyuno.JyunoException : Exception, ISerializable
+  Int32 Line { get; }
+  JyunoErrorCode Code { get; }
+  String File { get; }
+  new(JyunoErrorCode code, String message, Exception inner = null)
+  new(String message)
+  new(String message, Exception inner)
+sealed class Jyuno.JyunoLibrary
+  String Name { get; }
+  static JyunoLibrary Console { get; }
+  static JyunoLibrary Default { get; }
+  static JyunoLibrary Math { get; }
+  static JyunoLibrary Random { get; }
+  static JyunoLibrary Thread { get; }
+  static JyunoLibrary Time { get; }
+class Jyuno.JyunoLimitException : JyunoException, ISerializable
+  new(String message)
+sealed class Jyuno.JyunoThread
+  Boolean IsAlive { get; }
+  Boolean Join(ExecContext ctx, Int64 milliseconds)
+  String State { get; }
+  Void Pause()
+  Void Resume()
+  Void Run()
+  Void Stop()
+sealed class Jyuno.JyunoThrownException : JyunoException, ISerializable
+  Object Value { get; }
+  String Message { get; }
+  new(Object value)
+static class Jyuno.Library.ArrayLibrary
+  static Boolean Contains<T>(T[] array, T item)
+  static Boolean Exists2<T1, T2>(T1[] a, T2[] b, Func<T1, T2, Boolean> predicate)
+  static Boolean Exists<T>(T[] array, Func<T, Boolean> predicate)
+  static Boolean ForAll2<T1, T2>(T1[] a, T2[] b, Func<T1, T2, Boolean> predicate)
+  static Boolean ForAll<T>(T[] array, Func<T, Boolean> predicate)
+  static Boolean IsEmpty<T>(T[] array)
+  static Double Average<T>(T[] array)
+  static Double AverageBy<T, U>(T[] array, Func<T, U> f)
+  static Int32 BinarySearch<T>(T[] array, T item)
+  static Int32 CompareWith<T>(T[] a, T[] b, Func<T, T, Int32> comparer)
+  static Int32 FindIndex<T>(T[] array, Func<T, Boolean> predicate)
+  static Int32 FindIndexBack<T>(T[] array, Func<T, Boolean> predicate)
+  static Int32 IndexOf<T>(T[] array, T item)
+  static Int32 LastIndexOf<T>(T[] array, T item)
+  static Int32 Length<T>(T[] array)
+  static Int32? TryFindIndex<T>(T[] array, Func<T, Boolean> predicate)
+  static Int32? TryFindIndexBack<T>(T[] array, Func<T, Boolean> predicate)
+  static List<T> Range<T>(T count)
+  static List<T> Range<T>(T start, T count)
+  static List<T> ToList<T>(T[] array)
+  static S Fold2<T1, T2, S>(T1[] a, T2[] b, S state, Func<S, T1, T2, S> f)
+  static S Fold<T, S>(T[] array, S state, Func<S, T, S> f)
+  static S FoldBack2<T1, T2, S>(T1[] a, T2[] b, S state, Func<T1, T2, S, S> f)
+  static S FoldBack<T, S>(T[] array, S state, Func<T, S, S> f)
+  static S[] Scan<T, S>(T[] array, S state, Func<S, T, S> f)
+  static S[] ScanBack<T, S>(T[] array, S state, Func<T, S, S> f)
+  static T ExactlyOne<T>(T[] array)
+  static T Find<T>(T[] array, Func<T, Boolean> predicate)
+  static T FindBack<T>(T[] array, Func<T, Boolean> predicate)
+  static T Get<T>(T[] array, Int32 index)
+  static T Head<T>(T[] array)
+  static T Item<T>(T[] array, Int32 index)
+  static T Last<T>(T[] array)
+  static T Max<T>(T[] array)
+  static T MaxBy<T, K>(T[] array, Func<T, K> key)
+  static T Min<T>(T[] array)
+  static T MinBy<T, K>(T[] array, Func<T, K> key)
+  static T RandomChoiceBy<T>(T[] array, Func<Double> randomizer)
+  static T RandomChoiceWith<T>(T[] array, SeededRandom random)
+  static T Reduce<T>(T[] array, Func<T, T, T> f)
+  static T ReduceBack<T>(T[] array, Func<T, T, T> f)
+  static T Sum<T>(T[] array)
+  static T? TryExactlyOne<T>(T[] array)
+  static T? TryFind<T>(T[] array, Func<T, Boolean> predicate)
+  static T? TryFindBack<T>(T[] array, Func<T, Boolean> predicate)
+  static T? TryHead<T>(T[] array)
+  static T? TryItem<T>(T[] array, Int32 index)
+  static T? TryLast<T>(T[] array)
+  static T[] Append<T>(T[] first, T[] second)
+  static T[] Concat<T>(T[][] arrays)
+  static T[] Copy<T>(T[] array)
+  static T[] Create<T>(Int32 count, T value)
+  static T[] Distinct<T>(T[] array)
+  static T[] DistinctBy<T, K>(T[] array, Func<T, K> key)
+  static T[] Empty<T>()
+  static T[] Except<T>(T[] array, T[] items)
+  static T[] Filter<T>(T[] array, Func<T, Boolean> predicate)
+  static T[] Init<T>(Int32 count, Func<Int32, T> f)
+  static T[] InsertAt<T>(T[] array, Int32 index, T value)
+  static T[] InsertManyAt<T>(T[] array, Int32 index, T[] values)
+  static T[] New<T>(Int32 length)
+  static T[] OfList<T>(List<T> list)
+  static T[] Permute<T>(T[] array, Func<Int32, Int32> f)
+  static T[] RandomChoicesBy<T>(T[] array, Int32 count, Func<Double> randomizer)
+  static T[] RandomChoicesWith<T>(T[] array, Int32 count, SeededRandom random)
+  static T[] RandomSampleBy<T>(T[] array, Int32 count, Func<Double> randomizer)
+  static T[] RandomSampleWith<T>(T[] array, Int32 count, SeededRandom random)
+  static T[] RandomShuffleBy<T>(T[] array, Func<Double> randomizer)
+  static T[] RandomShuffleWith<T>(T[] array, SeededRandom random)
+  static T[] RemoveAt<T>(T[] array, Int32 index)
+  static T[] RemoveManyAt<T>(T[] array, Int32 index, Int32 count)
+  static T[] Replicate<T>(Int32 count, T value)
+  static T[] Rev<T>(T[] array)
+  static T[] Singleton<T>(T value)
+  static T[] Skip<T>(T[] array, Int32 count)
+  static T[] SkipWhile<T>(T[] array, Func<T, Boolean> predicate)
+  static T[] Slice<T>(T[] array, Int32 start, Int32 count)
+  static T[] SortBy<T, K>(T[] array, Func<T, K> key)
+  static T[] SortByDescending<T, K>(T[] array, Func<T, K> key)
+  static T[] SortDescending<T>(T[] array)
+  static T[] SortWith<T>(T[] array, Func<T, T, Int32> comparer)
+  static T[] Sub<T>(T[] array, Int32 start, Int32 count)
+  static T[] Tail<T>(T[] array)
+  static T[] Take<T>(T[] array, Int32 count)
+  static T[] TakeWhile<T>(T[] array, Func<T, Boolean> predicate)
+  static T[] Truncate<T>(T[] array, Int32 count)
+  static T[] Unfold<T, S>(S state, Func<S, ValueTuple<T, S>?> generator)
+  static T[] UpdateAt<T>(T[] array, Int32 index, T value)
+  static T[] Where<T>(T[] array, Func<T, Boolean> predicate)
+  static T[] ZeroCreate<T>(Int32 count)
+  static T[][] ChunkBySize<T>(T[] array, Int32 size)
+  static T[][] SplitInto<T>(T[] array, Int32 count)
+  static T[][] Transpose<T>(T[][] arrays)
+  static T[][] Windowed<T>(T[] array, Int32 size)
+  static U Pick<T, U>(T[] array, Func<T, U?> f)
+  static U SumBy<T, U>(T[] array, Func<T, U> f)
+  static U? TryPick<T, U>(T[] array, Func<T, U?> f)
+  static U[] Choose<T, U>(T[] array, Func<T, U?> f)
+  static U[] Collect<T, U>(T[] array, Func<T, U[]> f)
+  static U[] Map2<T1, T2, U>(T1[] a, T2[] b, Func<T1, T2, U> f)
+  static U[] Map3<T1, T2, T3, U>(T1[] a, T2[] b, T3[] c, Func<T1, T2, T3, U> f)
+  static U[] Map<T, U>(T[] array, Func<T, U> f)
+  static U[] Mapi2<T1, T2, U>(T1[] a, T2[] b, Func<Int32, T1, T2, U> f)
+  static U[] Mapi<T, U>(T[] array, Func<Int32, T, U> f)
+  static ValueTuple<Int32, T>[] Indexed<T>(T[] array)
+  static ValueTuple<K, Int32>[] CountBy<T, K>(T[] array, Func<T, K> key)
+  static ValueTuple<K, T[]>[] GroupBy<T, K>(T[] array, Func<T, K> key)
+  static ValueTuple<T, T>[] Pairwise<T>(T[] array)
+  static ValueTuple<T1, T2, T3>[] Zip3<T1, T2, T3>(T1[] a, T2[] b, T3[] c)
+  static ValueTuple<T1, T2>[] AllPairs<T1, T2>(T1[] a, T2[] b)
+  static ValueTuple<T1, T2>[] Zip<T1, T2>(T1[] a, T2[] b)
+  static ValueTuple<T1[], T2[], T3[]> Unzip3<T1, T2, T3>(ValueTuple<T1, T2, T3>[] array)
+  static ValueTuple<T1[], T2[]> Unzip<T1, T2>(ValueTuple<T1, T2>[] array)
+  static ValueTuple<T[], T[]> Partition<T>(T[] array, Func<T, Boolean> predicate)
+  static ValueTuple<T[], T[]> SplitAt<T>(T[] array, Int32 index)
+  static ValueTuple<U[], S> MapFold<T, S, U>(T[] array, S state, Func<S, T, ValueTuple<U, S>> f)
+  static ValueTuple<U[], S> MapFoldBack<T, S, U>(T[] array, S state, Func<T, S, ValueTuple<U, S>> f)
+  static Void Blit<T>(T[] source, Int32 sourceIndex, T[] target, Int32 targetIndex, Int32 count)
+  static Void Fill<T>(T[] array, Int32 start, Int32 count, T value)
+  static Void Fill<T>(T[] array, T value)
+  static Void Iter2<T1, T2>(T1[] a, T2[] b, Action<T1, T2> f)
+  static Void Iter<T>(T[] array, Action<T> f)
+  static Void Iteri2<T1, T2>(T1[] a, T2[] b, Action<Int32, T1, T2> f)
+  static Void Iteri<T>(T[] array, Action<Int32, T> f)
+  static Void RandomShuffleInPlaceBy<T>(T[] array, Func<Double> randomizer)
+  static Void RandomShuffleInPlaceWith<T>(T[] array, SeededRandom random)
+  static Void Reverse<T>(T[] array)
+  static Void Set<T>(T[] array, Int32 index, T value)
+  static Void Sort<T>(List<T> list)
+  static Void Sort<T>(List<T> list, Func<T, T, Boolean> less)
+  static Void Sort<T>(T[] array)
+  static Void Sort<T>(T[] array, Func<T, T, Boolean> less)
+  static Void SortInPlace<T>(T[] array)
+  static Void SortInPlaceBy<T, K>(T[] array, Func<T, K> key)
+  static Void SortInPlaceWith<T>(T[] array, Func<T, T, Int32> comparer)
+static class Jyuno.Library.ArrayRandomLibrary
+  static T RandomChoice<T>(ExecContext ctx, T[] array)
+  static T[] RandomChoices<T>(ExecContext ctx, T[] array, Int32 count)
+  static T[] RandomSample<T>(ExecContext ctx, T[] array, Int32 count)
+  static T[] RandomShuffle<T>(ExecContext ctx, T[] array)
+  static Void RandomShuffleInPlace<T>(ExecContext ctx, T[] array)
+static class Jyuno.Library.ArrayRefLibrary
+  static T TryExactlyOne<T>(T[] array)
+  static T TryFind<T>(T[] array, Func<T, Boolean> predicate)
+  static T TryFindBack<T>(T[] array, Func<T, Boolean> predicate)
+  static T TryHead<T>(T[] array)
+  static T TryItem<T>(T[] array, Int32 index)
+  static T TryLast<T>(T[] array)
+  static U Pick<T, U>(T[] array, Func<T, U> f)
+  static U TryPick<T, U>(T[] array, Func<T, U> f)
+  static U[] Choose<T, U>(T[] array, Func<T, U> f)
+static class Jyuno.Library.Base64Library
+  static String Decode(String text)
+  static String Encode(String text)
+static class Jyuno.Library.BigIntLibrary
+  static BigInteger Gcd(BigInteger a, BigInteger b)
+  static BigInteger ModPow(BigInteger x, BigInteger exponent, BigInteger modulus)
+  static BigInteger Parse(String s)
+  static BigInteger Pow(BigInteger x, Int32 exponent)
+  static BigInteger Sqrt(BigInteger x)
+  static BigInteger? TryParse(String s)
+  static Int64 BitLength(BigInteger x)
+  static String ToString(BigInteger x, Int32 radix)
+static class Jyuno.Library.CharLibrary
+  static Boolean IsDigit(Char c)
+  static Boolean IsLetter(Char c)
+  static Boolean IsLetterOrDigit(Char c)
+  static Boolean IsLower(Char c)
+  static Boolean IsUpper(Char c)
+  static Boolean IsWhiteSpace(Char c)
+  static Char ToLower(Char c)
+  static Char ToUpper(Char c)
+static class Jyuno.Library.ClockLibrary
+  static DateTime Now()
+  static DateTime Today()
+  static DateTime UtcNow()
+static class Jyuno.Library.ConsoleLibrary
+  static String ReadLine(ExecContext ctx)
+  static Void Write(ExecContext ctx, Object value)
+  static Void WriteLine(ExecContext ctx)
+  static Void WriteLine(ExecContext ctx, Object value)
+static class Jyuno.Library.ConvertLibrary
+  static Boolean ToBoolean(String s)
+  static Boolean? TryToBoolean(String s)
+  static Decimal ToDecimal(String s)
+  static Double ToDouble(String s)
+  static Double? TryToDouble(String s)
+  static Int32 ToInt32(String s)
+  static Int32? TryToInt32(String s)
+  static Int64 ToInt64(String s)
+  static Int64 ToInt64(String s, Int32 radix)
+  static Int64? TryToInt64(String s)
+  static String ToString(Int64 value, Int32 radix)
+  static String ToString<T>(T value)
+  static String ToString<T>(T value, String format)
+static class Jyuno.Library.DateTimeLibrary
+  static Boolean Eq(DateTime a, DateTime b)
+  static Boolean Ge(DateTime a, DateTime b)
+  static Boolean Gt(DateTime a, DateTime b)
+  static Boolean IsLeapYear(Int32 year)
+  static Boolean Le(DateTime a, DateTime b)
+  static Boolean Lt(DateTime a, DateTime b)
+  static DateTime Add(DateTime d, TimeSpan span)
+  static DateTime AddDays(DateTime d, Double days)
+  static DateTime AddHours(DateTime d, Double hours)
+  static DateTime AddMilliseconds(DateTime d, Double milliseconds)
+  static DateTime AddMinutes(DateTime d, Double minutes)
+  static DateTime AddMonths(DateTime d, Int32 months)
+  static DateTime AddSeconds(DateTime d, Double seconds)
+  static DateTime AddYears(DateTime d, Int32 years)
+  static DateTime Date(DateTime d)
+  static DateTime FromTicks(Int64 ticks)
+  static DateTime Minus(DateTime d, TimeSpan span)
+  static DateTime New(Int32 year, Int32 month, Int32 day)
+  static DateTime New(Int32 year, Int32 month, Int32 day, Int32 hour, Int32 minute, Int32 second)
+  static DateTime New(Int32 year, Int32 month, Int32 day, Int32 hour, Int32 minute, Int32 second, Int32 millisecond)
+  static DateTime Parse(String text)
+  static DateTime Plus(DateTime d, TimeSpan span)
+  static DateTime? TryParse(String text)
+  static Int32 Compare(DateTime a, DateTime b)
+  static Int32 Day(DateTime d)
+  static Int32 DayOfWeek(DateTime d)
+  static Int32 DayOfYear(DateTime d)
+  static Int32 DaysInMonth(Int32 year, Int32 month)
+  static Int32 Hour(DateTime d)
+  static Int32 Millisecond(DateTime d)
+  static Int32 Minute(DateTime d)
+  static Int32 Month(DateTime d)
+  static Int32 Second(DateTime d)
+  static Int32 Year(DateTime d)
+  static Int64 Ticks(DateTime d)
+  static String ToString(DateTime d, String format)
+  static TimeSpan Subtract(DateTime a, DateTime b)
+  static TimeSpan TimeOfDay(DateTime d)
+static class Jyuno.Library.DictionaryLibrary
+  static Boolean ContainsKey<K, V>(Dictionary<K, V> d, K key)
+  static Boolean ContainsValue<K, V>(Dictionary<K, V> d, V value)
+  static Boolean Remove<K, V>(Dictionary<K, V> d, K key)
+  static Boolean TryAdd<K, V>(Dictionary<K, V> d, K key, V value)
+  static Dictionary<K, V> Copy<K, V>(Dictionary<K, V> d)
+  static Dictionary<K, V> FromLists<K, V>(List<K> keys, List<V> values)
+  static Dictionary<K, V> New<K, V>()
+  static Int32 Count<K, V>(Dictionary<K, V> d)
+  static List<K> Keys<K, V>(Dictionary<K, V> d)
+  static List<KeyValuePair<K, V>> ToList<K, V>(Dictionary<K, V> d)
+  static List<V> Values<K, V>(Dictionary<K, V> d)
+  static V Get<K, V>(Dictionary<K, V> d, K key)
+  static V GetOrDefault<K, V>(Dictionary<K, V> d, K key, V defaultValue)
+  static Void Add<K, V>(Dictionary<K, V> d, K key, V value)
+  static Void Clear<K, V>(Dictionary<K, V> d)
+  static Void Set<K, V>(Dictionary<K, V> d, K key, V value)
+static class Jyuno.Library.GuidLibrary
+  static String New()
+static class Jyuno.Library.HashLibrary
+  static String Sha256(String text)
+  static UInt32 Crc32(String text)
+static class Jyuno.Library.HashSetLibrary
+  static Boolean Add<T>(HashSet<T> s, T item)
+  static Boolean Contains<T>(HashSet<T> s, T item)
+  static Boolean IsSubsetOf<T>(HashSet<T> s, HashSet<T> other)
+  static Boolean IsSupersetOf<T>(HashSet<T> s, HashSet<T> other)
+  static Boolean Overlaps<T>(HashSet<T> s, HashSet<T> other)
+  static Boolean Remove<T>(HashSet<T> s, T item)
+  static Boolean SetEquals<T>(HashSet<T> s, HashSet<T> other)
+  static HashSet<T> Copy<T>(HashSet<T> s)
+  static HashSet<T> New<T>()
+  static Int32 Count<T>(HashSet<T> s)
+  static List<T> ToList<T>(HashSet<T> s)
+  static Void Clear<T>(HashSet<T> s)
+  static Void ExceptWith<T>(HashSet<T> s, HashSet<T> other)
+  static Void IntersectWith<T>(HashSet<T> s, HashSet<T> other)
+  static Void UnionWith<T>(HashSet<T> s, HashSet<T> other)
+sealed class Jyuno.Library.HiddenAttribute : Attribute
+  new()
+interface Jyuno.Library.IShowable
+  abstract String Show()
+sealed class Jyuno.Library.IntegralAttribute : Attribute
+  new()
+static class Jyuno.Library.JsonLibrary
+  static JsonValue Parse(String text)
+  static String Stringify<T>(T value)
+  static String Stringify<T>(T value, Int32 indent)
+sealed class Jyuno.Library.JsonValue : IShowable
+  String KindName { get; }
+  String Show()
+  virtual String ToString()
+static class Jyuno.Library.JsonValueLibrary
+  static BigInteger BigInt(JsonValue j)
+  static Boolean Bool(JsonValue j)
+  static Boolean Has(JsonValue j, String key)
+  static Boolean IsNull(JsonValue j)
+  static Double Double(JsonValue j)
+  static Int32 Count(JsonValue j)
+  static Int32 Int(JsonValue j)
+  static Int64 Long(JsonValue j)
+  static JsonValue Get(JsonValue j, String key)
+  static JsonValue Item(JsonValue j, Int32 index)
+  static JsonValue Item(JsonValue j, String key)
+  static List<JsonValue> Items(JsonValue j)
+  static List<String> Keys(JsonValue j)
+  static String Kind(JsonValue j)
+  static String String(JsonValue j)
+sealed class Jyuno.Library.JyunoExtendsAttribute : Attribute
+  Type Type { get; }
+  new(Type type)
+sealed class Jyuno.Library.JyunoForEachAttribute : Attribute
+  new()
+sealed class Jyuno.Library.JyunoIndexerAttribute : Attribute
+  new()
+sealed class Jyuno.Library.JyunoMemberAttribute : Attribute
+  new()
+sealed class Jyuno.Library.JyunoNamespaceAttribute : Attribute
+  String Name { get; }
+  new(String name)
+sealed class Jyuno.Library.JyunoOperatorAttribute : Attribute
+  String Op { get; }
+  new(String op)
+sealed class Jyuno.Library.JyunoTypeAttribute : Attribute
+  String Name { get; }
+  Type Type { get; }
+  new(Type type, String name = null)
+static class Jyuno.Library.KeyValuePairLibrary
+  static K Key<K, V>(KeyValuePair<K, V> p)
+  static V Value<K, V>(KeyValuePair<K, V> p)
+static class Jyuno.Library.ListLibrary
+  static A Aggregate<T, A>(List<T> list, A seed, Func<A, T, A> func)
+  static Boolean All<T>(List<T> list, Func<T, Boolean> predicate)
+  static Boolean Any<T>(List<T> list, Func<T, Boolean> predicate)
+  static Boolean Contains<T>(List<T> list, T item)
+  static Boolean Remove<T>(List<T> list, T item)
+  static Dictionary<K, List<T>> GroupBy<T, K>(List<T> list, Func<T, K> key)
+  static Dictionary<K, V> ToDictionary<T, K, V>(List<T> list, Func<T, K> key, Func<T, V> value)
+  static Double Average<T>(List<T> list)
+  static HashSet<T> ToHashSet<T>(List<T> list)
+  static Int32 BinarySearch<T>(List<T> list, T item)
+  static Int32 Count<T>(List<T> list, Func<T, Boolean> predicate)
+  static Int32 FindIndex<T>(List<T> list, Func<T, Boolean> predicate)
+  static Int32 IndexOf<T>(List<T> list, T item)
+  static Int32 LastIndexOf<T>(List<T> list, T item)
+  static Int32 RemoveAll<T>(List<T> list, Func<T, Boolean> predicate)
+  static List<R> Select<T, R>(List<T> list, Func<T, R> selector)
+  static List<R> Zip<A, B, R>(List<A> a, List<B> b, Func<A, B, R> f)
+  static List<T> Concat<T>(List<T> a, List<T> b)
+  static List<T> Copy<T>(List<T> list)
+  static List<T> Distinct<T>(List<T> list)
+  static List<T> Except<T>(List<T> a, List<T> b)
+  static List<T> New<T>()
+  static List<T> OrderBy<T, K>(List<T> list, Func<T, K> key)
+  static List<T> OrderByDescending<T, K>(List<T> list, Func<T, K> key)
+  static List<T> Skip<T>(List<T> list, Int32 count)
+  static List<T> Slice<T>(List<T> list, Int32 start, Int32 count)
+  static List<T> Take<T>(List<T> list, Int32 count)
+  static List<T> Where<T>(List<T> list, Func<T, Boolean> predicate)
+  static T Aggregate<T>(List<T> list, Func<T, T, T> func)
+  static T Find<T>(List<T> list, Func<T, Boolean> predicate)
+  static T First<T>(List<T> list)
+  static T Last<T>(List<T> list)
+  static T Max<T>(List<T> list)
+  static T Min<T>(List<T> list)
+  static T Pop<T>(List<T> list)
+  static T Sum<T>(List<T> list)
+  static T[] ToArray<T>(List<T> list)
+  static Void Add<T>(List<T> list, T item)
+  static Void AddRange<T>(List<T> list, List<T> items)
+  static Void Clear<T>(List<T> list)
+  static Void ForEach<T>(List<T> list, Action<T> action)
+  static Void Insert<T>(List<T> list, Int32 index, T item)
+  static Void RemoveAt<T>(List<T> list, Int32 index)
+  static Void Reverse<T>(List<T> list)
+  static Void Shuffle<T>(List<T> list, SeededRandom random)
+  static Void Sort<T>(List<T> list)
+  static Void Sort<T>(List<T> list, Func<T, T, Boolean> less)
+static class Jyuno.Library.MathLibrary
+  const Double E
+  const Double PI
+  const Double Tau
+  static Boolean IsFinite(Double x)
+  static Boolean IsInfinity(Double x)
+  static Boolean IsNaN(Double x)
+  static Double Acos(Double x)
+  static Double Asin(Double x)
+  static Double Atan(Double x)
+  static Double Atan2(Double y, Double x)
+  static Double Cbrt(Double x)
+  static Double Ceiling(Double x)
+  static Double Cos(Double x)
+  static Double Cosh(Double x)
+  static Double Exp(Double x)
+  static Double Floor(Double x)
+  static Double Hypot(Double x, Double y)
+  static Double Lerp(Double a, Double b, Double t)
+  static Double Log(Double x)
+  static Double Log(Double x, Double newBase)
+  static Double Log10(Double x)
+  static Double Log2(Double x)
+  static Double Pow(Double x, Double y)
+  static Double Round(Double x)
+  static Double Round(Double x, Int32 digits)
+  static Double Sin(Double x)
+  static Double Sinh(Double x)
+  static Double Sqrt(Double x)
+  static Double Tan(Double x)
+  static Double Tanh(Double x)
+  static Double Truncate(Double x)
+  static Int32 Sign<T>(T value)
+  static Int64 Gcd(Int64 a, Int64 b)
+  static Int64 Lcm(Int64 a, Int64 b)
+  static T Abs<T>(T value)
+  static T Clamp<T>(T value, T min, T max)
+  static T Max<T>(T a, T b)
+  static T Min<T>(T a, T b)
+sealed class Jyuno.Library.NumericAttribute : Attribute
+  new()
+static class Jyuno.Library.PriorityQueueLibrary
+  static Boolean Contains<T, P>(PriorityQueue<T, P> q, T item)
+  static Int32 Count<T, P>(PriorityQueue<T, P> q)
+  static List<T> ToList<T, P>(PriorityQueue<T, P> q)
+  static P PeekPriority<T, P>(PriorityQueue<T, P> q)
+  static PriorityQueue<T, P> Copy<T, P>(PriorityQueue<T, P> q)
+  static PriorityQueue<T, P> New<T, P>()
+  static T Dequeue<T, P>(PriorityQueue<T, P> q)
+  static T Peek<T, P>(PriorityQueue<T, P> q)
+  static Void Clear<T, P>(PriorityQueue<T, P> q)
+  static Void Enqueue<T, P>(PriorityQueue<T, P> q, T item, P priority)
+sealed class Jyuno.Library.PriorityQueue<T, P> : IShowable
+  Boolean Contains(T item)
+  Int32 Count { get; }
+  List<T> ToList()
+  P PeekPriority()
+  PriorityQueue<T, P> Copy()
+  String Show()
+  T Dequeue()
+  T Peek()
+  Void Clear()
+  Void Enqueue(T item, P priority)
+  new()
+  virtual String ToString()
+sealed class Jyuno.Library.PureAttribute : Attribute
+  new()
+static class Jyuno.Library.QueueLibrary
+  static Boolean Contains<T>(Queue<T> q, T item)
+  static Int32 Count<T>(Queue<T> q)
+  static List<T> ToList<T>(Queue<T> q)
+  static Queue<T> Copy<T>(Queue<T> q)
+  static Queue<T> New<T>()
+  static T Dequeue<T>(Queue<T> q)
+  static T Peek<T>(Queue<T> q)
+  static Void Clear<T>(Queue<T> q)
+  static Void Enqueue<T>(Queue<T> q, T item)
+static class Jyuno.Library.RandomLibrary
+  static Double NextDouble(ExecContext ctx)
+  static Int32 Next(ExecContext ctx)
+  static Int32 Next(ExecContext ctx, Int32 max)
+  static Int32 Next(ExecContext ctx, Int32 min, Int32 max)
+  static Int32 Secure(Int32 max)
+  static Int32 Secure(Int32 min, Int32 max)
+static class Jyuno.Library.RangeLibrary
+  static Char FromEnd(String s, Int32 k)
+  static List<T> Slice<T>(List<T> list, Int32 start, Boolean startFromEnd, Int32 end, Boolean endFromEnd)
+  static List<T> SpreadList<T>(Object[] parts)
+  static String Slice(String s, Int32 start, Boolean startFromEnd, Int32 end, Boolean endFromEnd)
+  static T FromEnd<T>(List<T> list, Int32 k)
+  static T FromEnd<T>(T[] array, Int32 k)
+  static T[] Slice<T>(T[] array, Int32 start, Boolean startFromEnd, Int32 end, Boolean endFromEnd)
+  static T[] Spread<T>(Object[] parts)
+sealed class Jyuno.Library.SeededRandom : IShowable
+  Double NextDouble()
+  Int32 Next()
+  Int32 Next(Int32 max)
+  Int32 Next(Int32 min, Int32 max)
+  String Show()
+  UInt32 NextUInt()
+  new(Int32 seed)
+  virtual String ToString()
+static class Jyuno.Library.SeededRandomLibrary
+  static Double NextDouble(SeededRandom r)
+  static Int32 Next(SeededRandom r)
+  static Int32 Next(SeededRandom r, Int32 max)
+  static Int32 Next(SeededRandom r, Int32 min, Int32 max)
+  static SeededRandom New(Int32 seed)
+static class Jyuno.Library.ShuffleLibrary
+  static Void Shuffle<T>(ExecContext ctx, List<T> list)
+static class Jyuno.Library.StackLibrary
+  static Boolean Contains<T>(Stack<T> s, T item)
+  static Int32 Count<T>(Stack<T> s)
+  static List<T> ToList<T>(Stack<T> s)
+  static Stack<T> Copy<T>(Stack<T> s)
+  static Stack<T> New<T>()
+  static T Peek<T>(Stack<T> s)
+  static T Pop<T>(Stack<T> s)
+  static Void Clear<T>(Stack<T> s)
+  static Void Push<T>(Stack<T> s, T item)
+static class Jyuno.Library.StopwatchLibrary
+  static Boolean IsRunning(Stopwatch w)
+  static Int64 ElapsedMilliseconds(Stopwatch w)
+  static Stopwatch New()
+  static Stopwatch StartNew()
+  static TimeSpan Elapsed(Stopwatch w)
+  static Void Reset(Stopwatch w)
+  static Void Restart(Stopwatch w)
+  static Void Start(Stopwatch w)
+  static Void Stop(Stopwatch w)
+static class Jyuno.Library.StringBuilderLibrary
+  static Int32 Length(StringBuilder sb)
+  static String ToString(StringBuilder sb)
+  static StringBuilder New()
+  static Void Append<T>(StringBuilder sb, T value)
+  static Void AppendLine(StringBuilder sb)
+  static Void AppendLine<T>(StringBuilder sb, T value)
+  static Void Clear(StringBuilder sb)
+  static Void Insert<T>(StringBuilder sb, Int32 index, T value)
+  static Void Remove(StringBuilder sb, Int32 start, Int32 count)
+static class Jyuno.Library.StringLibrary
+  static Boolean Contains(String s, String value)
+  static Boolean EndsWith(String s, String value)
+  static Boolean EqualsIgnoreCase(String a, String b)
+  static Boolean IsNullOrEmpty(String s)
+  static Boolean IsNullOrWhiteSpace(String s)
+  static Boolean StartsWith(String s, String value)
+  static Char[] ToCharArray(String s)
+  static Int32 Compare(String a, String b)
+  static Int32 IndexOf(String s, String value)
+  static Int32 IndexOf(String s, String value, Int32 start)
+  static Int32 LastIndexOf(String s, String value)
+  static String Concat(String a, String b)
+  static String Format<T0, T1, T2, T3, T4>(String format, T0 a, T1 b, T2 c, T3 d, T4 e)
+  static String Format<T0, T1, T2, T3>(String format, T0 a, T1 b, T2 c, T3 d)
+  static String Format<T0, T1, T2>(String format, T0 a, T1 b, T2 c)
+  static String Format<T0, T1>(String format, T0 a, T1 b)
+  static String Format<T0>(String format, T0 a)
+  static String FromChars(Char[] chars)
+  static String Insert(String s, Int32 index, String value)
+  static String Join<T>(String separator, List<T> items)
+  static String Join<T>(String separator, T[] items)
+  static String PadLeft(String s, Int32 width)
+  static String PadLeft(String s, Int32 width, Char fill)
+  static String PadRight(String s, Int32 width)
+  static String PadRight(String s, Int32 width, Char fill)
+  static String Remove(String s, Int32 start)
+  static String Remove(String s, Int32 start, Int32 count)
+  static String Repeat(String s, Int32 count)
+  static String Replace(String s, String oldValue, String newValue)
+  static String Reverse(String s)
+  static String Substring(String s, Int32 start)
+  static String Substring(String s, Int32 start, Int32 length)
+  static String ToLower(String s)
+  static String ToUpper(String s)
+  static String Trim(String s)
+  static String TrimEnd(String s)
+  static String TrimStart(String s)
+  static String[] Split(String s, String separator)
+static class Jyuno.Library.ThreadLibrary
+  static JyunoThread Thread(ExecContext ctx, Action body)
+static class Jyuno.Library.ThreadingLibrary
+  static Boolean IsAlive(JyunoThread t)
+  static Boolean Join(ExecContext ctx, JyunoThread t, Int64 milliseconds)
+  static String State(JyunoThread t)
+  static Void Join(ExecContext ctx, JyunoThread t)
+  static Void Pause(JyunoThread t)
+  static Void Resume(JyunoThread t)
+  static Void Run(JyunoThread t)
+  static Void Stop(JyunoThread t)
+static class Jyuno.Library.TimeLibrary
+  static Void Wait(ExecContext ctx, Int64 milliseconds)
+static class Jyuno.Library.TimeSpanLibrary
+  static Boolean Eq(TimeSpan a, TimeSpan b)
+  static Boolean Ge(TimeSpan a, TimeSpan b)
+  static Boolean Gt(TimeSpan a, TimeSpan b)
+  static Boolean Le(TimeSpan a, TimeSpan b)
+  static Boolean Lt(TimeSpan a, TimeSpan b)
+  static Double TotalDays(TimeSpan t)
+  static Double TotalHours(TimeSpan t)
+  static Double TotalMilliseconds(TimeSpan t)
+  static Double TotalMinutes(TimeSpan t)
+  static Double TotalSeconds(TimeSpan t)
+  static Int32 Compare(TimeSpan a, TimeSpan b)
+  static Int32 Days(TimeSpan t)
+  static Int32 Hours(TimeSpan t)
+  static Int32 Milliseconds(TimeSpan t)
+  static Int32 Minutes(TimeSpan t)
+  static Int32 Seconds(TimeSpan t)
+  static Int64 Ticks(TimeSpan t)
+  static TimeSpan Add(TimeSpan a, TimeSpan b)
+  static TimeSpan Duration(TimeSpan t)
+  static TimeSpan FromDays(Double days)
+  static TimeSpan FromHours(Double hours)
+  static TimeSpan FromMilliseconds(Double milliseconds)
+  static TimeSpan FromMinutes(Double minutes)
+  static TimeSpan FromSeconds(Double seconds)
+  static TimeSpan FromTicks(Int64 ticks)
+  static TimeSpan Neg(TimeSpan t)
+  static TimeSpan Negate(TimeSpan t)
+  static TimeSpan New(Int64 days, Int64 hours, Int64 minutes, Int64 seconds)
+  static TimeSpan New(Int64 days, Int64 hours, Int64 minutes, Int64 seconds, Int64 milliseconds)
+  static TimeSpan New(Int64 hours, Int64 minutes, Int64 seconds)
+  static TimeSpan Parse(String text)
+  static TimeSpan Subtract(TimeSpan a, TimeSpan b)
+  static TimeSpan? TryParse(String text)
+static class Jyuno.Library.TupleLibrary
+  static A Item1<A, B, C>(ValueTuple<A, B, C> t)
+  static A Item1<A, B>(ValueTuple<A, B> t)
+  static B Item2<A, B, C>(ValueTuple<A, B, C> t)
+  static B Item2<A, B>(ValueTuple<A, B> t)
+  static C Item3<A, B, C>(ValueTuple<A, B, C> t)
+  static ValueTuple<A, B, C> Create<A, B, C>(A item1, B item2, C item3)
+  static ValueTuple<A, B> Create<A, B>(A item1, B item2)
+sealed class Jyuno.ReplSession
+  ExecutionMode Mode { get; }
+  IReadOnlyList<Diagnostic> Warnings { get; }
+  Int64 MemoryUsed { get; }
+  Object Execute(String code, CancellationToken token = default)
+sealed class Jyuno.Runtime
+  Action<Diagnostic> OnWarning { get; set; }
+  ConversionMode Conversion { get; set; }
+  ExecutionMode DefaultMode { get; set; }
+  ImportPolicy Import { get; set; }
+  Int32 CallDepthLimit { get; set; }
+  Int32 MaxBigIntegerBits { get; set; }
+  Int32 MaxCollectionCount { get; set; }
+  Int32 MaxJsonDepth { get; set; }
+  Int32 MaxStringLength { get; set; }
+  Int32 MaxThreads { get; set; }
+  Int64 MemoryLimit { get; set; }
+  Object Run(String source, ExecutionMode? mode = default, CancellationToken token = default)
+  ReplSession CreateRepl(ExecutionMode? mode = default)
+  Runtime AddConstant<T>(String name, T value)
+  Runtime AddFunction(String name, Delegate function, Boolean pure = False)
+  Runtime AddLibrary(params JyunoLibrary[] libraries)
+  Runtime AddProperty<T>(String name, Func<T> getter, Action<T> setter = null)
+  Runtime AddType(Type staticClass)
+  Runtime AddVariadicFunction(String name, Func<Object[], Object> function)
+  Script Compile(String source, String file = null, ExecutionMode? mode = default)
+  Script CompileFile(String path, ExecutionMode? mode = default)
+  String GenerateCSharp(String source, String file = null, CSharpOptions options = null)
+  String GenerateCSharpFile(String path, CSharpOptions options = null)
+  String GenerateJavaScript(String source, String file = null, JavaScriptOptions options = null)
+  String GenerateJavaScriptFile(String path, JavaScriptOptions options = null)
+  String ImportBase { get; set; }
+  TextReader In { get; set; }
+  TextWriter Out { get; set; }
+  TimeSpan? TimeLimit { get; set; }
+  new()
+  static Runtime CreateSandboxed()
+  static String Show(Object value)
+sealed class Jyuno.Script
+  Boolean TryGetFunction<TDelegate>(String name, out TDelegate function)
+  ExecutionMode Mode { get; }
+  IReadOnlyList<Diagnostic> Warnings { get; }
+  IReadOnlyList<ScriptFunction> Functions { get; }
+  Int64 MemoryUsed { get; }
+  Object GetGlobal(String name)
+  Object Run(CancellationToken token = default)
+  Script CreateInstance()
+  T Call<T>(Func<T> body, CancellationToken token = default)
+  TDelegate GetFunction<TDelegate>(String name)
+  Void Call(Action body, CancellationToken token = default)
+  Void SetGlobal(String name, Object value)
+sealed class Jyuno.ScriptFunction
+  IReadOnlyList<ScriptParameter> Parameters { get; }
+  IReadOnlyList<String> TypeParameters { get; }
+  String Name { get; }
+  String ReturnType { get; }
+  virtual String ToString()
+class Jyuno.ScriptObject
+  Boolean IsStruct { get; }
+  Boolean TryGetField(String field, out Object value)
+  IReadOnlyList<String> FieldNames { get; }
+  Object Item[String field] { get; }
+  String TypeName { get; }
+  virtual Boolean Equals(Object obj)
+  virtual Int32 GetHashCode()
+  virtual String ToString()
+sealed class Jyuno.ScriptParameter
+  Boolean IsOptional { get; }
+  String Name { get; }
+  String Type { get; }
+  virtual String ToString()
+struct Jyuno.SourcePos : IEquatable<SourcePos>
+  Int32 Column { get; init; }
+  Int32 Line { get; init; }
+  new(Int32 Line, Int32 Column)
+  virtual String ToString()

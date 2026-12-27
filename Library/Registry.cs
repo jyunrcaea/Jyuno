@@ -14,8 +14,8 @@ sealed class TypeRegistry
     public readonly Dictionary<Type , List<string>> Extensions = new();
     /// <summary>스크립트의 타입 이름 → .NET 타입 (제네릭은 정의)</summary>
     public readonly Dictionary<string , Type> Names = new();
-    /// <summary>이름을 넣은 타입 (공개 인스턴스 프로퍼티를 읽을수 있음)</summary>
-    public readonly HashSet<Type> Visible = new();
+    /// <summary>호스트 객체의 표시한 멤버 (<see cref="JyunoMemberAttribute"/>)</summary>
+    public readonly HostMembers Members = new();
     /// <summary>(피연산자 타입, 연산자) → 연산자 함수. 단항은 "-x"처럼</summary>
     public readonly Dictionary<(Type, string) , LibraryFunctionSymbol> Operators = new();
     public readonly Dictionary<Type , LibraryFunctionSymbol> Getters = new(), Setters = new(), ForEach = new();
@@ -42,7 +42,6 @@ sealed class TypeRegistry
             throw new ArgumentException($"'{name}'은(는) Jyuno의 타입 이름입니다.");
         var key = LibraryLoader.ExtensionKey(type);
         Names[name] = key;
-        Visible.Add(key);
         DisplayNames[key] = name;
         // 호스트 타입의 .NET 연산자 메서드
         if (host)

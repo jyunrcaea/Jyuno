@@ -47,6 +47,8 @@ sealed partial class Checker
         public bool Constexpr;
         public bool ConstantOnly;
         public bool HasValueReturn;
+        /// <summary><c>unchecked { }</c> 안 (안에서 만든 람다도): 정수 계산이 넘치면 순환</summary>
+        public bool Unchecked;
         public VariableSymbol? CatchVariable;
         /// <summary>null 검사 뒤의 좁힌 타입</summary>
         public Dictionary<Place , JType>? Narrowed;
@@ -66,13 +68,13 @@ sealed partial class Checker
         public Ctx Copy() => (Ctx)MemberwiseClone();
     }
 
-    void error(UnitInfo? unit , SourcePos pos , string message) => errors.Add(new Diagnostic(unit?.File , pos , message));
-    void error(Ctx c , SourcePos pos , string message) => error(c.Unit , pos , message);
+    void error(UnitInfo? unit , SourcePos pos , string message , JyunoErrorCode code = JyunoErrorCode.Compile) => errors.Add(new Diagnostic(unit?.File , pos , message , code));
+    void error(Ctx c , SourcePos pos , string message , JyunoErrorCode code = JyunoErrorCode.Compile) => error(c.Unit , pos , message , code);
     /// <summary>경고 (컴파일은 됨). auto 함수는 타입마다 본문을 다시 검사하므로 같은 자리의 같은 경고는 한번만</summary>
-    void warning(Ctx c , SourcePos pos , string message)
+    void warning(Ctx c , SourcePos pos , string message , JyunoErrorCode code)
     {
         if (!program.Warnings.Exists(d => d.Pos.Equals(pos) && d.File == c.Unit?.File && d.Message == message))
-            program.Warnings.Add(new Diagnostic(c.Unit?.File , pos , message , isWarning: true));
+            program.Warnings.Add(new Diagnostic(c.Unit?.File , pos , message , code , DiagnosticSeverity.Warning));
     }
 
     // ================= 파일 =================
@@ -106,7 +108,15 @@ sealed partial class Checker
         resolveUsings(unit);
         collectLambdaDefinitions(unit , c);
         unit.Block = new BBlock { Line = 1 };
+        int before = errors.Count;
+        var (outer, made) = (created, created = new());
         bindStatements(unit.Syntax.Statements , unit.Block , c , topLevel: true);
+        created = outer;
+        if (errors.Count == before)
+        {
+            checkAssigned(unit.Block , unit , topLevel: true);
+            warnMistypedVariables(unit.Block , made);
+        }
         // 타입을 모두 적은 함수는 부르지 않아도 검사 (auto 함수는 부르는 곳의 타입으로 검사)
         foreach (var t in program.Types.Where(t => t.Unit == unit).ToList())
             ensureResolved(t);
@@ -118,11 +128,19 @@ sealed partial class Checker
                 validOperator(f , list);
         foreach (var f in program.Functions.Where(f => f.Unit == unit && !f.Generic && f.Instances.Count == 0 && (f.Decl.Operator is null || operatorChecked.GetValueOrDefault(f))).ToList())
             getInstance(f , Array.Empty<JType>() , c , f.Decl.Pos);
-        finishTypes(unit);
+        // 연산자와 메서드를 검사하다 새로 닫힌 제네릭 타입도 (다 찾을 때까지)
+        for (int types = -1 ; types != program.Types.Count ;)
+        {
+            finishTypes(unit);
+            types = program.Types.Count;
+            bindObjectMethods(unit);
+        }
         resolveUsings(unit);
         foreach (var (name, pos) in unit.PendingUsings)
-            error(unit , pos , $"네임스페이스 '{string.Join("." , name)}'이(가) 없습니다.");
+            error(unit , pos , $"네임스페이스 '{string.Join("." , name)}'이(가) 없습니다." , JyunoErrorCode.UndefinedName);
         unit.PendingUsings.Clear();
+        if (errors.Count == before)
+            warnUnknownNames(unit);
         unit.Checking = false;
         unit.Checked = true;
         program.PendingUnits.Add(unit);
@@ -184,7 +202,7 @@ sealed partial class Checker
                                 inner = nsym;
                                 continue;
                             }
-                            error(unit , n.Pos , $"'{part}'은(는) 이미 네임스페이스가 아닌 이름입니다.");
+                            error(unit , n.Pos , $"'{part}'은(는) 이미 네임스페이스가 아닌 이름입니다." , JyunoErrorCode.DuplicateName);
                             ok = false;
                             break;
                         }
@@ -204,7 +222,7 @@ sealed partial class Checker
                 case VarDeclStmt { Const: true } when !topLevel:
                     // 네임스페이스의 const
                     if (ns.Members.ContainsKey(((VarDeclStmt)stmt).Name))
-                        error(unit , stmt.Pos , $"'{((VarDeclStmt)stmt).Name}'이(가) 이미 있습니다.");
+                        error(unit , stmt.Pos , $"'{((VarDeclStmt)stmt).Name}'이(가) 이미 있습니다." , JyunoErrorCode.DuplicateName);
                     else
                         declareNamespaceConst(unit , (VarDeclStmt)stmt , ns);
                     break;
@@ -278,7 +296,7 @@ sealed partial class Checker
         var members = topLevel ? unit.Root : ns.Members;
         if (members.TryGetValue(f.Name , out var existing) && !(unit.Previous is not null && existing is FunctionSymbol))
         {
-            error(unit , f.Pos , $"'{f.Name}'이(가) 이미 있습니다. (2.0은 이름이 같은 함수를 여러개 둘수 없습니다)");
+            error(unit , f.Pos , $"'{f.Name}'이(가) 이미 있습니다. (2.0은 이름이 같은 함수를 여러개 둘수 없습니다)" , JyunoErrorCode.DuplicateName);
             return;
         }
         if (f.Params.Count > DelegateTypes.MaxParams)
@@ -309,7 +327,7 @@ sealed partial class Checker
         var seen = new HashSet<string>();
         foreach (var p in f.Params)
             if (!seen.Add(p.Name))
-                error(unit , p.Pos , $"매개변수 '{p.Name}'이(가) 두번 있습니다.");
+                error(unit , p.Pos , $"매개변수 '{p.Name}'이(가) 두번 있습니다." , JyunoErrorCode.DuplicateName);
         sym.ConstParams = f.Params.Any(p => p.Constexpr);
         sym.Generic = f.ReturnType is null || sym.ConstParams || f.Params.Any(p => p.Type is null);
         members[f.Name] = sym;
@@ -342,7 +360,7 @@ sealed partial class Checker
     void checkLambdaHoist(VariableSymbol v , Ctx c , SourcePos pos)
     {
         if (lambdaPending.Count > 0 && c.Body.IsTopLevel && lambdaPending.Remove(v))
-            error(c , pos , $"'{v.Name}'은(는) 람다를 대입한 변수라서 대입하기 전에는 쓸수 없습니다. 먼저 쓰려면 함수로 선언하세요: 'auto {v.Name} {{ ... }}' (함수 선언은 호이스팅됨)");
+            error(c , pos , $"'{v.Name}'은(는) 람다를 대입한 변수라서 대입하기 전에는 쓸수 없습니다. 먼저 쓰려면 함수로 선언하세요: 'auto {v.Name} {{ ... }}' (함수 선언은 호이스팅됨)" , JyunoErrorCode.UnassignedVariable);
     }
 
     /// <summary>
@@ -368,7 +386,7 @@ sealed partial class Checker
             }
         if (f.Params.Count == 2 && f.Params[0].Name == f.Params[1].Name)
         {
-            error(unit , f.Params[1].Pos , $"매개변수 '{f.Params[1].Name}'이(가) 두번 있습니다.");
+            error(unit , f.Params[1].Pos , $"매개변수 '{f.Params[1].Name}'이(가) 두번 있습니다." , JyunoErrorCode.DuplicateName);
             return;
         }
         rejectConstParams(unit , f.Params , "연산자 오버로드");
@@ -416,7 +434,7 @@ sealed partial class Checker
                 continue;
             if (other.DeclaredParams.Zip(ps , (a , b) => Unifier.SameType(a! , b)).All(x => x))
             {
-                error(f.Unit , f.Decl.Pos , $"'{f.Name}' ({string.Join(", " , ps.Select(p => p.Show()))})이(가) 이미 있습니다.");
+                error(f.Unit , f.Decl.Pos , $"'{f.Name}' ({string.Join(", " , ps.Select(p => p.Show()))})이(가) 이미 있습니다." , JyunoErrorCode.DuplicateName);
                 return false;
             }
         }
@@ -608,13 +626,13 @@ sealed partial class Checker
                 {
                     // 대입이면 그 변수에 대입 (검사할 때), 같은 파일의 두번째 선언은 검사할 때 오류
                     if (declaration && ev.Unit != unit)
-                        error(unit , pos , $"'{ns.FullName}.{name}'이(가) 이미 있습니다.");
+                        error(unit , pos , $"'{ns.FullName}.{name}'이(가) 이미 있습니다." , JyunoErrorCode.DuplicateName);
                     return;
                 }
             }
             else
             {
-                error(unit , pos , $"'{name}'이(가) 이미 있습니다.");
+                error(unit , pos , $"'{name}'이(가) 이미 있습니다." , JyunoErrorCode.DuplicateName);
                 return;
             }
         }
@@ -688,7 +706,7 @@ sealed partial class Checker
                         {
                             if (t.Args.Count == 0)
                             {
-                                error(unit , t.Pos , $"'{user.Name}'은(는) 제네릭 타입이라서 타입 인자가 필요합니다. (예: {user.Name}<{string.Join(", " , user.TypeParams!.Select(_ => "int"))}>)");
+                                error(unit , t.Pos , $"'{user.Name}'은(는) 제네릭 타입이라서 타입 인자가 필요합니다. (예: {user.Name}<{string.Join(", " , user.TypeParams!.Select(_ => "int"))}>)" , JyunoErrorCode.ArgumentCount);
                                 result = PrimType.Object;
                             }
                             else
@@ -706,14 +724,14 @@ sealed partial class Checker
                         int arity = lib.IsGenericTypeDefinition ? lib.GetGenericArguments().Length : 0;
                         if (t.Args.Count != arity)
                         {
-                            error(unit , t.Pos , arity == 0 ? $"{t.Name}에는 타입 인자를 쓸수 없습니다." : $"{t.Name}에는 타입 인자 {arity}개가 필요합니다.");
+                            error(unit , t.Pos , arity == 0 ? $"{t.Name}에는 타입 인자를 쓸수 없습니다." : $"{t.Name}에는 타입 인자 {arity}개가 필요합니다." , JyunoErrorCode.ArgumentCount);
                             result = PrimType.Object;
                             break;
                         }
                         result = new ClrType(lib , t.Args.Select(a => resolveType(a , unit , ns)).ToArray());
                         break;
                     }
-                    error(unit , t.Pos , $"알수 없는 타입 '{t}'입니다.");
+                    error(unit , t.Pos , $"알수 없는 타입 '{t}'입니다." , JyunoErrorCode.UndefinedName);
                     result = PrimType.Object;
                     break;
             }
@@ -769,7 +787,7 @@ sealed partial class Checker
         {
             error(caller , pos , consts is not null
                 ? endlessConstants(f)
-                : $"'{f.Name}'의 타입을 정할수 없습니다. (재귀 호출마다 인자 타입이 바뀜) 매개변수와 반환 타입을 적어 주세요.");
+                : $"'{f.Name}'의 타입을 정할수 없습니다. (재귀 호출마다 인자 타입이 바뀜) 매개변수와 반환 타입을 적어 주세요." , JyunoErrorCode.CannotInfer);
             return f.Instances.First(i => i.Checking);
         }
         return createInstance(f , keyTypes , caller , pos , consts);
@@ -886,6 +904,8 @@ sealed partial class Checker
             inst.Params.Add(v);
         }
         var block = new BBlock { Line = f.Decl.Pos.Line };
+        int before = errors.Count;
+        var (outer, made) = (created, created = new());
         string what = f.IsCtor ? $"'{f.Name}'의 생성자" : f.Property is not null ? f.Title : f.Owner is not null ? $"메서드 '{f.FullName}'" : $"함수 '{f.Name}'";
         // 본문이 식 하나면 그 값을 반환 ('{ x => x * 2 }', 'get { => day }'). void 함수와 생성자는 그냥 문장
         // 제네릭 함수의 반환 타입은 타입 인자마다 정함 (적었으면 auto가 아님)
@@ -899,6 +919,12 @@ sealed partial class Checker
             finishReturns(c , f.Decl.Body , declaredReturn is null , f.Decl.Pos , what);
         }
         inst.Block = block;
+        created = outer;
+        if (errors.Count == before)
+        {
+            checkAssigned(block , f.Unit , topLevel: false);
+            warnMistypedVariables(block , made);
+        }
         if (f.Constexpr)
         {
             var ret = inst.ReturnType.Find();
@@ -931,7 +957,7 @@ sealed partial class Checker
         if (stmt is not null || Unifier.IsVoid(x.Type) || Unifier.IsVoid(known))
         {
             if (!Unifier.IsVoid(known) && !Unifier.Unify(ret , PrimType.Void))
-                error(c , es.Pos , $"{(what == "람다" ? "람다가" : what + "이(가)")} 값을 반환해야 합니다. (반환 타입 {known.Show()})");
+                error(c , es.Pos , $"{(what == "람다" ? "람다가" : what + "이(가)")} 값을 반환해야 합니다. (반환 타입 {known.Show()})" , JyunoErrorCode.MissingReturn);
             stmt ??= new BExprStmt { Expr = x };
         }
         else
@@ -956,13 +982,13 @@ sealed partial class Checker
         if (auto && !c.HasValueReturn)
         {
             if (!Unifier.Unify(ret , PrimType.Void))
-                error(c , pos , $"{what}이(가) 값을 반환하지 않습니다.");
+                error(c , pos , $"{what}이(가) 값을 반환하지 않습니다." , JyunoErrorCode.MissingReturn);
             return;
         }
         if (Unifier.IsVoid(ret))
             return;
         if (!alwaysExits(body.Statements))
-            error(c , body.End , $"{what}의 끝까지 return이 없는 경로가 있습니다. (반환 타입 {ret.Find().Show()})");
+            error(c , body.End , $"{what}의 끝까지 return이 없는 경로가 있습니다. (반환 타입 {ret.Find().Show()})" , JyunoErrorCode.MissingReturn);
     }
 
     static bool alwaysExits(IReadOnlyList<Stmt> statements)
@@ -1061,7 +1087,7 @@ sealed partial class Checker
                     if (v == initializing && s.Body == c.Body && !quiet)
                     {
                         initializing = null; // 한번만 알림
-                        error(c , pos , $"'{name}'을(를) 선언하는 첫 값에는 '{name}'을(를) 쓸수 없습니다. (아직 값이 없습니다.{outerHint(name , c)})");
+                        error(c , pos , $"'{name}'을(를) 선언하는 첫 값에는 '{name}'을(를) 쓸수 없습니다. (아직 값이 없습니다.{outerHint(name , c)})" , JyunoErrorCode.UnassignedVariable);
                     }
                     return v;
                 }
@@ -1100,7 +1126,7 @@ sealed partial class Checker
                 if (found is not null)
                 {
                     if (!quiet)
-                        error(c , pos , $"'{name}'이(가) {from!.FullName}과(와) {u.FullName}에 모두 있습니다. 전체 이름으로 쓰세요.");
+                        error(c , pos , $"'{name}'이(가) {from!.FullName}과(와) {u.FullName}에 모두 있습니다. 전체 이름으로 쓰세요." , JyunoErrorCode.Ambiguous);
                     return found;
                 }
                 found = m;

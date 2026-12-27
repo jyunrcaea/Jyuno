@@ -157,8 +157,8 @@ public class ConversionTests
             Console.WriteLine m
             m *= true
             Console.WriteLine m
-            byte b = 250
-            b += 10
+            byte b = 0
+            b += 4
             Console.WriteLine b
             b += 2.9
             Console.WriteLine b

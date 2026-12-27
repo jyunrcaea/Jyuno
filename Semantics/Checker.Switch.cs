@@ -45,7 +45,7 @@ sealed partial class Checker
             operand = unnarrow(operand);
         if (Unifier.IsVoid(operand.Type))
         {
-            error(c , s.Value.Pos , "반환값이 없는 함수의 결과는 switch의 값으로 쓸수 없습니다.");
+            error(c , s.Value.Pos , "반환값이 없는 함수의 결과는 switch의 값으로 쓸수 없습니다." , JyunoErrorCode.TypeMismatch);
             operand = bad(s.Value);
         }
         settle(operand.Type);
@@ -64,7 +64,7 @@ sealed partial class Checker
                 var x = bindExpr(k.Constant , c , expected: known is TypeVar ? null : known);
                 if (Unifier.IsVoid(x.Type))
                 {
-                    error(c , k.Constant.Pos , "switch의 케이스는 컴파일할 때 정해지는 상수여야 합니다. (반환값이 없는 함수의 결과는 쓸수 없습니다)");
+                    error(c , k.Constant.Pos , "switch의 케이스는 컴파일할 때 정해지는 상수여야 합니다. (반환값이 없는 함수의 결과는 쓸수 없습니다)" , JyunoErrorCode.NotConstant);
                     x = bad(k.Constant);
                 }
                 bool isNull = x is BLiteral { Kind: LiteralKind.Null };
@@ -231,7 +231,7 @@ sealed partial class Checker
         for (int i = 0 ; i < values.Count ; i++)
             if (Unifier.IsVoid(values[i].Type))
             {
-                error(c , values[i].Pos , "값으로 쓰는 switch의 케이스에는 값이 있어야 합니다. (반환값이 없는 함수의 결과입니다)");
+                error(c , values[i].Pos , "값으로 쓰는 switch의 케이스에는 값이 있어야 합니다. (반환값이 없는 함수의 결과입니다)" , JyunoErrorCode.TypeMismatch);
                 values[i] = new BError { Type = new TypeVar() , Pos = values[i].Pos };
             }
         if (values.All(x => x is BThrowValue))

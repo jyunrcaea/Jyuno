@@ -12,7 +12,7 @@ static class NumOps<T>
     public static readonly Func<T , long> ToLong;
     public static readonly Func<T , double> ToDouble = v => System.Convert.ToDouble(v , System.Globalization.CultureInfo.InvariantCulture);
 
-    static JyunoException noSign() => new("NaN의 부호는 정할수 없습니다.");
+    static JyunoException noSign() => new(JyunoErrorCode.InvalidArgument , "NaN의 부호는 정할수 없습니다.");
 
     static NumOps()
     {
@@ -20,7 +20,7 @@ static class NumOps<T>
         var t = typeof(T);
         if (t == typeof(int))
         {
-            add = (Func<int , int , int>)((a , b) => unchecked(a + b));
+            add = (Func<int , int , int>)((a , b) => checked(a + b));
             abs = (Func<int , int>)Math.Abs;
             max = (Func<int , int , int>)Math.Max;
             min = (Func<int , int , int>)Math.Min;
@@ -30,7 +30,7 @@ static class NumOps<T>
         }
         else if (t == typeof(long))
         {
-            add = (Func<long , long , long>)((a , b) => unchecked(a + b));
+            add = (Func<long , long , long>)((a , b) => checked(a + b));
             abs = (Func<long , long>)Math.Abs;
             max = (Func<long , long , long>)Math.Max;
             min = (Func<long , long , long>)Math.Min;
@@ -70,7 +70,7 @@ static class NumOps<T>
         }
         else if (t == typeof(uint))
         {
-            add = (Func<uint , uint , uint>)((a , b) => unchecked(a + b));
+            add = (Func<uint , uint , uint>)((a , b) => checked(a + b));
             abs = (Func<uint , uint>)(v => v);
             max = (Func<uint , uint , uint>)Math.Max;
             min = (Func<uint , uint , uint>)Math.Min;
@@ -80,7 +80,7 @@ static class NumOps<T>
         }
         else if (t == typeof(ulong))
         {
-            add = (Func<ulong , ulong , ulong>)((a , b) => unchecked(a + b));
+            add = (Func<ulong , ulong , ulong>)((a , b) => checked(a + b));
             abs = (Func<ulong , ulong>)(v => v);
             max = (Func<ulong , ulong , ulong>)Math.Max;
             min = (Func<ulong , ulong , ulong>)Math.Min;
@@ -90,7 +90,7 @@ static class NumOps<T>
         }
         else if (t == typeof(short))
         {
-            add = (Func<short , short , short>)((a , b) => unchecked((short)(a + b)));
+            add = (Func<short , short , short>)((a , b) => checked((short)(a + b)));
             abs = (Func<short , short>)Math.Abs;
             max = (Func<short , short , short>)Math.Max;
             min = (Func<short , short , short>)Math.Min;
@@ -100,7 +100,7 @@ static class NumOps<T>
         }
         else if (t == typeof(ushort))
         {
-            add = (Func<ushort , ushort , ushort>)((a , b) => unchecked((ushort)(a + b)));
+            add = (Func<ushort , ushort , ushort>)((a , b) => checked((ushort)(a + b)));
             abs = (Func<ushort , ushort>)(v => v);
             max = (Func<ushort , ushort , ushort>)Math.Max;
             min = (Func<ushort , ushort , ushort>)Math.Min;
@@ -110,7 +110,7 @@ static class NumOps<T>
         }
         else if (t == typeof(sbyte))
         {
-            add = (Func<sbyte , sbyte , sbyte>)((a , b) => unchecked((sbyte)(a + b)));
+            add = (Func<sbyte , sbyte , sbyte>)((a , b) => checked((sbyte)(a + b)));
             abs = (Func<sbyte , sbyte>)Math.Abs;
             max = (Func<sbyte , sbyte , sbyte>)Math.Max;
             min = (Func<sbyte , sbyte , sbyte>)Math.Min;
@@ -120,7 +120,7 @@ static class NumOps<T>
         }
         else if (t == typeof(byte))
         {
-            add = (Func<byte , byte , byte>)((a , b) => unchecked((byte)(a + b)));
+            add = (Func<byte , byte , byte>)((a , b) => checked((byte)(a + b)));
             abs = (Func<byte , byte>)(v => v);
             max = (Func<byte , byte , byte>)Math.Max;
             min = (Func<byte , byte , byte>)Math.Min;
@@ -140,7 +140,7 @@ static class NumOps<T>
             ToDouble = (Func<T , double>)(object)(Func<System.Numerics.BigInteger , double>)BigOps.ToDouble;
         }
         else
-            throw new JyunoException($"'{t.Name}'은(는) 숫자 타입이 아닙니다.");
+            throw new JyunoException(JyunoErrorCode.InvalidArgument , $"'{t.Name}'은(는) 숫자 타입이 아닙니다.");
         Add = (Func<T , T , T>)add;
         Abs = (Func<T , T>)abs;
         Max = (Func<T , T , T>)max;

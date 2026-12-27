@@ -40,6 +40,51 @@ sealed class CopyElision
         return pass.Removed;
     }
 
+    /// <summary>
+    /// 함수 값과 람다는 라이브러리(ForEach, Map 등)와 호스트도 부르는데, 그때는 리스트의 원소를 복사하지 않고 넘김.
+    /// 그래서 구조체 인자를 바꾸거나 다른 곳에 남기는 함수는 받은 쪽에서 복사함 (구조체는 값이므로 원소가 바뀌면 안됨). 모든 모드가 씀
+    /// </summary>
+    public static void ProtectValues(ScriptProgram program , IEnumerable<UnitInfo> units)
+    {
+        if (!program.Types.Exists(t => t.IsStruct))
+            return;
+        var pass = new CopyElision(program);
+        foreach (var f in program.Instances)
+        {
+            if (f.CopyParams is not null)
+                continue;
+            f.CopyParams = f.Params.Select((p , n) => isStruct(p.Type) && !(n == 0 && p.Name == "this") && !pass.borrows(f , n)).ToArray();
+            pass.protect(f.Block);
+        }
+        foreach (var unit in units)
+            pass.protect(unit.Block);
+    }
+
+    void protect(BStmt s)
+    {
+        ExecContext.EnsureStack();
+        void expression(BExpr e) => BoundTree.Children(e , expression , l => {
+            protect(l.Block);
+            if (!l.Params.Any(p => isStruct(p.Type)))
+                return;
+            var i = new Info { Mutates = new bool[l.Params.Count] };
+            scan(l.Block , i , l.Params);
+            for (int n = l.Params.Count - 1 ; n >= 0 ; n--)
+            {
+                var p = l.Params[n];
+                if (!isStruct(p.Type) || !p.Captured && !i.Mutates[n])
+                    continue;
+                BVar own() => new() { Symbol = p , Type = p.Type , Clr = typeof(ScriptObject) , Pos = l.Pos , Done = true };
+                l.Block.Statements.Insert(0 , new BAssign {
+                    Target = own() , Line = l.Block.Line ,
+                    Value = new BCopy { Operand = own() , Type = p.Type , Clr = typeof(ScriptObject) , Pos = l.Pos , Done = true }
+                });
+            }
+        });
+        void statement(BStmt x) => BoundTree.Children(x , expression , statement);
+        statement(s);
+    }
+
     static bool isStruct(JType t) => Unifier.StructOf(t) is not null;
 
     // ---------- 함수가 하는 일 ----------

@@ -1,4 +1,5 @@
-﻿using System.ComponentModel;
+﻿using System.Diagnostics.CodeAnalysis;
+using System.ComponentModel;
 using System.Reflection;
 using Jyuno.Execution;
 using Jyuno.Semantics;
@@ -11,6 +12,7 @@ namespace Jyuno.Aot;
 /// 직접 쓸 일은 없습니다. 만든 코드의 <c>Run(runtime)</c>을 부르세요.
 /// </summary>
 [EditorBrowsable(EditorBrowsableState.Never)]
+[Experimental("JYUNO002")]
 public sealed class NativeProgram
 {
     readonly ScriptProgram program;
@@ -28,7 +30,7 @@ public sealed class NativeProgram
     }
 
     /// <summary><see cref="ExecContext.Of"/>에 넘기는 값</summary>
-    public object Key => program;
+    public object Key => program.Context;
 
     /// <summary>스레드를 만들지 않는 프로그램의 실행 문맥 (하나뿐)</summary>
     public ExecContext Context => program.Context;
@@ -42,19 +44,18 @@ public sealed class NativeProgram
     public object? Run(Func<object?> main , CancellationToken token = default)
     {
         var ctx = program.Context;
-        ctx.Begin(token);
-        return Script.Finish(ctx , () => Script.Execute(program , ctx , () => {
+        return Script.Start(ctx , token , fresh: true , () => {
             ctx.Executed.Add(units[0]);
             ctx.Position = units[0].Base;
             return main();
-        }));
+        });
     }
 
     /// <summary>import: 파일을 한번만 실행 (여러 스레드가 함께 import하면 한쪽이 다 실행할 때까지 기다림)</summary>
     public void Import(int unit , Func<object?> run)
     {
-        var ctx = ExecContext.Of(program);
-        var gate = ctx.EnterLock(program.ImportLock);
+        var ctx = ExecContext.Of(program.Context);
+        var gate = ctx.EnterLock(ctx.Main.ImportLock);
         try
         {
             if (!ctx.Executed.Add(units[unit]))

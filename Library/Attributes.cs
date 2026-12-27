@@ -36,8 +36,20 @@ public sealed class JyunoExtendsAttribute : Attribute
 }
 
 /// <summary>
-/// .NET 타입을 스크립트에서 이 이름으로 씀: 변수와 매개변수의 타입(<c>Vector2 v</c>), 공개 인스턴스 프로퍼티 읽기(<c>v.X</c>),
-/// 그 타입의 연산자 메서드(<c>op_Addition</c> 등). 정적 클래스(<see cref="Runtime.AddType"/>로 넣는 것)에 붙입니다.
+/// 호스트 클래스의 이 프로퍼티나 메서드를 스크립트에서 씀: <c>player.Hp</c>, <c>player.Hp = 5</c>, <c>player.Heal 10</c>.
+/// 표시하지 않은 멤버는 스크립트에 보이지 않습니다. 부모 클래스와 인터페이스에 붙인 것도 이어받습니다.
+/// 공개 set이 없으면(init 포함) 읽기만 됩니다. 구조체의 프로퍼티는 값을 복사해서 받으므로 읽기만 됩니다.
+/// </summary>
+/// <remarks>
+/// 고칠수 없는 타입(다른 라이브러리의 것)에는 <see cref="JyunoExtendsAttribute"/>로 <c>static int X(Vector2 v) => v.X</c> 같은 함수를 묶습니다.
+/// NativeAOT로 게시하고 Interpret로 실행하면 C# 코드가 쓰지 않는 멤버는 트리밍으로 지워질수 있습니다 (<c>[DynamicDependency]</c>로 보존).
+/// </remarks>
+[AttributeUsage(AttributeTargets.Property | AttributeTargets.Method)]
+public sealed class JyunoMemberAttribute : Attribute { }
+
+/// <summary>
+/// .NET 타입을 스크립트에서 이 이름으로 씀: 변수와 매개변수의 타입(<c>Vector2 v</c>), 그 타입의 연산자 메서드(<c>op_Addition</c> 등).
+/// 정적 클래스(<see cref="Runtime.AddType"/>로 넣는 것)에 붙입니다. 인스턴스의 프로퍼티와 메서드는 <see cref="JyunoMemberAttribute"/>를 붙인 것만 보입니다.
 /// 제네릭 타입은 정의(<c>typeof(Pair&lt;,&gt;)</c>)를 넣고 스크립트에서 <c>Pair&lt;int, string&gt;</c>처럼 씁니다.
 /// </summary>
 [AttributeUsage(AttributeTargets.Class , AllowMultiple = true)]

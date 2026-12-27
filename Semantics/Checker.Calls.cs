@@ -78,7 +78,7 @@ sealed partial class Checker
             case NamespaceSymbol ns:
                 error(c , call.Pos , ns.Enum is not null
                     ? $"'{ns.FullName}'은(는) enum이라서 호출할수 없습니다. 값은 '{ns.FullName}.이름'으로 쓰세요."
-                    : $"'{ns.FullName}'은(는) 네임스페이스라서 호출할수 없습니다.");
+                    : $"'{ns.FullName}'은(는) 네임스페이스라서 호출할수 없습니다." , JyunoErrorCode.TypeMismatch);
                 return bad(call);
             case VariableSymbol or PropertySymbol:
             {
@@ -100,6 +100,9 @@ sealed partial class Checker
                     return callUserMember(target , ut , m , call.Args , c , call.Pos);
                 if (!noTypeArgs(m.TypeArgs , m.Name , c , m.Pos))
                     return bindAll(call.Args , c , call.Pos , m.Name);
+                // 프로퍼티에 담긴 함수 값을 부름
+                if (hostMember(target.Type , m.Name)?.Get is LibraryFunctionSymbol get)
+                    return invokeDelegate(callLibrary(get , withReceiver(target , Array.Empty<Expr>()) , c , m.Pos , null) , call.Args , c , call.Pos);
                 if (extension(target , m.Name) is LibraryFunctionSymbol ext)
                     return callLibrary(ext , withReceiver(target , call.Args) , c , call.Pos , expected);
                 var callee = bindMember(target , m.Name , false , c , m.Pos);
@@ -119,7 +122,7 @@ sealed partial class Checker
         ensureResolved(t);
         if (target.Type.Find() is NullableType)
         {
-            error(c , m.Pos , $"null일수 있는 값('{target.Type.Find().Show()}')의 메서드는 부를수 없습니다. null을 먼저 확인하세요.");
+            error(c , m.Pos , $"null일수 있는 값('{target.Type.Find().Show()}')의 메서드는 부를수 없습니다. null을 먼저 확인하세요." , JyunoErrorCode.NullableValue);
             foreach (var a in args)
                 bindExpr(a , c);
             return bad(m);
@@ -144,7 +147,7 @@ sealed partial class Checker
                 return invokeDelegate(narrowMember(read , m , c) , args , c , pos);
         }
         else
-            error(c , m.Pos , $"'{t.FullName}'에는 '{m.Name}'이(가) 없습니다.");
+            error(c , m.Pos , $"'{t.FullName}'에는 '{m.Name}'이(가) 없습니다." , JyunoErrorCode.UndefinedName);
         foreach (var a in args)
             bindExpr(a , c);
         return bad(m);
@@ -169,9 +172,15 @@ sealed partial class Checker
         if (receiver is BError || t is TypeVar or NullableType or FuncType || Unifier.IsVoid(t))
             return null;
         var extensions = program.Runtime.Extensions;
-        if (extensions.Count == 0)
-            return null;
         LibraryFunctionSymbol? result = null;
+        // 호스트 객체의 메서드가 먼저
+        if (hostMember(t , name)?.Call is LibraryFunctionSymbol own)
+        {
+            result = new LibraryFunctionSymbol { Name = own.Name , FullName = own.FullName };
+            result.Overloads.AddRange(own.Overloads);
+        }
+        if (extensions.Count == 0)
+            return result;
         foreach (var key in extensionKeys(t))
         {
             if (!extensions.TryGetValue(key , out var namespaces))
@@ -234,7 +243,7 @@ sealed partial class Checker
             return new BProperty { Symbol = p , Type = p.Type , Pos = e.Pos };
         var v = (VariableSymbol)sym;
         if (c.Constexpr && v.Scope == VarScope.Global && !v.Const)
-            error(c , e.Pos , $"{constantPlace(c)}에서는 전역 변수를 쓸수 없습니다.");
+            error(c , e.Pos , $"{constantPlace(c)}에서는 전역 변수를 쓸수 없습니다." , JyunoErrorCode.NotConstant);
         checkLambdaHoist(v , c , e.Pos);
         BExpr read = v.Const ? readConst(v , c , e.Pos) : new BVar { Symbol = v , Type = v.Type , Pos = e.Pos };
         if (c.Narrowed is not null && c.Narrowed.TryGetValue(new Place(v) , out var narrowed))
@@ -249,12 +258,12 @@ sealed partial class Checker
             return callGeneric(f , args , null , c , pos);
         ensureSignature(f);
         if (c.Constexpr && !f.Constexpr)
-            error(c , pos , $"{constantPlace(c)}에서는 constexpr이 아닌 함수 '{f.Name}'을(를) 부를수 없습니다.");
+            error(c , pos , $"{constantPlace(c)}에서는 constexpr이 아닌 함수 '{f.Name}'을(를) 부를수 없습니다." , JyunoErrorCode.NotConstant);
         int n = f.DeclaredParams.Length;
         if (withDefaults(f , args , c , pos) is not IReadOnlyList<Expr> all)
         {
             error(c , pos , $"'{f.Name}'은(는) 인자 {arity(f.Decl.Params)}개를 받는데 {args.Count}개를 넣었습니다."
-                + (args.Count == 0 && n > 0 ? " (함수 값은 :" + f.Name + ")" : ""));
+                + (args.Count == 0 && n > 0 ? " (함수 값은 :" + f.Name + ")" : "") , JyunoErrorCode.ArgumentCount);
             foreach (var a in args)
                 bindExpr(a , c);
             return bad(new NameExpr { Name = f.Name , Pos = pos });
@@ -272,7 +281,7 @@ sealed partial class Checker
             if (f.DeclaredParams[i] is JType declared)
                 bound[i] = coerce(bound[i] , declared , c , args[i].Pos , $"'{f.Name}'의 {i + 1}번째 인자");
             else if (Unifier.IsVoid(bound[i].Type))
-                error(c , args[i].Pos , "반환값이 없는 함수의 결과는 인자로 넘길수 없습니다.");
+                error(c , args[i].Pos , "반환값이 없는 함수의 결과는 인자로 넘길수 없습니다." , JyunoErrorCode.TypeMismatch);
             else if (!f.Decl.Params[i].Constexpr)
                 settle(bound[i].Type); // 타입을 적지 않은 매개변수에 넘긴 [1, 2]는 배열
         }
@@ -292,14 +301,14 @@ sealed partial class Checker
     BExpr invokeDelegate(BExpr callee , IReadOnlyList<Expr> args , Ctx c , SourcePos pos)
     {
         if (c.Constexpr)
-            error(c , pos , $"{constantPlace(c)}에서는 함수 값을 부를수 없습니다.");
+            error(c , pos , $"{constantPlace(c)}에서는 함수 값을 부를수 없습니다." , JyunoErrorCode.NotConstant);
         var t = callee.Type.Find();
         var bound = new BExpr[args.Count];
         if (t is FuncType ft)
         {
             if (ft.Params.Count != args.Count)
             {
-                error(c , pos , $"이 함수 값은 인자 {ft.Params.Count}개를 받는데 {args.Count}개를 넣었습니다.");
+                error(c , pos , $"이 함수 값은 인자 {ft.Params.Count}개를 받는데 {args.Count}개를 넣었습니다." , JyunoErrorCode.ArgumentCount);
                 return bad(new NameExpr { Name = "" , Pos = pos });
             }
             for (int i = 0 ; i < args.Count ; i++)
@@ -318,13 +327,13 @@ sealed partial class Checker
             var fnType = new FuncType(bound.Select(b => b.Type).ToList() , ret);
             if (!Unifier.Unify(v , fnType))
             {
-                error(c , pos , "함수가 아닌 값은 호출할수 없습니다.");
+                error(c , pos , "함수가 아닌 값은 호출할수 없습니다." , JyunoErrorCode.TypeMismatch);
                 return bad(new NameExpr { Name = "" , Pos = pos });
             }
             return new BCall { Kind = CallKind.Delegate , Target = callee , Args = bound.ToList() , Type = ret , Pos = pos };
         }
         if (callee is not BError)
-            error(c , pos , $"'{t.Show()}' 값은 호출할수 없습니다." + (args.Count > 0 ? " (인자 사이의 연산자는 인자 안에 들어갑니다. 호출 결과에 연산하려면 (F x) + 1 처럼 괄호로 감싸세요)" : ""));
+            error(c , pos , $"'{t.Show()}' 값은 호출할수 없습니다." + (args.Count > 0 ? " (인자 사이의 연산자는 인자 안에 들어갑니다. 호출 결과에 연산하려면 (F x) + 1 처럼 괄호로 감싸세요)" : "") , JyunoErrorCode.TypeMismatch);
         foreach (var a in args)
             bindExpr(a , c);
         return bad(new NameExpr { Name = "" , Pos = pos });
@@ -343,7 +352,7 @@ sealed partial class Checker
         {
             var counts = string.Join(", " , lf.Overloads.Select(o => (from: o.Required, to: o.Parameters.Length)).Distinct().OrderBy(x => x)
                 .Select(x => x.from == x.to ? $"{x.to}" : $"{x.from}~{x.to}"));
-            error(c , pos , $"'{lf.FullName}'은(는) 인자 {counts}개를 받는데 {args.Count}개를 넣었습니다.");
+            error(c , pos , $"'{lf.FullName}'은(는) 인자 {counts}개를 받는데 {args.Count}개를 넣었습니다." , JyunoErrorCode.ArgumentCount);
             foreach (var (a, i) in args.Select((a , i) => (a, i)))
                 if (deferred(a))
                     bindExpr(a , c);
@@ -382,16 +391,16 @@ sealed partial class Checker
         {
             var shown = string.Join(", " , bound.Select((b , i) => b is null ? "(함수)" : b.Type.Find().Show()));
             string hint = strict && candidates.Exists(o => applicable(o , bound , args , assumed: new List<int>()) >= 0) ? $" null일수 있는 값입니다. {nullHint}{strictHint}" : "";
-            error(c , pos , $"'{lf.FullName}'에 ({shown})를 받는 오버로드가 없습니다.{hint}");
+            error(c , pos , $"'{lf.FullName}'에 ({shown})를 받는 오버로드가 없습니다.{hint}" , JyunoErrorCode.TypeMismatch);
             foreach (var a in args)
                 if (deferred(a))
                     bindExpr(a , c);
             return bad(new NameExpr { Name = lf.Name , Pos = pos });
         }
         if (c.Constexpr && !best.Pure)
-            error(c , pos , $"{constantPlace(c)}에서는 '{lf.FullName}'을(를) 부를수 없습니다. (순수 함수가 아님)");
+            error(c , pos , $"{constantPlace(c)}에서는 '{lf.FullName}'을(를) 부를수 없습니다. (순수 함수가 아님)" , JyunoErrorCode.NotConstant);
         if (changedArg(lf , best) is int changed && changed < bound.Length && bound[changed] is BExpr changedTarget && constantTarget(changedTarget) is VariableSymbol constant)
-            error(c , pos , $"constexpr 컬렉션 '{constant.Name}'은(는) 바꿀수 없습니다. ('{lf.FullName}') 변수에 넣으면 복사본이 됩니다. (xs = {constant.Name})");
+            error(c , pos , $"constexpr 컬렉션 '{constant.Name}'은(는) 바꿀수 없습니다. ('{lf.FullName}') 변수에 넣으면 복사본이 됩니다. (xs = {constant.Name})" , JyunoErrorCode.ReadOnly);
         var call = new BCall { Kind = CallKind.Library , Library = lf , Overload = best , Method = best.Method , Pos = pos };
         if (best.Variadic)
         {
@@ -680,7 +689,7 @@ sealed partial class Checker
             {
                 ensureSignature(f);
                 if (c.Constexpr)
-                    error(c , fr.Pos , $"{constantPlace(c)}에서는 함수 값을 쓸수 없습니다.");
+                    error(c , fr.Pos , $"{constantPlace(c)}에서는 함수 값을 쓸수 없습니다." , JyunoErrorCode.NotConstant);
                 if (constParamValue(f , c , fr.Pos))
                     return bad(fr);
                 int n = f.DeclaredParams.Length;
@@ -701,16 +710,16 @@ sealed partial class Checker
                 v.OnFunc = new() { ft => {
                     if (ft.Params.Count != n)
                     {
-                        error(unit , fr.Pos , $"'{f.Name}'은(는) 인자 {n}개를 받는데 함수 값은 {ft.Params.Count}개로 쓰였습니다.");
+                        error(unit , fr.Pos , $"'{f.Name}'은(는) 인자 {n}개를 받는데 함수 값은 {ft.Params.Count}개로 쓰였습니다." , JyunoErrorCode.ArgumentCount);
                         return;
                     }
                     var inst = getInstance(f , ft.Params , c , fr.Pos);
                     node.Function = inst;
                     for (int i = 0 ; i < n ; i++)
                         if (!Unifier.Unify(ft.Params[i] , inst.ParamTypes[i]))
-                            error(unit , fr.Pos , $"'{f.Name}'의 {i + 1}번째 매개변수 타입이 맞지 않습니다.");
+                            error(unit , fr.Pos , $"'{f.Name}'의 {i + 1}번째 매개변수 타입이 맞지 않습니다." , JyunoErrorCode.TypeMismatch);
                     if (!Unifier.Unify(ft.Return , inst.ReturnType))
-                        error(unit , fr.Pos , $"'{f.Name}'의 반환 타입이 맞지 않습니다.");
+                        error(unit , fr.Pos , $"'{f.Name}'의 반환 타입이 맞지 않습니다." , JyunoErrorCode.TypeMismatch);
                 } };
                 return node;
             }
@@ -734,7 +743,7 @@ sealed partial class Checker
         {
             error(c , pos , receiver.Type.Find() is NullableType
                 ? $"null일수 있는 값의 메서드는 함수 값으로 쓸수 없습니다. null을 먼저 확인하세요."
-                : $"':' 뒤의 '{name}'은(는) 클래스, 구조체, 인터페이스 값의 메서드여야 합니다. ('{receiver.Type.Find().Show()}'의 멤버는 람다로 감싸세요)");
+                : $"':' 뒤의 '{name}'은(는) 클래스, 구조체, 인터페이스 값의 메서드여야 합니다. ('{receiver.Type.Find().Show()}'의 멤버는 람다로 감싸세요)" , JyunoErrorCode.NullableValue);
             return bad(new NameExpr { Name = name , Pos = pos });
         }
         ensureResolved(t);
@@ -754,7 +763,7 @@ sealed partial class Checker
         }
         if (!t.Methods.TryGetValue(name , out var m) || m.Property is not null)
         {
-            error(c , pos , $"'{t.FullName}'에 메서드 '{name}'이(가) 없습니다.");
+            error(c , pos , $"'{t.FullName}'에 메서드 '{name}'이(가) 없습니다." , JyunoErrorCode.UndefinedName);
             return bad(new NameExpr { Name = name , Pos = pos });
         }
         return checkAccess(m , c , pos) ? methodValue(receiver , m , c , eft , pos , typeArgs) : bad(new NameExpr { Name = name , Pos = pos });
@@ -783,7 +792,7 @@ sealed partial class Checker
     BExpr methodValue(BExpr receiver , FunctionSymbol m , Ctx c , FuncType? eft , SourcePos pos , IReadOnlyList<TypeSyntax>? typeArgs = null)
     {
         if (c.Constexpr)
-            error(c , pos , $"{constantPlace(c)}에서는 함수 값을 쓸수 없습니다.");
+            error(c , pos , $"{constantPlace(c)}에서는 함수 값을 쓸수 없습니다." , JyunoErrorCode.NotConstant);
         if (constParamValue(m , c , pos))
             return bad(new NameExpr { Name = m.Name , Pos = pos });
         int n = m.DeclaredParams.Length - 1;
@@ -798,7 +807,7 @@ sealed partial class Checker
             // :b.Map<string>: 타입 인자를 넣은 인스턴스의 타입
             if (typeArgs.Count != m.TypeParams!.Count)
             {
-                error(c , pos , $"'{m.Name}'에는 타입 인자 {m.TypeParams.Count}개가 필요합니다.");
+                error(c , pos , $"'{m.Name}'에는 타입 인자 {m.TypeParams.Count}개가 필요합니다." , JyunoErrorCode.ArgumentCount);
                 return bad(new NameExpr { Name = m.Name , Pos = pos });
             }
             if (genericInstance(m , typeArgs.Select(a => resolveType(a , c.Unit , c.Namespace)).ToArray() , c , pos) is not FunctionInstance gi)
@@ -815,7 +824,7 @@ sealed partial class Checker
                 ? $"'{m.Name}'은(는) 인자 {n}개를 받는데 함수 값은 {eft.Params.Count}개로 쓰였습니다."
                 : m.TypeParams is not null
                 ? $"제네릭 메서드 '{m.Name}'의 함수 값은 타입 인자를 적거나 (:x.{m.Name}<int>) 넘기는 자리에 함수 타입이 있어야 합니다."
-                : $"'{m.Name}'의 매개변수에 타입이 없어서 함수 값의 타입을 정할수 없습니다. 넘기는 자리에 타입을 적거나 람다를 쓰세요.");
+                : $"'{m.Name}'의 매개변수에 타입이 없어서 함수 값의 타입을 정할수 없습니다. 넘기는 자리에 타입을 적거나 람다를 쓰세요." , JyunoErrorCode.CannotInfer);
             return bad(new NameExpr { Name = m.Name , Pos = pos });
         }
         const string self = "$self";
@@ -846,7 +855,7 @@ sealed partial class Checker
         // 실행 문맥을 받는 호스트 함수(델리게이트)는 함수 값으로 만들지 못함 (실행 엔진이 문맥을 묶을수 없음)
         var usable = lf.Overloads.Where(o => !o.Variadic && !o.Shape && !(o.Target is not null && o.NeedsContext)).ToList();
         if (c.Constexpr)
-            error(c , pos , $"{constantPlace(c)}에서는 함수 값을 쓸수 없습니다.");
+            error(c , pos , $"{constantPlace(c)}에서는 함수 값을 쓸수 없습니다." , JyunoErrorCode.NotConstant);
         LibraryOverload? chosen = null;
         if (eft is not null)
         {
@@ -875,7 +884,7 @@ sealed partial class Checker
                 ? lf.Overloads.Any(o => o.Target is not null && o.NeedsContext)
                     ? $"'{lf.FullName}'은(는) 실행 문맥(ExecContext)을 받는 호스트 함수라서 함수 값으로 쓸수 없습니다. 람다로 감싸서 넘기세요."
                     : $"'{lf.FullName}'은(는) 함수 값으로 쓸수 없습니다."
-                : $"'{lf.FullName}'은(는) 오버로드가 여럿이라 함수 값의 타입을 정할수 없습니다. 넘기는 자리에 타입이 있어야 합니다.");
+                : $"'{lf.FullName}'은(는) 오버로드가 여럿이라 함수 값의 타입을 정할수 없습니다. 넘기는 자리에 타입이 있어야 합니다." , JyunoErrorCode.CannotInfer);
             return new BError { Type = new TypeVar() , Pos = pos };
         }
         var map = genericMap(chosen.Method);
@@ -891,7 +900,7 @@ sealed partial class Checker
     BExpr bindLambda(LambdaExpr l , Ctx c , JType? expected)
     {
         if (c.Constexpr)
-            error(c , l.Pos , $"{constantPlace(c)}에서는 람다를 쓸수 없습니다.");
+            error(c , l.Pos , $"{constantPlace(c)}에서는 람다를 쓸수 없습니다." , JyunoErrorCode.NotConstant);
         rejectConstParams(c.Unit , l.Params , "람다");
         var eft = expectedFunc(expected);
         if (eft is not null && eft.Params.Count != l.Params.Count)
@@ -920,12 +929,12 @@ sealed partial class Checker
             {
                 t = resolveType(p.Type , c.Unit , c.Namespace);
                 if (eft is not null && !Unifier.Unify(t , eft.Params[i]))
-                    error(c , p.Pos , $"람다의 매개변수 '{p.Name}'의 타입이 넘기는 자리의 타입 '{eft.Params[i].Find().Show()}'와(과) 맞지 않습니다.");
+                    error(c , p.Pos , $"람다의 매개변수 '{p.Name}'의 타입이 넘기는 자리의 타입 '{eft.Params[i].Find().Show()}'와(과) 맞지 않습니다." , JyunoErrorCode.TypeMismatch);
             }
             else
                 t = eft?.Params[i] ?? new TypeVar();
             if (scope.Vars.ContainsKey(p.Name))
-                error(c , p.Pos , $"매개변수 '{p.Name}'이(가) 두번 있습니다.");
+                error(c , p.Pos , $"매개변수 '{p.Name}'이(가) 두번 있습니다." , JyunoErrorCode.DuplicateName);
             var v = new VariableSymbol { Name = p.Name , Scope = VarScope.Param , Type = t , Owner = body , Pos = p.Pos , Unit = c.Unit };
             scope.Vars[p.Name] = v;
             body.Locals.Add(v);

@@ -86,7 +86,7 @@ Console.WriteLine
 Console.WriteLine (String.Split "a,b,c" ",")
 // 넘침
 int big = 2147483647
-big += 1
+unchecked { big += 1 }
 Console.WriteLine big
 Console.WriteLine 0.1 + 0.2
 Console.WriteLine 1e3

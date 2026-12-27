@@ -145,7 +145,7 @@ sealed partial class Checker
                     }
             if (failed is not null)
             {
-                error(unit , pos , $"{what}의 타입 매개변수 '{tp.Name}'에 '{arg.Show()}'을(를) 쓸수 없습니다. (제약 '{failed}'을(를) 만족하지 않음)");
+                error(unit , pos , $"{what}의 타입 매개변수 '{tp.Name}'에 '{arg.Show()}'을(를) 쓸수 없습니다. (제약 '{failed}'을(를) 만족하지 않음)" , JyunoErrorCode.TypeMismatch);
                 return false;
             }
         }
@@ -233,7 +233,7 @@ sealed partial class Checker
         var tps = template.TypeParams!;
         if (args.Count != tps.Count)
         {
-            error(unit , pos , $"'{template.Name}'에는 타입 인자 {tps.Count}개가 필요합니다.");
+            error(unit , pos , $"'{template.Name}'에는 타입 인자 {tps.Count}개가 필요합니다." , JyunoErrorCode.ArgumentCount);
             return PrimType.Object;
         }
         if (args.Any(hasVar))
@@ -294,7 +294,7 @@ sealed partial class Checker
         // 빠진 인자의 기본값은 타입을 닫은 뒤에 채움 (bindNew)
         if (args.Count > ps.Count || args.Count < ps.Count && ps[args.Count].Default is null)
         {
-            error(c , pos , $"'{t.Name}'의 생성자는 인자 {arity(ps)}개를 받는데 {args.Count}개를 넣었습니다.");
+            error(c , pos , $"'{t.Name}'의 생성자는 인자 {arity(ps)}개를 받는데 {args.Count}개를 넣었습니다." , JyunoErrorCode.ArgumentCount);
             return bindAll(args , c , pos , t.Name);
         }
         var typeArgs = infer(tps , ps , args , c , pos , t.Unit , t.Namespace , null , $"'{t.Name}'" , out var bound);
@@ -340,7 +340,7 @@ sealed partial class Checker
         if (withDefaults(f , args , c , pos) is not IReadOnlyList<Expr> all)
         {
             error(c , pos , $"'{f.Name}'은(는) 인자 {arity(ps)}개를 받는데 {args.Count}개를 넣었습니다."
-                + (args.Count == 0 && ps.Count > 0 ? " (함수 값은 :" + f.Name + ")" : ""));
+                + (args.Count == 0 && ps.Count > 0 ? " (함수 값은 :" + f.Name + ")" : "") , JyunoErrorCode.ArgumentCount);
             return bindAll(args , c , pos , f.Name);
         }
         args = all;
@@ -354,7 +354,7 @@ sealed partial class Checker
         {
             if (explicitArgs.Count != tps.Count)
             {
-                error(c , pos , $"'{f.Name}'에는 타입 인자 {tps.Count}개가 필요합니다.");
+                error(c , pos , $"'{f.Name}'에는 타입 인자 {tps.Count}개가 필요합니다." , JyunoErrorCode.ArgumentCount);
                 return bindAll(args , c , pos , f.Name);
             }
             typeArgs = explicitArgs.Select(a => resolveType(a , c.Unit , c.Namespace)).ToArray();
@@ -443,7 +443,7 @@ sealed partial class Checker
             if (hasVar(v))
             {
                 if (bound.All(b => b is not BError))
-                    error(c , pos , $"{what}의 타입 인자 '{tps[k].Name}'을(를) 추론할수 없습니다. '{what.Trim('\'')}<{string.Join(", " , tps.Select(_ => "int"))}> ...'처럼 타입 인자를 적어 주세요.");
+                    error(c , pos , $"{what}의 타입 인자 '{tps[k].Name}'을(를) 추론할수 없습니다. '{what.Trim('\'')}<{string.Join(", " , tps.Select(_ => "int"))}> ...'처럼 타입 인자를 적어 주세요." , JyunoErrorCode.CannotInfer);
                 return null;
             }
             result[k] = v;
@@ -609,7 +609,7 @@ sealed partial class Checker
                 v = Unifier.Resolve(tv);
             if (hasVar(v))
             {
-                error(caller , pos , $"'{f.Name}'의 타입 인자 '{tps[k].Name}'을(를) 추론할수 없습니다. ':{f.Name}<int>'처럼 타입 인자를 적어 주세요.");
+                error(caller , pos , $"'{f.Name}'의 타입 인자 '{tps[k].Name}'을(를) 추론할수 없습니다. ':{f.Name}<int>'처럼 타입 인자를 적어 주세요." , JyunoErrorCode.CannotInfer);
                 return null;
             }
             typeArgs[k] = v;
@@ -627,7 +627,7 @@ sealed partial class Checker
         if (explicitArgs is not null)
         {
             if (explicitArgs.Count != f.TypeParams!.Count)
-                error(c , pos , $"'{f.Name}'에는 타입 인자 {f.TypeParams.Count}개가 필요합니다.");
+                error(c , pos , $"'{f.Name}'에는 타입 인자 {f.TypeParams.Count}개가 필요합니다." , JyunoErrorCode.ArgumentCount);
             else
                 inst = genericInstance(f , explicitArgs.Select(a => resolveType(a , c.Unit , c.Namespace)).ToArray() , c , pos);
         }
@@ -642,7 +642,7 @@ sealed partial class Checker
             v.OnFunc = new() { ft => {
                 if (ft.Params.Count != n)
                 {
-                    error(unit , pos , $"'{f.Name}'은(는) 인자 {n}개를 받는데 함수 값은 {ft.Params.Count}개로 쓰였습니다.");
+                    error(unit , pos , $"'{f.Name}'은(는) 인자 {n}개를 받는데 함수 값은 {ft.Params.Count}개로 쓰였습니다." , JyunoErrorCode.ArgumentCount);
                     return;
                 }
                 if (genericInstanceFor(f , ft.Params , c , pos) is not FunctionInstance late)
@@ -650,9 +650,9 @@ sealed partial class Checker
                 node.Function = late;
                 for (int i = 0 ; i < n ; i++)
                     if (!Unifier.Unify(ft.Params[i] , late.ParamTypes[i]))
-                        error(unit , pos , $"'{f.Name}'의 {i + 1}번째 매개변수 타입이 맞지 않습니다.");
+                        error(unit , pos , $"'{f.Name}'의 {i + 1}번째 매개변수 타입이 맞지 않습니다." , JyunoErrorCode.TypeMismatch);
                 if (!Unifier.Unify(ft.Return , late.ReturnType))
-                    error(unit , pos , $"'{f.Name}'의 반환 타입이 맞지 않습니다.");
+                    error(unit , pos , $"'{f.Name}'의 반환 타입이 맞지 않습니다." , JyunoErrorCode.TypeMismatch);
             } };
             return node;
         }

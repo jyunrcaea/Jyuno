@@ -1,4 +1,5 @@
-﻿using System.Collections.Concurrent;
+﻿using System.Diagnostics.CodeAnalysis;
+using System.Collections.Concurrent;
 using System.ComponentModel;
 using System.Numerics;
 using System.Reflection;
@@ -14,6 +15,7 @@ namespace Jyuno.Execution;
 /// 만든 크기의 합계이므로 쓰레기 수집으로 돌려받은 메모리는 빼지 않습니다.
 /// </summary>
 [EditorBrowsable(EditorBrowsableState.Never)]
+[Experimental("JYUNO002")]
 public static class Memory
 {
     /// <summary>값의 모양 (크기 계산법). AOT로 만든 코드와 Native JS 런타임이 같은 번호를 씀</summary>
@@ -22,8 +24,8 @@ public static class Memory
     static int metered;
 
     /// <summary>
-    /// 한도를 켠 실행 문맥이 있음 (없으면 라이브러리 함수가 실행 문맥을 찾지도 않음).
-    /// 문맥이 다음 실행을 한도 없이 시작하면 빠지므로, 한도를 켠 실행이 한번 있었다고 계속 켜져 있지 않음
+    /// 한도를 켜고 실행하는 (또는 constexpr를 계산하는) 중인 문맥이 있음 (없으면 라이브러리 함수가 실행 문맥을 찾지도 않음).
+    /// 실행이 끝나면 빠지므로 (<see cref="ExecContext.End"/>), 한도를 켠 실행이 한번 있었다고 계속 켜져 있지 않음
     /// </summary>
     internal static bool Active => Volatile.Read(ref metered) > 0;
 
@@ -267,6 +269,9 @@ internal sealed class MemoryMeter
 
     public long Used => Volatile.Read(ref used);
 
+    /// <summary>지금까지 센 것에서 이어서 따로 세는 계량기</summary>
+    public MemoryMeter Fork() => new(Limit) { used = Used };
+
     public void Add(long bytes)
     {
         if (Interlocked.Add(ref used , bytes) > Limit)
@@ -274,5 +279,5 @@ internal sealed class MemoryMeter
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    internal void TooMuch() => throw new JyunoLimitException($"메모리 한도를 넘었습니다. (한도 {Limit}바이트)");
+    internal void TooMuch() => throw new JyunoLimitException(JyunoErrorCode.Memory , $"메모리 한도를 넘었습니다. (한도 {Limit}바이트)") { NoFinally = true };
 }

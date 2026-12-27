@@ -71,7 +71,7 @@ sealed partial class Checker
         var value = bindExpr(d.Init! , c , expected: d.Type is null ? null : v.Type);
         if (Unifier.IsVoid(value.Type))
         {
-            error(c , d.Init!.Pos , "반환값이 없는 함수의 결과는 대입할수 없습니다.");
+            error(c , d.Init!.Pos , "반환값이 없는 함수의 결과는 대입할수 없습니다." , JyunoErrorCode.TypeMismatch);
             return;
         }
         v.Const = true;
@@ -113,7 +113,7 @@ sealed partial class Checker
             if (v.Inline is null)
             {
                 if (computing.Contains(v))
-                    error(c , pos , $"enum의 '{v.Name}'의 값이 자기 자신을 씁니다.");
+                    error(c , pos , $"enum의 '{v.Name}'의 값이 자기 자신을 씁니다." , JyunoErrorCode.NotConstant);
                 broken++;
                 return new BError { Type = new TypeVar() , Pos = pos };
             }
@@ -195,7 +195,7 @@ sealed partial class Checker
         if (value is null)
         {
             if (errors.Count == before)
-                error(c , pos , $"{what}은 컴파일할 때 정해지는 값이어야 합니다. (상수, const, constexpr, enum의 멤버, 상수로 계산한 식)");
+                error(c , pos , $"{what}은 컴파일할 때 정해지는 값이어야 합니다. (상수, const, constexpr, enum의 멤버, 상수로 계산한 식)" , JyunoErrorCode.NotConstant);
             return null;
         }
         if (number && value is BLiteral { Value: object v } result)
@@ -335,7 +335,7 @@ sealed partial class Checker
     {
         for (int i = 0 ; i < f.Decl.Params.Count ; i++)
             if (f.Decl.Params[i] is { Constexpr: true } p && types[i + first] is JType t && !constantType(t))
-                error(f.Unit , p.Pos , $"constexpr 매개변수 '{p.Name}'의 타입은 숫자, char, bool, string이나 그 리스트, 배열이어야 합니다. ('{t.Show()}')");
+                error(f.Unit , p.Pos , $"constexpr 매개변수 '{p.Name}'의 타입은 숫자, char, bool, string이나 그 리스트, 배열이어야 합니다. ('{t.Show()}')" , JyunoErrorCode.TypeMismatch);
     }
 
     /// <summary>constexpr 매개변수를 쓸수 없는 선언 (생성자, 연산자, 람다, 프로퍼티)</summary>
@@ -391,7 +391,7 @@ sealed partial class Checker
             ensureConst(source);
             if (!constantType(x.Type))
             {
-                error(c , pos , $"{what}은(는) 숫자, char, bool, string이나 그 리스트, 배열이어야 합니다. ('{x.Type.Find().Show()}')");
+                error(c , pos , $"{what}은(는) 숫자, char, bool, string이나 그 리스트, 배열이어야 합니다. ('{x.Type.Find().Show()}')" , JyunoErrorCode.TypeMismatch);
                 return null;
             }
             var root = source;
@@ -484,12 +484,12 @@ sealed partial class Checker
         var members = topLevel ? unit.Root : ns.Members;
         if (members.TryGetValue(e.Name , out var existing) && !(topLevel && unit.Previous is not null && existing is NamespaceSymbol { Enum: EnumDecl old } && !unit.Syntax.Statements.Contains(old)))
         {
-            error(unit , e.Pos , $"'{e.Name}'이(가) 이미 있습니다.");
+            error(unit , e.Pos , $"'{e.Name}'이(가) 이미 있습니다." , JyunoErrorCode.DuplicateName);
             return;
         }
         if (topLevel && unit.Syntax.Statements.Any(s => s is NamespaceDecl n && n.Name[0] == e.Name))
         {
-            error(unit , e.Pos , $"'{e.Name}'은(는) 이미 네임스페이스 이름입니다.");
+            error(unit , e.Pos , $"'{e.Name}'은(는) 이미 네임스페이스 이름입니다." , JyunoErrorCode.DuplicateName);
             return;
         }
         var sym = new NamespaceSymbol { Name = e.Name , Parent = ns , Enum = e };
@@ -501,7 +501,7 @@ sealed partial class Checker
         {
             if (sym.Members.ContainsKey(m.Name))
             {
-                error(unit , m.Pos , $"enum '{e.Name}'에 '{m.Name}'이(가) 두번 있습니다.");
+                error(unit , m.Pos , $"enum '{e.Name}'에 '{m.Name}'이(가) 두번 있습니다." , JyunoErrorCode.DuplicateName);
                 continue;
             }
             var v = new VariableSymbol { Name = m.Name , Scope = VarScope.Global , Const = true , Pos = m.Pos , Unit = unit , Type = new TypeVar() };
@@ -536,7 +536,7 @@ sealed partial class Checker
             var t = resolveType(b , unit , sym.Parent);
             if (!Immutable(t))
             {
-                error(unit , b.Pos , $"enum의 base는 숫자, char, bool, string이어야 합니다. ('{t.Show()}')");
+                error(unit , b.Pos , $"enum의 base는 숫자, char, bool, string이어야 합니다. ('{t.Show()}')" , JyunoErrorCode.TypeMismatch);
                 t = PrimType.Long;
             }
             return sym.EnumType = t;
@@ -648,7 +648,7 @@ sealed partial class Checker
         {
             if (want is NullableType)
                 return new BLiteral { Kind = LiteralKind.Null , Type = want , Pos = value.Pos , Clr = want.Clr , Done = true };
-            error(c , value.Pos , $"{title}: {rule}null을 쓸수 없습니다.");
+            error(c , value.Pos , $"{title}: {rule}null을 쓸수 없습니다." , JyunoErrorCode.TypeMismatch);
             return null;
         }
         if (value.Type.Find() is not TypeVar && Unifier.SameType(value.Type , want))
@@ -658,7 +658,7 @@ sealed partial class Checker
         {
             if (!inRange(n , target))
             {
-                error(c , value.Pos , $"{title}: {n}이(가) '{target.Show()}'의 범위를 벗어났습니다.");
+                error(c , value.Pos , $"{title}: {n}이(가) '{target.Show()}'의 범위를 벗어났습니다." , JyunoErrorCode.ConstantOutOfRange);
                 return null;
             }
             converted = new BLiteral { Value = n , Kind = LiteralKind.Integer , Type = target , Pos = value.Pos };
@@ -673,7 +673,7 @@ sealed partial class Checker
         if (converted is null)
         {
             var actual = value.Type.Find() is TypeVar free ? Unifier.Default(free) : value.Type.Find();
-            error(c , value.Pos , $"{title}: {rule}'{actual.Show()}' 값을 쓸수 없습니다.");
+            error(c , value.Pos , $"{title}: {rule}'{actual.Show()}' 값을 쓸수 없습니다." , JyunoErrorCode.TypeMismatch);
             return null;
         }
         if (want is NullableType)
