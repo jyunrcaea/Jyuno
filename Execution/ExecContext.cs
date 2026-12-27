@@ -197,7 +197,7 @@ public sealed class ExecContext
     /// </summary>
     internal void End()
     {
-        watch(default);
+        Unwatch();
         Token = caller = default;
         limit?.Dispose();
         limit = null;
@@ -263,8 +263,14 @@ public sealed class ExecContext
         registration = token.CanBeCanceled ? token.Register(static c => ((ExecContext)c!).orChecks(LocalBit) , this , false) : default;
     }
 
-    /// <summary>스레드가 끝남: 취소를 더 받지 않음</summary>
-    internal void Unwatch() => watch(default);
+    /// <summary>이 문맥의 실행이 끝남: 취소와 ttl의 알림을 더 받지 않음</summary>
+    internal void Unwatch()
+    {
+        watch(default);
+        alarm?.Dispose();
+        alarm = null;
+        Volatile.Write(ref alarmed , false);
+    }
 
     // ttl: 처음 몇 번은 시계를 직접 보고, 그래도 안 끝나면 타이머를 걸고 표시를 지움. 타이머가 없는 브라우저(스레드 하나)에서는 계속 시계를 봄
     static readonly bool hasTimers = !RuntimeInformation.IsOSPlatform(OSPlatform.Create("BROWSER"));
@@ -398,7 +404,8 @@ public sealed class ExecContext
             throw outOfFuel();
     }
 
-    static JyunoLimitException outOfFuel() => new("constexpr 계산이 너무 오래 걸립니다. (계산 단계나 시간의 상한을 넘음)");
+    // 남은 단계가 없으므로 finally도 건너뜀 (finally의 반복은 세지 못해서 끝나지 않을수 있음)
+    static JyunoLimitException outOfFuel() => new("constexpr 계산이 너무 오래 걸립니다. (계산 단계나 시간의 상한을 넘음)") { NoFinally = true };
 
     // ---------- 스레드, yield, lock ----------
 

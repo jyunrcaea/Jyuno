@@ -213,3 +213,49 @@ public class MemoryLimitTests
         Assert.Equal(32 + 24 + 400 , Memory.SizeOf(Memory.List , 100 , 4));
     }
 }
+
+/// <summary>프로세스 전체가 함께 보는 표시를 확인하므로 다른 테스트와 함께 돌지 않음</summary>
+[CollectionDefinition("프로세스 전체의 상태" , DisableParallelization = true)]
+public class ProcessStateCollection { }
+
+[Collection("프로세스 전체의 상태")]
+public class MemoryMeteringTests
+{
+    static readonly System.Reflection.FieldInfo counter = typeof(Memory).GetField("metered" , System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
+    static int metered => (int)counter.GetValue(null)!;
+
+    static Runtime limited(Action<Runtime>? setup = null)
+    {
+        var rt = J.NewRuntime();
+        rt.MemoryLimit = 1 << 20;
+        setup?.Invoke(rt);
+        return rt;
+    }
+
+    [Fact]
+    public void OffWhenNothingIsRunning()
+    {
+        Assert.Equal(0 , metered);
+        const string code = "using Jyuno\nconstexpr string Twice { string s => return s + s }\nconst x = Twice \"ab\"\nSeen\nreturn x.Repeat 3";
+        int during = 0;
+        Action<Runtime> see = rt => rt.AddFunction("Seen" , () => { during = metered; });
+        // 컴파일할 때의 계산(constexpr)만 하고 실행하지 않아도, 오류로 끝나도 다시 꺼짐
+        limited(see).Compile(code);
+        Assert.Equal(0 , metered);
+        Assert.Throws<JyunoCompileException>(() => limited().Compile("constexpr string F { string s =>\n repeat 30 { s = s + s }\n return s\n}\nconst x = F \"ab\""));
+        Assert.Equal(0 , metered);
+        foreach (var mode in J.Modes)
+        {
+            limited(see).Compile(code , null , mode).Run();
+            Assert.Equal((1, 0) , (during, metered));
+            Assert.Throws<JyunoLimitException>(() => limited().Compile("using Jyuno\nn = 10000000\nreturn \"ab\".Repeat n" , null , mode).Run());
+            Assert.Equal(0 , metered);
+        }
+        during = 0;
+        AotCompiler.Run(limited(see) , code , null);
+        Assert.Equal((1, 0) , (during, metered));
+        var repl = limited().CreateRepl();
+        repl.Execute("using Jyuno\nx = \"ab\".Repeat 10");
+        Assert.Equal(0 , metered);
+    }
+}

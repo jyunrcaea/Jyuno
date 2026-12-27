@@ -322,7 +322,7 @@ runtime.Import = ImportPolicy.Directories("/game/scripts" , "/game/mods");   // 
 runtime.Import = ImportPolicy.Custom(req => req.FullPath.EndsWith(".uno"));  // 경로마다 허용할지
 runtime.Import = ImportPolicy.Loader(req => zip.Read(req.FullPath));        // 내용을 직접 줌 (null이면 거부)
 ```
-- 디렉토리 검사는 정규화하고 심볼릭 링크를 따라간 전체 경로로, 경로 구분자 단위로 비교합니다 (`/game/scripts-evil`은 `/game/scripts`에 들지 않음, 심볼릭 링크는 .NET 6 이상에서 따라감).
+- 디렉토리 검사는 정규화하고 심볼릭 링크를 따라간 전체 경로로, 경로 구분자 단위로 비교합니다 (`/game/scripts-evil`은 `/game/scripts`에 들지 않음, 심볼릭 링크는 .NET 6 이상에서 따라감). 링크가 40개보다 많이 이어지거나 서로를 가리켜서 실제 경로를 알 수 없으면 거부합니다.
 - 거부되면 어떤 경로가 어떤 규칙에 막혔는지 담은 오류입니다. 파일이 있는지는 알려주지 않습니다.
 - 문자열로 넘긴 코드(파일 경로 없음)의 상대 경로는 `ImportBase`(없으면 현재 디렉토리) 기준입니다.
 

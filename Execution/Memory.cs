@@ -24,8 +24,8 @@ public static class Memory
     static int metered;
 
     /// <summary>
-    /// 한도를 켠 실행 문맥이 있음 (없으면 라이브러리 함수가 실행 문맥을 찾지도 않음).
-    /// 문맥이 다음 실행을 한도 없이 시작하면 빠지므로, 한도를 켠 실행이 한번 있었다고 계속 켜져 있지 않음
+    /// 한도를 켜고 실행하는 (또는 constexpr를 계산하는) 중인 문맥이 있음 (없으면 라이브러리 함수가 실행 문맥을 찾지도 않음).
+    /// 실행이 끝나면 빠지므로 (<see cref="ExecContext.End"/>), 한도를 켠 실행이 한번 있었다고 계속 켜져 있지 않음
     /// </summary>
     internal static bool Active => Volatile.Read(ref metered) > 0;
 
@@ -268,6 +268,9 @@ internal sealed class MemoryMeter
     long used;
 
     public long Used => Volatile.Read(ref used);
+
+    /// <summary>지금까지 센 것에서 이어서 따로 세는 계량기</summary>
+    public MemoryMeter Fork() => new(Limit) { used = Used };
 
     public void Add(long bytes)
     {

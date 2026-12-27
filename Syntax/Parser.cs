@@ -136,12 +136,13 @@ public sealed class Parser
 
     /// <param name="knownTypes">라이브러리의 타입 이름 (<c>DateTime d</c>를 처음 값으로 선언하는 문장으로 읽음)</param>
     public static CompilationUnit Parse(string source , string? file , List<Diagnostic> diagnostics , IEnumerable<string>? knownTypes = null) =>
-        Parse(source , file , diagnostics , knownTypes , null);
+        Parse(source , file , diagnostics , knownTypes , null , Library.Limits.DefaultMaxBigIntegerBits);
 
     /// <param name="addTypes">이 파일이 선언한 타입의 이름에 다른 파일의 것(import, REPL의 이전 조각)을 더하는 함수</param>
-    internal static CompilationUnit Parse(string source , string? file , List<Diagnostic> diagnostics , IEnumerable<string>? knownTypes , Action<DeclaredTypes>? addTypes)
+    /// <param name="maxBigIntegerBits">bigint 상수의 최대 비트 수</param>
+    internal static CompilationUnit Parse(string source , string? file , List<Diagnostic> diagnostics , IEnumerable<string>? knownTypes , Action<DeclaredTypes>? addTypes , int maxBigIntegerBits)
     {
-        var tokens = Lexer.Tokenize(source , file , diagnostics);
+        var tokens = Lexer.Tokenize(source , file , diagnostics , maxBigIntegerBits);
         var declared = DeclaredTypes.Collect(tokens);
         addTypes?.Invoke(declared);
         var parser = new Parser(tokens , file , diagnostics , knownTypes , declared);

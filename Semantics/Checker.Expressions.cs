@@ -266,8 +266,8 @@ sealed partial class Checker
                     "n" => PrimType.BigInt,
                     _ => new TypeVar(VarKind.IntLit) { Min = value , Max = value }
                 };
-                if ((value > ulong.MaxValue || value < long.MinValue) && lit.Suffix != "n")
-                    error(c , lit.Pos , $"정수 상수 {lit.Text}이(가) 너무 큽니다. (bigint는 {lit.Text}n처럼 n을 붙이세요)" , JyunoErrorCode.ConstantOutOfRange);
+                if (lit.Suffix == "n" ? Library.Limits.BitLength(value) > program.Runtime.MaxBigIntegerBits : value > ulong.MaxValue || value < long.MinValue)
+                    error(c , lit.Pos , Lexer.TooBig(lit.Text , lit.Suffix == "n" ? program.Runtime.MaxBigIntegerBits : null) , JyunoErrorCode.ConstantOutOfRange);
                 return new BLiteral { Value = value , Kind = lit.Kind , Type = type , Suffix = lit.Suffix };
             }
             case LiteralKind.Real:

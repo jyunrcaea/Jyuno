@@ -144,6 +144,20 @@ public class BigIntTests
     }
 
     [Fact]
+    public void ToStringFollowsMaxStringLength()
+    {
+        Action<Runtime> setup = rt => rt.MaxStringLength = 100;
+        string text(string value , int radix) => $"using Jyuno\nn = 1n\nreturn ({value}).ToString {radix}";
+        // 딱 100자까지 됨 (음수의 부호도 셈)
+        Assert.Equal("1" + new string('0' , 99) , J.Result(text("n << 99" , 2) , setup));
+        Assert.Equal("-1" + new string('0' , 98) , J.Result(text("-(n << 98)" , 2) , setup));
+        Assert.Equal(new string('9' , 100) , J.Result(text("(BigInt.Pow 10n 100) - n" , 10) , setup));
+        Assert.Equal(new string('z' , 100) , J.Result(text("(BigInt.Pow 36n 100) - n" , 36) , setup));
+        foreach (var (value, radix) in new[] { ("n << 100", 2) , ("-(n << 99)", 2) , ("n << 200", 4) , ("BigInt.Pow (n * 10n) 100", 10) , ("BigInt.Pow (n * 3n) 100", 3) , ("BigInt.Pow (n * 36n) 100", 36) , ("n << 200000", 7) })
+            Assert.Equal("문자열이 너무 깁니다. (최대 100자)" , J.Throws<JyunoLimitException>(text(value , radix) , setup).Message);
+    }
+
+    [Fact]
     public void RandomOperationsMatch()
     {
         // 여러 크기의 값과 연산 (Native JS의 BigInt와 .NET의 BigInteger가 같은지)

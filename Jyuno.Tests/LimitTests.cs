@@ -195,6 +195,44 @@ public class LimitTests
         J.Lines("using Jyuno\nconst bigint k = BigInt.ModPow 3n 1000n 1000007n\nConsole.WriteLine k" , "297623");
     }
 
+    /// <summary>오래 걸리는 식을 0.3초 뒤에 취소하면 곧 멈추는지 (멈추지 않으면 기다리지 않고 실패)</summary>
+    static void stopsWhenCancelled(string expression)
+    {
+        var rt = J.NewRuntime();
+        rt.MaxBigIntegerBits = 1 << 26;
+        var script = rt.Compile("using Jyuno\nn = 3n\nreturn " + expression);
+        using var cancel = new CancellationTokenSource(300);
+        Exception? stopped = null;
+        var run = new Thread(() => stopped = Record.Exception(() => script.Run(cancel.Token))) { IsBackground = true };
+        run.Start();
+        Assert.True(run.Join(TimeSpan.FromSeconds(30)) , "취소했는데 멈추지 않음: " + expression);
+        Assert.IsAssignableFrom<OperationCanceledException>(stopped);
+    }
+
+    [Theory]
+    // 지수의 비트 수와 한 단계의 비용의 곱이 long을 넘는 크기
+    [InlineData("BigInt.ModPow n (1n << 9000000) (1n << 33554400)")]
+    [InlineData("((n << 20000000) + 1n).ToString 2")]
+    [InlineData("((n << 20000000) + 1n).ToString 7")]
+    public void BigIntFunctionsStopWhenCancelled(string expression) => stopsWhenCancelled(expression);
+
+    [Fact]
+    public void BigIntFunctionsStillFitInConstants()
+    {
+        // 기본 상한(262144비트)까지는 컴파일할 때 계산할수 있음
+        J.Lines("""
+            using Jyuno
+            constexpr int Digits { int radix => return ((1n << 262143).ToString radix).Length }
+            constexpr long Root { int bits => return BigInt.BitLength (((1n << bits) - 1n).Sqrt) }
+            const a = Digits 2
+            const b = Digits 3
+            const c = Root 262143
+            Console.WriteLine a
+            Console.WriteLine b
+            Console.WriteLine c
+            """ , "262144" , "165394" , "131072");
+    }
+
     [Fact]
     public void ManyConstantsShareOneBudget()
     {
@@ -231,6 +269,119 @@ public class LimitTests
     {
         const string code = "using Jyuno\nconstexpr string F { string s => \n repeat 21 { s = s + s }\n return s }\nx = F \"abcdefgh\"";
         J.CompileErrorContains(rt => rt.MemoryLimit = 1 << 20 , code , "메모리 한도를 넘었습니다");
+    }
+
+    // Outer를 계산하다가 아직 마무리되지 않은 Inner를 부르므로, Outer의 계산 중간에 Inner의 상수(Leaf 1)를 먼저 계산함
+    static string nestedFold(string outer , string leaf = "return x * 2") => $$"""
+        using Jyuno
+        const x = Outer 1
+        constexpr long Outer { long n =>
+        {{outer}}
+        }
+        constexpr long Leaf { long x =>
+        {{leaf}}
+        }
+        constexpr long Inner { long x =>
+            return x + (Leaf 1)
+        }
+        Console.WriteLine x
+        """;
+
+    [Fact]
+    public void ConstantsInsideAConstantKeepTheOuterSteps()
+    {
+        const string loop = "\nlong s = 0\nwhile s < 30000000 { s += 1 }\nreturn a + s";
+        J.CompileErrorContains(nestedFold("long a = 3" + loop) , "constexpr 계산이 너무 오래 걸립니다");
+        // 안쪽 계산이 끝나면서 바깥의 한도를 끄지 않음
+        J.CompileErrorContains(nestedFold("long a = Inner n" + loop) , "constexpr 계산이 너무 오래 걸립니다");
+        // 안쪽 계산은 단계를 따로 받음 (Inner를 먼저 선언했을 때와 같음)
+        J.Lines(nestedFold("long s = 0\nwhile s < 3000000 { s += 1 }\nlong a = Inner n\nwhile s < 6000000 { s += 1 }\nreturn a + s" , "long s = 0\nwhile s < 6000000 { s += 1 }\nreturn s") , "12000001");
+    }
+
+    [Fact]
+    public void ConstantsInsideAConstantKeepTheOuterMemory()
+    {
+        // 문자열을 두배로 늘린 합계 약 524KB, 이어붙인 것 약 262KB
+        const string text = "s = \"abcdefgh\"\nrepeat 14 { s = s + s }\n" , more = "\ns = s + \"!\"\nreturn a + s.Length";
+        // 안쪽 계산이 만드는 값 약 131KB
+        const string leaf = "s = \"abcdefgh\"\nrepeat 12 { s = s + s }\nreturn s.Length";
+        Action<Runtime> limit(long bytes) => rt => rt.MemoryLimit = bytes;
+        J.CompileErrorContains(limit(700_000) , nestedFold(text + "long a = 1" + more , leaf) , "메모리 한도를 넘었습니다");
+        // 안쪽 계산이 바깥이 쓴 메모리를 0으로 되돌리지 않음
+        J.CompileErrorContains(limit(700_000) , nestedFold(text + "long a = Inner n" + more , leaf) , "메모리 한도를 넘었습니다");
+        // 안쪽 계산이 쓴 메모리는 바깥에 남지 않음
+        J.LinesWith(limit(800_000) , nestedFold(text + "long a = Inner n" + more , leaf) , (1 + 32768 + 131072 + 1).ToString());
+        // 안쪽 계산도 바깥이 쓴 만큼에서 이어서 셈
+        J.CompileErrorContains(limit(600_000) , nestedFold(text + "long a = Inner n\nreturn a" , leaf) , "메모리 한도를 넘었습니다");
+    }
+
+    [Fact]
+    public void FinallyDoesNotRunAfterTheStepsRunOut()
+    {
+        string? message = null;
+        var compile = new Thread(() => message = J.CompileError("constexpr long F { long n =>\n long s = 0\n try { while true { s += 1 } } finally { while true { s += 1 } }\n return s\n}\nconst x = F 1").Message) { IsBackground = true };
+        compile.Start();
+        Assert.True(compile.Join(TimeSpan.FromSeconds(30)) , "컴파일이 끝나지 않음");
+        Assert.Contains("constexpr 계산이 너무 오래 걸립니다" , message);
+    }
+
+    // ---------- 긴 정수 상수 ----------
+
+    [Theory]
+    [InlineData("0x" , 'F' , "")]
+    [InlineData("0x" , '1' , "n")]
+    [InlineData("0b" , '1' , "")]
+    [InlineData("0b" , '1' , "n")]
+    [InlineData("" , '9' , "")]
+    [InlineData("" , '9' , "n")]
+    public void HugeIntegerConstantsAreCompileErrors(string prefix , char digit , string suffix)
+    {
+        // 값을 계산하기 전에 자리 수로 거르므로 길이에 비례하는 시간만 걸림 (전에는 40만 자리에 20초가 넘음)
+        var watch = Stopwatch.StartNew();
+        var e = J.CompileError("x = " + prefix + new string(digit , 3_000_000) + suffix);
+        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(10) , watch.Elapsed.ToString());
+        var error = Assert.Single(e.Errors);
+        Assert.Contains("너무 큽니다" , error.Message);
+        Assert.Equal(JyunoErrorCode.ConstantOutOfRange , error.Code);
+        // 상수를 통째로 메시지에 넣지 않음
+        Assert.True(error.Message.Length < 200 , error.Message.Length.ToString());
+    }
+
+    [Fact]
+    public void IntegerConstantsAtTheEdge()
+    {
+        J.Lines("using Jyuno\nConsole.WriteLine 0xFFFF_FFFF_FFFF_FFFF\nConsole.WriteLine 0b" + repeat("1" , 64) + "\nConsole.WriteLine 18446744073709551615\nConsole.WriteLine 0x" + repeat("0" , 100000) + "2a\nConsole.WriteLine 0b0\nConsole.WriteLine 0b10_1101n" ,
+            "18446744073709551615" , "18446744073709551615" , "18446744073709551615" , "42" , "0" , "45");
+        J.CompileErrorContains("x = 0x1_0000_0000_0000_0000" , "정수 상수 0x1_0000_0000_0000_0000이(가) 너무 큽니다. (bigint는 0x1_0000_0000_0000_0000n처럼 n을 붙이세요)");
+        J.CompileErrorContains("x = 0b1" + repeat("0" , 64) , "정수 상수 0b10000000000000000000000000000000000000…이(가) 너무 큽니다. (bigint는 n을 붙이세요)");
+        J.CompileErrorContains("x = 18446744073709551616" , "정수 상수 18446744073709551616이(가) 너무 큽니다. (bigint는 18446744073709551616n처럼 n을 붙이세요)");
+    }
+
+    [Fact]
+    public void BigIntConstantsFollowMaxBigIntegerBits()
+    {
+        string bits(int n) => "using Jyuno\nreturn BigInt.BitLength 0b" + repeat("1" , n) + "n";
+        Assert.Equal(262144L , J.Result(bits(262144)));
+        J.CompileErrorContains(bits(262145) , "너무 큽니다. (최대 262144비트)");
+        Action<Runtime> small = rt => rt.MaxBigIntegerBits = 100 , large = rt => rt.MaxBigIntegerBits = 300000;
+        Assert.Equal(100L , J.Result(bits(100) , small));
+        J.CompileErrorContains(small , bits(101) , "너무 큽니다. (최대 100비트)");
+        J.CompileErrorContains(small , "x = 0x1F" + repeat("0" , 24) + "n" , "너무 큽니다. (최대 100비트)");
+        J.CompileErrorContains(small , "x = 1267650600228229401496703205376n" , "너무 큽니다. (최대 100비트)");
+        Assert.Equal(100L , J.Result("using Jyuno\nreturn BigInt.BitLength 1267650600228229401496703205375n" , small));
+        Assert.Equal(300000L , J.Result(bits(300000) , large));
+    }
+
+    [Fact]
+    public void LongListsCompileInLinearTime()
+    {
+        // 전에는 원소마다 뒤의 원소를 모두 다시 봐서 4만개에 6초
+        string code = "using Jyuno\nint a = 1\nList<int> xs = [" + string.Join(", " , Enumerable.Range(0 , 100_000).Select(i => i % 2 == 0 ? "a" : i.ToString())) + "]\nreturn xs.Count";
+        var watch = Stopwatch.StartNew();
+        Assert.Equal(100_000 , J.Run(code , ExecutionMode.Jit).result);
+        J.NewRuntime().GenerateCSharp(code);
+        J.NewRuntime().GenerateJavaScript(code);
+        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(20) , watch.Elapsed.ToString());
     }
 
     // ---------- 호스트 ----------

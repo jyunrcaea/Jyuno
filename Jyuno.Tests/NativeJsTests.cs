@@ -23,6 +23,8 @@ public class NativeJsTests
         "n = -1\nConsole.WriteLine (\"a\".Repeat n)",
         "long ms = -1\nWait ms",
         "int[] a = Array.New (-1)",
+        // 함수를 부른 원소 뒤에서 나는 오류의 줄 (바로 뒤가 아니어도)
+        "int F { int n =>\n    return n\n}\nz = 0\nxs = [F 1, 2, F 3, 10 / z, 4]",
         "xs = List.New\nConsole.WriteLine (List.Max xs)",
     };
 
@@ -45,6 +47,91 @@ public class NativeJsTests
         // 상한 0은 함수를 부를수 없음 (JS도 0을 기본값 1000으로 바꾸지 않음)
         var e = J.Throws<JyunoLimitException>("long F { return 1 }\nJyuno.Console.WriteLine F" , rt => rt.CallDepthLimit = 0);
         Assert.Contains("(최대 0)" , e.Message);
+    }
+
+    [Fact]
+    public void EveryLongHasOneShape()
+    {
+        // Native JS의 long은 2^53 미만이면 number, 그보다 크면 BigInt: 계산한 값과 글자로 읽은 값의 모양이 같아야 object의 ==가 맞음
+        J.Lines("""
+            using Jyuno
+            bool same = true
+            void Check { long r =>
+                object a = r
+                object b = (long)(BigInt.Parse $"{r}")
+                if a != b {
+                    same = false
+                    Console.WriteLine $"다름: {r}"
+                }
+            }
+            long max = 9007199254740991
+            vs = [0L, 1L, -1L, 3L, max - 1, max, max + 1, max + 2, -max + 1, -max, -max - 1, -max - 2, 4611686018427387904L, 9223372036854775807L]
+            unchecked {
+                for x in vs {
+                    Check (~x)
+                    Check (-x)
+                    for s in [0, 1, 31, 32, 53, 63] {
+                        Check (x << s)
+                        Check (x >> s)
+                    }
+                    for y in vs {
+                        Check (x + y)
+                        Check (x - y)
+                        Check (x * y)
+                        Check (x & y)
+                        Check (x | y)
+                        Check (x ^ y)
+                        if y != 0 {
+                            Check (x / y)
+                            Check (x % y)
+                        }
+                    }
+                }
+            }
+            Console.WriteLine same
+            Console.WriteLine (~max)
+            Console.WriteLine (~(-max))
+            Console.WriteLine (~(~max) == max)
+            """ , "true" , "-9007199254740992" , "9007199254740990" , "true");
+    }
+
+    [Fact]
+    public void StructFieldsOfLibraryTypesAreCompared()
+    {
+        // 날짜처럼 .NET에서 값 타입인 것은 내용으로, 컬렉션은 같은 객체인지로 (구조체끼리의 ==, object의 ==, Contains, HashSet 모두)
+        J.Lines("""
+            using Jyuno
+            struct Event { DateTime at, TimeSpan? length =>
+                At = at
+                Length = length
+            }
+            struct Pair { Tuple<int, DateTime> t, KeyValuePair<string, double> p =>
+                T = t
+                P = p
+            }
+            struct Any { object v => V = v }
+            struct Items { List<int> l => L = l }
+            DateTime Day { int year => return DateTime.New year 1 1 0 0 0 }
+            a = Event (Day 2026) (TimeSpan.FromHours 1.0)
+            b = Event (Day 2026) (TimeSpan.FromHours 1.0)
+            c = Event (Day 2027) (TimeSpan.FromHours 1.0)
+            d = Event (Day 2026) null
+            object oa = a
+            object ob = b
+            Console.WriteLine $"{a == b} {a != b} {a == c} {a == d} {d == (Event (Day 2026) null)} {oa == ob}"
+            HashSet<Event> set = HashSet.New
+            for e in [a, b, c, d] { set.Add e }
+            Console.WriteLine $"{[c, a].Contains b} {[c, a].IndexOf b} {set.Count}"
+            Dictionary<string, double> prices = ["x": 1.5]
+            for p in prices {
+                for q in prices {
+                    Console.WriteLine $"{(Pair (Tuple.Create 1 (Day 2026)) p) == (Pair (Tuple.Create 1 (Day 2026)) q)} {(Pair (Tuple.Create 1 (Day 2026)) p) == (Pair (Tuple.Create 2 (Day 2026)) q)}"
+                }
+            }
+            Console.WriteLine $"{(Any (Day 2026)) == (Any (Day 2026))} {(Any (Day 2026)) == (Any (Day 2027))}"
+            xs = [1, 2]
+            Console.WriteLine $"{(Items xs) == (Items xs)} {(Items xs) == (Items [1, 2])}"
+            """ , "true false false false true true" , "true 1 3" , "true false" , "true false" , "true false");
     }
 
     [Fact]
